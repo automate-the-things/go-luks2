@@ -2339,18 +2339,21 @@ jobs:
           # (cancelled in an ordinary run: a replaced duplicate, none).
           # shellcheck disable=SC2016 # $rs, $id and $kind are jq's
           jq_attempt='if (.jobs | type) != "array" or (.total_count // 0) > (.jobs | length) then error("more jobs than one page") else .jobs[] | select(.name == "Codex review" or (.name == "Review scope (InfoSec guard)" and .status == "completed" and .conclusion != null and .conclusion != "success" and .conclusion != "skipped")) | [(.started_at // (if $rs == "" then "9999" else $rs end)), (.run_attempt // 0), (.id // 0), (if .name != "Codex review" then (if .conclusion == "cancelled" and $kind == "review" then "none" else "failed" end) elif . == null or .conclusion == "skipped" then "none" elif .status == "completed" and .conclusion == "cancelled" and (any(.steps[]?; .name == "Review the head with codex as uid 1000" and (.conclusion // "skipped") != "skipped") | not) then (if $kind == "review" then "none" else "cancelled" end) elif .status != "completed" or .conclusion != "success" then "failed" elif any(.steps[]?; .name == "Review the head with codex as uid 1000" and .conclusion == "success") then "success" else "done" end), $id] | @tsv end'
-          # The heads an approval of $s was carried from, followed through
-          # carried= to the root (20 heads at most; a cycle fails).
-          # shellcheck disable=SC2016 # $r, $s, $u, $h are jq's
-          jq_chain='. as $r | def src($h): [ $r[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") | capture("carried=(?<o>[0-9a-f]{40})").o ] | unique; {seen: [$s], todo: [$s], n: 0} | until(.todo == []; if .n >= 20 then error("a carry chain longer than 20 heads") else ([ .todo[] | src(.) ] | add // [] | unique) as $next | ($next - .seen) as $new | if ($new | length) < ($next | length) then error("a carry chain with a cycle") else {seen: (.seen + $new), todo: $new, n: (.n + 1)} end end) | .seen[1:] | .[]'
+          # The heads an approval of $h was carried from (carried=), one step;
+          # none when codex last reviewed $h to success ($l) and $REVIEWER
+          # approved $h directly: that fresh review supersedes what $h was
+          # carried from before, as the gate's ranking across the lineage
+          # lets a newer success pass an older failure.
+          # shellcheck disable=SC2016 # $u, $h and $l are jq's
+          jq_src='[ .[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") ] as $a | if $l == "success" and any($a[]; test("carried=[0-9a-f]{40}") | not) then empty else [ $a[] | capture("carried=(?<o>[0-9a-f]{40})").o ] | unique | .[] end'
           latest_attempt() { # head -> success, failed or none
             local runs id kind rs rows="" st
-            runs=$(api GET "/actions/workflows/$wf/runs?head_sha=$1&per_page=100" |
+            runs=$(gha "/actions/workflows/$wf/runs?head_sha=$1&per_page=100" |
                    jq -r --arg t "Code Review: PR #$PR_NUM into $BASE_REF at $1" "$jq_runs") ||
               die "cannot list the review runs on $1"
             while IFS=$'\t' read -r id kind rs; do
               [ -n "$id" ] || continue
-              st=$(api GET "/actions/runs/$id/jobs?filter=all&per_page=100" | jq -r --arg rs "$rs" --arg id "$id" --arg kind "$kind" "$jq_attempt") ||
+              st=$(gha "/actions/runs/$id/jobs?filter=all&per_page=100" | jq -r --arg rs "$rs" --arg id "$id" --arg kind "$kind" "$jq_attempt") ||
                 die "cannot read the jobs of run $id"
               rows+="$st"$'\n'
             done <<< "$runs"
@@ -2361,13 +2364,31 @@ jobs:
                  awk -F '\t' '$4 == "done" { next } $4 == "cancelled" { $4 = "failed" } $4 == "success" || $4 == "failed" { print $4; exit }')
             echo "${st:-none}"
           }
-          check_lineage() { # head -> failed if it or a head it was carried from failed last, else success
-            local chain h last
-            chain=$(api_all "/pulls/$PR_NUM/reviews?" | jq -r --arg u "$REVIEWER" --arg s "$1" "$jq_chain") ||
-              die "cannot follow the carried approvals of $1"
-            for h in "$1" $chain; do
-              last=$(latest_attempt "$h") || die "cannot read the review attempts on $h"
-              [ "$last" = success ] || [ "$last" = none ] || { echo failed; return 0; }
+          check_lineage() { # head -> failed if it, or a head its approval was carried from past no fresh approval, failed last, else success
+            local reviews seen todo next h o src last n=0
+            reviews=$(api_all "/pulls/$PR_NUM/reviews?") || die "cannot follow the carried approvals of $1"
+            # Breadth first from $1 through carried= (20 heads deep at most; a
+            # head reached twice is a cycle and fails), stopping at a head
+            # with a fresh direct approval (jq_src).
+            seen=" $1 " todo=$1
+            while [ -n "$todo" ]; do
+              [ "$n" -lt 20 ] || die "cannot follow the carried approvals of $1: a carry chain longer than 20 heads"
+              next=" "
+              for h in $todo; do
+                last=$(latest_attempt "$h") || die "cannot read the review attempts on $h"
+                [ "$last" = success ] || [ "$last" = none ] || { echo failed; return 0; }
+                src=$(jq -r --arg u "$REVIEWER" --arg h "$h" --arg l "$last" "$jq_src" <<<"$reviews") ||
+                  die "cannot follow the carried approvals of $h"
+                for o in $src; do
+                  case "$next" in *" $o "*) continue ;; esac
+                  case "$seen" in *" $o "*) die "cannot follow the carried approvals of $1: a carry chain with a cycle" ;; esac
+                  next+="$o "
+                done
+              done
+              seen+="${next# }"
+              todo=${next# }
+              todo=${todo% }
+              n=$((n + 1))
             done
             echo success
           }
@@ -2398,10 +2419,14 @@ jobs:
               # CUSTOMIZE: local fix pending upstream (template v5.12.18): nothing
               # is carried from a head whose latest codex review attempt, or that
               # of a head its approval was carried from, failed or was cancelled.
+              # Read with the job's Actions token (gha): the reviewer App may
+              # have no Actions access.
               if [ "$FORGE" = github ]; then
-                wf=$(api GET "/actions/runs/$GITHUB_RUN_ID" | jq -r '.workflow_id // empty')
+                printf 'Authorization: Bearer %s\n' "$ACTIONS_TOKEN" > "$WORK/gha.hdr"
+                wf=$(gha "/actions/runs/$GITHUB_RUN_ID" | jq -r '.workflow_id // empty')
                 [[ $wf =~ ^[0-9]+$ ]] || die "cannot read this run's workflow"
                 last=$(check_lineage "$psha") || die "cannot read the review attempts on $psha and the heads it was carried from"
+                rm -f "$WORK/gha.hdr"
                 if [ "$last" != success ]; then
                   touch "$WORK/verdict"
                   echo "::error::The latest codex review attempt on $psha, or on a head its approval was carried from, failed or was cancelled; its approval is not carried to $EVENT_SHA. Request the review again (an effort: label)."
@@ -4296,8 +4321,9 @@ jobs:
           # label or same-patch push follows, until a later attempt succeeds. An
           # attempt is a Codex review job that ran the codex step, or that ended
           # other than success or skipped; a skipped job, or one that ran no codex
-          # step (skip=reviewed, a carry), is none. Keep jq_runs, jq_attempt and
-          # jq_chain equal to the guard's. More than one page fails.
+          # step (skip=reviewed, a carry), is none. Keep jq_runs and jq_attempt
+          # equal to the guard's (the guard's carry walk, jq_src, stops at a
+          # fresh direct approval). More than one page fails.
           # shellcheck disable=SC2016 # $t is jq's
           jq_runs='if (.workflow_runs | type) != "array" or .total_count > (.workflow_runs | length) then error("not one page of runs") else .workflow_runs[] | (.display_title // "") as $d | select($d == $t or ($d | startswith($t + " (review: ")) or ($d | startswith($t + " (re-review: "))) | [.id, (if ($d | startswith($t + " (review: ")) then "review" else "re-review" end), (.run_started_at // "")] | @tsv end'
           # shellcheck disable=SC2016 # $rs, $id and $kind are jq's

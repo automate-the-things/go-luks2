@@ -553,9 +553,27 @@ func TestCarryRefusesAHeadWhoseLatestAttemptFailed(t *testing.T) {
 	if lineage == "" {
 		t.Fatalf("guard: no check_lineage")
 	}
-	vars := regexp.MustCompile(`(?ms)^ +jq_(runs|attempt|chain)='.*?'$`).FindAllString(cr[:i], -1)
+	vars := regexp.MustCompile(`(?ms)^ +jq_(runs|attempt|src)='.*?'$`).FindAllString(cr[:i], -1)
 	if len(vars) != 3 {
-		t.Fatalf("guard: want jq_runs, jq_attempt and jq_chain, found %d", len(vars))
+		t.Fatalf("guard: want jq_runs, jq_attempt and jq_src, found %d", len(vars))
+	}
+	// The carry's Actions reads use the job's own token (gha with
+	// ACTIONS_TOKEN), never api() and the reviewer App's token, which may
+	// have no Actions access.
+	if strings.Contains(def+lineage, "api GET \"/actions") {
+		t.Errorf("latest_attempt or check_lineage reads the Actions API with api(), the reviewer App's token")
+	}
+	for _, want := range []string{`gha "/actions/workflows/$wf/runs?head_sha=$1`, `gha "/actions/runs/$id/jobs?filter=all`} {
+		if !strings.Contains(def, want) {
+			t.Errorf("latest_attempt does not read %s with gha, the job's Actions token", want)
+		}
+	}
+	carry := cr[i:j]
+	hdr := strings.Index(carry, `printf 'Authorization: Bearer %s\n' "$ACTIONS_TOKEN" > "$WORK/gha.hdr"`)
+	wfl := strings.Index(carry, `wf=$(gha "/actions/runs/$GITHUB_RUN_ID"`)
+	chk := strings.Index(carry, `check_lineage "$psha"`)
+	if hdr < 0 || wfl < hdr || chk < wfl || strings.Contains(carry, `api GET "/actions`) {
+		t.Errorf("the carry does not read its workflow and attempts with the job's Actions token (ACTIONS_TOKEN header, then gha)")
 	}
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not installed")
@@ -600,7 +618,8 @@ func TestCarryRefusesAHeadWhoseLatestAttemptFailed(t *testing.T) {
 			}
 		}
 		script := "set -euo pipefail\nshopt -s inherit_errexit\ndie() { echo \"die: $*\" >&2; exit 1; }\n" +
-			"api() { local p=$2 f; f=$(printf '%s' \"${p%%\\?*}\" | tr / _); case \"$p\" in *head_sha=*) p=${p#*head_sha=}; f=${f}_${p%%&*} ;; esac; case \"$2\" in *filter=all*) ;; *) [ ! -f \"$FIX/${f}_latest\" ] || f=${f}_latest ;; esac; cat \"$FIX/$f\"; }\n" +
+			"api() { die \"api $2 reads with the reviewer token\"; }\n" +
+			"gha() { local p=$1 f; f=$(printf '%s' \"${p%%\\?*}\" | tr / _); case \"$p\" in *head_sha=*) p=${p#*head_sha=}; f=${f}_${p%%&*} ;; esac; case \"$1\" in *filter=all*) ;; *) [ ! -f \"$FIX/${f}_latest\" ] || f=${f}_latest ;; esac; cat \"$FIX/$f\"; }\n" +
 			strings.Join(vars, "\n") + "\n" + def + "\nwf=7 PR_NUM=1 BASE_REF=main\nlatest_attempt " + a + "\n"
 		cmd := exec.Command("bash", "-c", script)
 		cmd.Env = append(os.Environ(), "FIX="+dir)
@@ -613,19 +632,31 @@ func TestCarryRefusesAHeadWhoseLatestAttemptFailed(t *testing.T) {
 			t.Errorf("%s: latest_attempt %q (%v), want %q", c.name, got, err, c.want)
 		}
 	}
-	// The A->B->C carry: B only carried A's approval; C is about to carry B's.
+	// The A->B->C carry: B carried A's approval; C is about to carry B's.
+	// A fresh codex review that approved B directly supersedes what B was
+	// carried from; a failure on B itself never does.
 	b := strings.Repeat("c", 40)
+	carried := [3]string{"20", "success", "skipped"} // B's carry run: no codex
 	for _, c := range []struct {
-		name  string
-		aRuns [][3]string
-		want  string
+		name   string
+		aRuns  [][3]string
+		bRuns  [][3]string
+		direct bool // codex approved B directly after a fresh review
+		want   string
 	}{
-		{"a failed re-review on the root A", [][3]string{{"10", "success", "success"}, {"11", "failure", "success"}}, "failed"},
-		{"a clean chain", [][3]string{{"10", "success", "success"}}, "success"},
+		{"a failed re-review on the root A", [][3]string{{"10", "success", "success"}, {"11", "failure", "success"}}, [][3]string{carried}, false, "failed"},
+		{"a clean chain", [][3]string{{"10", "success", "success"}}, [][3]string{carried}, false, "success"},
+		{"A failed, then a fresh review approved B", [][3]string{{"10", "success", "success"}, {"11", "failure", "success"}}, [][3]string{carried, {"21", "success", "success"}}, true, "success"},
+		{"A failed, B reviewed fresh but not approved directly", [][3]string{{"10", "success", "success"}, {"11", "failure", "success"}}, [][3]string{carried, {"21", "success", "success"}}, false, "failed"},
+		{"B approved directly, then B's own re-review failed", [][3]string{{"10", "success", "success"}}, [][3]string{carried, {"21", "success", "success"}, {"22", "failure", "success"}}, true, "failed"},
 	} {
-		fix := map[string]string{"_pulls_1_reviews": carryChain(a, b, strings.Repeat("e", 40))}
+		chain := carryChain(a, b, strings.Repeat("e", 40))
+		if c.direct {
+			chain = strings.TrimSuffix(chain, "]") + fmt.Sprintf(`,{"id":4,"user":{"login":"codex"},"commit_id":%q,"state":"APPROVED","submitted_at":"2026-11-16T04:00:00Z","body":"<!-- codex-review:verdict head=%s patch=%s -->\nApproved"}]`, b, b, strings.Repeat("d", 40))
+		}
+		fix := map[string]string{"_pulls_1_reviews": chain}
 		reviewRuns(fix, a, c.aRuns)
-		reviewRuns(fix, b, [][3]string{{"20", "success", "skipped"}})
+		reviewRuns(fix, b, c.bRuns)
 		dir := t.TempDir()
 		for k, v := range fix {
 			if err := os.WriteFile(filepath.Join(dir, k), []byte(v), 0o600); err != nil {
@@ -633,8 +664,9 @@ func TestCarryRefusesAHeadWhoseLatestAttemptFailed(t *testing.T) {
 			}
 		}
 		script := "set -euo pipefail\nshopt -s inherit_errexit\ndie() { echo \"die: $*\" >&2; exit 1; }\n" +
-			"api() { local p=$2 f; f=$(printf '%s' \"${p%%\\?*}\" | tr / _); case \"$p\" in *head_sha=*) p=${p#*head_sha=}; f=${f}_${p%%&*} ;; esac; cat \"$FIX/$f\"; }\n" +
-			"api_all() { api GET \"$1\"; }\n" +
+			"api() { die \"api $2 reads with the reviewer token\"; }\n" +
+			"gha() { local p=$1 f; f=$(printf '%s' \"${p%%\\?*}\" | tr / _); case \"$p\" in *head_sha=*) p=${p#*head_sha=}; f=${f}_${p%%&*} ;; esac; cat \"$FIX/$f\"; }\n" +
+			"api_all() { gha \"$1\"; }\n" +
 			strings.Join(vars, "\n") + "\n" + def + "\n" + lineage + "\nwf=7 PR_NUM=1 BASE_REF=main REVIEWER=codex\ncheck_lineage " + b + "\n"
 		cmd := exec.Command("bash", "-c", script)
 		cmd.Env = append(os.Environ(), "FIX="+dir)
