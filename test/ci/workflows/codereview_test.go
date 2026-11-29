@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -603,7 +604,7 @@ func TestGateChecksTheLatestAttemptOnEachHead(t *testing.T) {
 		pass     bool
 		mentions string
 	}{
-		{"A's latest attempt failed", [][3]string{{"41", "success", "success"}, {"43", "failure", "success"}}, false, "(run 43) failed or was cancelled on " + a},
+		{"A's latest attempt failed", [][3]string{{"41", "success", "success"}, {"43", "failure", "success"}}, false, "(run 43) failed or was cancelled on " + a}, //nolint:misspell // the gate's message names the runner's "cancelled" conclusion, its spelling, not prose
 		{"A's latest attempt succeeded", [][3]string{{"41", "success", "success"}}, true, "codex approved " + c},
 	} {
 		// A approved directly, carried to B; B's review job succeeded
@@ -744,22 +745,112 @@ func TestCarryRefusesAHeadWhoseLatestAttemptFailed(t *testing.T) {
 		fix := map[string]string{"_pulls_1_reviews": chain}
 		reviewRuns(fix, a, c.aRuns)
 		reviewRuns(fix, b, c.bRuns)
-		dir := t.TempDir()
-		for k, v := range fix {
-			if err := os.WriteFile(filepath.Join(dir, k), []byte(v), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		script := "set -euo pipefail\nshopt -s inherit_errexit\ndie() { echo \"die: $*\" >&2; exit 1; }\n" +
-			"api() { die \"api $2 reads with the reviewer token\"; }\n" +
-			"gha() { local p=$1 f; f=$(printf '%s' \"${p%%\\?*}\" | tr / _); case \"$p\" in *head_sha=*) p=${p#*head_sha=}; f=${f}_${p%%&*} ;; esac; cat \"$FIX/$f\"; }\n" +
-			"api_all() { gha \"$1\"; }\n" +
-			strings.Join(vars, "\n") + "\n" + def + "\n" + lineage + "\nwf=7 PR_NUM=1 BASE_REF=main REVIEWER=codex\ncheck_lineage " + b + "\n"
-		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "FIX="+dir)
-		out, err := cmd.CombinedOutput()
-		if got := strings.TrimSpace(string(out)); err != nil || got != c.want {
+		if got, err := runLineage(t, fix, b); err != nil || got != c.want {
 			t.Errorf("%s: check_lineage %q (%v), want %q", c.name, got, err, c.want)
+		}
+	}
+}
+
+// runLineage runs the carry step's check_lineage on src, the head a carry is
+// about to carry an approval from, over the fixtures in fix, with the
+// workflow's CARRY_MAX_HEADS. It returns the output and the exit error.
+func runLineage(t *testing.T, fix map[string]string, src string) (string, error) {
+	t.Helper()
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not installed")
+	}
+	cr := codeReview(t)
+	i := strings.Index(cr, "\n          # SAME PATCH:")
+	if i < 0 {
+		t.Fatalf("%s: no same-patch carry", codeReviewWorkflow)
+	}
+	def := regexp.MustCompile(`(?ms)^ +latest_attempt\(\) \{[^\n]*\n.*?^ +\}$`).FindString(cr[:i])
+	lineage := regexp.MustCompile(`(?ms)^ +check_lineage\(\) \{[^\n]*\n.*?^ +\}$`).FindString(cr[:i])
+	vars := regexp.MustCompile(`(?ms)^ +jq_(runs|attempt|src)='.*?'$`).FindAllString(cr[:i], -1)
+	if def == "" || lineage == "" || len(vars) != 3 {
+		t.Fatalf("guard: no latest_attempt, check_lineage, or jq_runs, jq_attempt and jq_src")
+	}
+	dir := t.TempDir()
+	for k, v := range fix {
+		if err := os.WriteFile(filepath.Join(dir, k), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := "set -euo pipefail\nshopt -s inherit_errexit\ndie() { echo \"die: $*\" >&2; exit 1; }\n" +
+		"api() { die \"api $2 reads with the reviewer token\"; }\n" +
+		"gha() { local p=$1 f; f=$(printf '%s' \"${p%%\\?*}\" | tr / _); case \"$p\" in *head_sha=*) p=${p#*head_sha=}; f=${f}_${p%%&*} ;; esac; cat \"$FIX/$f\"; }\n" +
+		"api_all() { gha \"$1\"; }\n" +
+		strings.Join(vars, "\n") + "\n" + def + "\n" + lineage + "\nwf=7 PR_NUM=1 BASE_REF=main REVIEWER=codex\ncheck_lineage " + src + "\n"
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "FIX="+dir, "CARRY_MAX_HEADS="+workflowEnv(t, "CARRY_MAX_HEADS"))
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// A go-luks2 local fix pending upstream (template v5.12.18): the carry step's
+// check_lineage and the gate's jq_chain count a carry chain with one depth,
+// CARRY_MAX_HEADS heads from the head whose approval stands. A chain the
+// carry accepts at the limit passes the gate on the head it approved; one
+// head more is refused by both.
+func TestCarryAndGateShareTheChainLimit(t *testing.T) {
+	limit, err := strconv.Atoi(workflowEnv(t, "CARRY_MAX_HEADS"))
+	if err != nil || limit < 2 {
+		t.Fatalf("CARRY_MAX_HEADS is not a chain limit of 2 heads or more: %v", err)
+	}
+	cr := codeReview(t)
+	if !strings.Contains(cr, `[ "$n" -lt "$CARRY_MAX_HEADS" ]`) {
+		t.Errorf("check_lineage does not read its depth limit from CARRY_MAX_HEADS")
+	}
+	if !strings.Contains(gateStep(t), `--argjson max "$CARRY_MAX_HEADS" "$jq_chain"`) {
+		t.Errorf("the gate's jq_chain does not read its depth limit from CARRY_MAX_HEADS")
+	}
+	head := func(i int) string { return fmt.Sprintf("%040x", i+1) }
+	review := func(n int, h, from string) string {
+		body := "<!-- codex-review:verdict head=" + h + " patch=" + strings.Repeat("d", 40) + " -->\nApproved"
+		if from != "" {
+			body = "<!-- codex-review:verdict head=" + h + " patch=" + strings.Repeat("d", 40) + " carried=" + from + " -->\nCarried"
+		}
+		return fmt.Sprintf(`{"id":%d,"user":{"login":"codex"},"commit_id":%q,"state":"APPROVED","submitted_at":"2026-11-16T01:00:00Z","body":%q}`, n, h, body)
+	}
+	for _, c := range []struct {
+		name  string
+		heads int
+		pass  bool
+	}{
+		{"a chain at the limit", limit, true},
+		{"a chain one head past the limit", limit + 1, false},
+	} {
+		// head(0) approved directly after a codex review; head(1..heads-1)
+		// each carried from the one before, with no codex attempt of its own.
+		n := c.heads
+		fix := map[string]string{}
+		reviewRuns(fix, head(0), [][3]string{{"10", "success", "success"}})
+		for i := 1; i < n; i++ {
+			reviewRuns(fix, head(i), [][3]string{{strconv.Itoa(10 + i), "success", "skipped"}})
+		}
+		// The carry, about to approve head(n-1) from head(n-2).
+		list := []string{review(1, head(0), "")}
+		for i := 1; i < n-1; i++ {
+			list = append(list, review(i+1, head(i), head(i-1)))
+		}
+		fix["_pulls_1_reviews"] = "[" + strings.Join(list, ",") + "]"
+		got, err := runLineage(t, fix, head(n-2))
+		if c.pass && (err != nil || got != "success") {
+			t.Errorf("%s: check_lineage %q (%v), want success", c.name, got, err)
+		}
+		if tooLong := fmt.Sprintf("a carry chain longer than %d heads", limit); !c.pass && (err == nil || !strings.Contains(got, tooLong)) {
+			t.Errorf("%s: check_lineage %q (%v), want it to fail with %q", c.name, got, err, tooLong)
+		}
+		// The gate on head(n-1), the head the carry approved.
+		list = append(list, review(n, head(n-1), head(n-2)))
+		fix["_pulls_1_reviews"] = "[" + strings.Join(list, ",") + "]"
+		code, out := runGate(t, head(n-1), fix)
+		mentions := "codex approved " + head(n-1)
+		if !c.pass {
+			mentions = "cannot follow the carried approvals of " + head(n-1)
+		}
+		if (code == 0) != c.pass || !strings.Contains(out, mentions) {
+			t.Errorf("%s: gate exit %d, want pass=%v and %q in:\n%s", c.name, code, c.pass, mentions, out)
 		}
 	}
 }
@@ -859,7 +950,7 @@ func runGateWith(t *testing.T, head string, fix map[string]string, extra ...stri
 		"REPO_API=https://api.example/repos/o/r", "PR_NUM=1", "EVENT_SHA="+head,
 		"BASE_SHA="+base, "BASE_REF=main", "REVIEW_RESULT=skipped", "SCOPE_RESULT=success",
 		"NON_CODE_PATHS="+nonCode, "ROW_BRANCH="+row, "FIX_BRANCH="+fixBranch, "HEAD_REF=row/1-gate",
-		"TRUSTED_AUTHORS="+authors, "TRUSTED_PR="+trusted)
+		"TRUSTED_AUTHORS="+authors, "TRUSTED_PR="+trusted, "CARRY_MAX_HEADS="+workflowEnv(t, "CARRY_MAX_HEADS"))
 	cmd.Env = append(cmd.Env, extra...)
 	out, _ := cmd.CombinedOutput()
 	return cmd.ProcessState.ExitCode(), string(out)

@@ -977,6 +977,12 @@ env:
   TRUSTED_AUTHORS: '^(jeremyhahn|[A-Za-z0-9-]+-agent\[bot\])$'
   # A live PR (jq) whose no-code change needs no review: its head in this repository, its author trusted.
   TRUSTED_PR: '(env.TRUSTED_AUTHORS | length > 0) and .head.repo.full_name != null and .head.repo.full_name == .base.repo.full_name and ((.user.login // "") | test(env.TRUSTED_AUTHORS))'
+  # CUSTOMIZE: local fix pending upstream (template v5.12.18): the most heads
+  # a carry chain may hold, counted from the head whose approval stands (the
+  # head the carry approves, the gate's EVENT_SHA) back to the head approved
+  # directly. The carry step's check_lineage and the gate's jq_chain both read
+  # this one limit, so every chain the carry accepts passes the gate.
+  CARRY_MAX_HEADS: '20'
   # Root's (0711: uid 1000 may pass through to its codex-home/, never list):
   # the token header, the prompt, the findings, the log of errors, all 0600.
   # Outside the checkout, so nothing here can be mistaken for the change.
@@ -2364,14 +2370,15 @@ jobs:
             echo "${st:-none}"
           }
           check_lineage() { # head -> failed if it, or a head its approval was carried from past no fresh approval, failed last, else success
-            local reviews seen todo next h o src last n=0
+            local reviews seen todo next h o src last n=1
             reviews=$(api_all "/pulls/$PR_NUM/reviews?") || die "cannot follow the carried approvals of $1"
-            # Breadth first from $1 through carried= (20 heads deep at most; a
-            # head reached twice is a cycle and fails), stopping at a head
-            # with a fresh direct approval (jq_src).
+            # Breadth first from $1 through carried= (a head reached twice is
+            # a cycle and fails), stopping at a head with a fresh direct
+            # approval (jq_src). Depth 0 is the head this carry approves: the
+            # gate's jq_chain counts CARRY_MAX_HEADS from it (EVENT_SHA).
             seen=" $1 " todo=$1
             while [ -n "$todo" ]; do
-              [ "$n" -lt 20 ] || die "cannot follow the carried approvals of $1: a carry chain longer than 20 heads"
+              [ "$n" -lt "$CARRY_MAX_HEADS" ] || die "cannot follow the carried approvals of $1: a carry chain longer than $CARRY_MAX_HEADS heads"
               next=" "
               for h in $todo; do
                 last=$(latest_attempt "$h") || die "cannot read the review attempts on $h"
@@ -4323,13 +4330,14 @@ jobs:
           # step (skip=reviewed, a carry), is none. Keep jq_runs and jq_attempt
           # equal to the guard's, and src the guard's jq_src: the walk stops at
           # a head approved directly, which supersedes its carried ancestry
-          # (the depth limit counts the live chain). More than one page fails.
+          # (the depth limit counts the live chain: CARRY_MAX_HEADS heads from
+          # EVENT_SHA, the carry's check_lineage limit). More than one page fails.
           # shellcheck disable=SC2016 # $t is jq's
           jq_runs='if (.workflow_runs | type) != "array" or .total_count > (.workflow_runs | length) then error("not one page of runs") else .workflow_runs[] | (.display_title // "") as $d | select($d == $t or ($d | startswith($t + " (review: ")) or ($d | startswith($t + " (re-review: "))) | [.id, (if ($d | startswith($t + " (review: ")) then "review" else "re-review" end), (.run_started_at // "")] | @tsv end'
           # shellcheck disable=SC2016 # $rs, $id and $kind are jq's
           jq_attempt='if (.jobs | type) != "array" or (.total_count // 0) > (.jobs | length) then error("more jobs than one page") else .jobs[] | select(.name == "Codex review" or (.name == "Review scope (InfoSec guard)" and .status == "completed" and .conclusion != null and .conclusion != "success" and .conclusion != "skipped")) | [(.started_at // (if $rs == "" then "9999" else $rs end)), (.run_attempt // 0), (.id // 0), (if .name != "Codex review" then (if .conclusion == "cancelled" and $kind == "review" then "none" else "failed" end) elif . == null or .conclusion == "skipped" then "none" elif .status == "completed" and .conclusion == "cancelled" and (any(.steps[]?; .name == "Review the head with codex as uid 1000" and (.conclusion // "skipped") != "skipped") | not) then (if $kind == "review" then "none" else "cancelled" end) elif .status != "completed" or .conclusion != "success" then "failed" elif any(.steps[]?; .name == "Review the head with codex as uid 1000" and .conclusion == "success") then "success" else "done" end), $id] | @tsv end'
-          # shellcheck disable=SC2016 # $r, $s, $u, $h are jq's
-          jq_chain='. as $r | def src($h): $r | [ .[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") ] as $a | if any($a[]; test("carried=[0-9a-f]{40}") | not) then empty else [ $a[] | capture("carried=(?<o>[0-9a-f]{40})").o ] | unique | .[] end; {seen: [$s], todo: [$s], n: 0} | until(.todo == []; if .n >= 20 then error("a carry chain longer than 20 heads") else ([ .todo[] | src(.) ] | unique) as $next | ($next - .seen) as $new | if ($new | length) < ($next | length) then error("a carry chain with a cycle") else {seen: (.seen + $new), todo: $new, n: (.n + 1)} end end) | .seen[1:] | .[]'
+          # shellcheck disable=SC2016 # $r, $s, $u, $h, $max are jq's
+          jq_chain='. as $r | def src($h): $r | [ .[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") ] as $a | if any($a[]; test("carried=[0-9a-f]{40}") | not) then empty else [ $a[] | capture("carried=(?<o>[0-9a-f]{40})").o ] | unique | .[] end; {seen: [$s], todo: [$s], n: 0} | until(.todo == []; if .n >= $max then error("a carry chain longer than \($max) heads") else ([ .todo[] | src(.) ] | unique) as $next | ($next - .seen) as $new | if ($new | length) < ($next | length) then error("a carry chain with a cycle") else {seen: (.seen + $new), todo: $new, n: (.n + 1)} end end) | .seen[1:] | .[]'
           check_attempts() { # head... -> fails if the latest attempt on any one failed
             local h runs id kind rs rows st j skip=""
             for h in "$@"; do # per head, as the guard's check_lineage
@@ -4445,7 +4453,7 @@ jobs:
             done
             # CUSTOMIZE: local fix pending upstream (template v5.12.18): the latest
             # attempt on the head and the heads its approval was carried from.
-            src=$(get_all "/pulls/$PR_NUM/reviews?" | jq -r --arg u "$REVIEWER" --arg s "$EVENT_SHA" "$jq_chain") ||
+            src=$(get_all "/pulls/$PR_NUM/reviews?" | jq -r --arg u "$REVIEWER" --arg s "$EVENT_SHA" --argjson max "$CARRY_MAX_HEADS" "$jq_chain") ||
               fail "cannot follow the carried approvals of $EVENT_SHA in the reviews of PR $PR_NUM"
             # shellcheck disable=SC2086 # $src: shas, one per word
             check_attempts "$EVENT_SHA" $src
