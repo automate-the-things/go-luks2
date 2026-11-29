@@ -532,6 +532,58 @@ func TestGateRefusesAfterAFailedReviewAttempt(t *testing.T) {
 	}
 }
 
+// A go-luks2 local fix pending upstream (template v5.12.18): the gate's
+// ancestry walk stops at a head the reviewer approved directly, as the
+// carry step's does (one src for both), so a 20-head carry chain followed by
+// a fresh direct approval of its last head carries on to a new head without
+// the depth limit; a failed re-review after that approval still fails.
+func TestGateWalkStopsAtAFreshDirectApproval(t *testing.T) {
+	cr := codeReview(t)
+	src := regexp.MustCompile(`(?m)^ +jq_src='(.*)'$`).FindStringSubmatch(cr)
+	chain := regexp.MustCompile(`(?m)^ +jq_chain='\. as \$r \| def src\(\$h\): \$r \| (.*?); \{seen:`).FindStringSubmatch(gateStep(t))
+	if src == nil || chain == nil || src[1] != chain[1] {
+		t.Errorf("the gate's jq_chain src is not the carry step's jq_src")
+	}
+	head := func(i int) string { return fmt.Sprintf("%040x", i+1) }
+	review := func(n int, h, from string) string {
+		body := "<!-- codex-review:verdict head=" + h + " patch=" + strings.Repeat("d", 40) + " -->\nApproved"
+		if from != "" {
+			body = "<!-- codex-review:verdict head=" + h + " patch=" + strings.Repeat("d", 40) + " carried=" + from + " -->\nCarried"
+		}
+		return fmt.Sprintf(`{"id":%d,"user":{"login":"codex"},"commit_id":%q,"state":"APPROVED","submitted_at":"2026-11-16T01:00:00Z","body":%q}`, n, h, body)
+	}
+	ok, failed, ranNot := [3]string{"41", "success", "success"}, [3]string{"43", "failure", "success"}, [3]string{"40", "success", "skipped"}
+	for _, c := range []struct {
+		name     string
+		direct   bool
+		lastRuns [][3]string
+		pass     bool
+		mentions string
+	}{
+		{"a fresh direct approval ends the chain", true, [][3]string{ranNot, ok}, true, "codex approved " + head(21)},
+		{"a failed re-review after the direct approval", true, [][3]string{ranNot, ok, failed}, false, "a requested re-review has not approved head " + head(21)},
+		{"a fresh review with no direct approval", false, [][3]string{ranNot, ok}, false, "cannot follow the carried approvals of " + head(21)},
+	} {
+		// head(0) approved directly; head(1..20) each carried from the one
+		// before; then head(20) reviewed fresh; head(21) carried from it.
+		list := []string{review(1, head(0), "")}
+		for i := 1; i <= 20; i++ {
+			list = append(list, review(i+1, head(i), head(i-1)))
+		}
+		if c.direct {
+			list = append(list, review(30, head(20), ""))
+		}
+		list = append(list, review(31, head(21), head(20)))
+		fix := map[string]string{"_pulls_1_reviews": "[" + strings.Join(list, ",") + "]"}
+		reviewRuns(fix, head(21), [][3]string{{"50", "success", "skipped"}})
+		reviewRuns(fix, head(20), c.lastRuns)
+		code, out := runGate(t, head(21), fix)
+		if (code == 0) != c.pass || !strings.Contains(out, c.mentions) {
+			t.Errorf("%s: exit %d, want pass=%v and %q in:\n%s", c.name, code, c.pass, c.mentions, out)
+		}
+	}
+}
+
 // A go-luks2 local fix pending upstream (template v5.12.18): the same-patch
 // carry never carries from a head whose latest codex attempt, or that of any
 // head in its carry chain, failed or was canceled.
