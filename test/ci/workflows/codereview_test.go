@@ -316,9 +316,10 @@ func gateVerdict(t *testing.T, reviews string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// Codex P1: a standing CHANGES_REQUESTED on the head blocks the gate even
-// when a later APPROVED exists; only a dismissal lifts it.
-func TestGateKeepsAStandingChangeRequest(t *testing.T) {
+// v5.12.18: codex's latest undismissed verdict on the head decides; a later
+// APPROVED stands over an earlier change request, and a later change
+// request over an earlier approval.
+func TestGateReadsTheLatestVerdict(t *testing.T) {
 	rv := func(id int, state, at string, dismissed bool) string {
 		d := ""
 		if dismissed {
@@ -329,7 +330,8 @@ func TestGateKeepsAStandingChangeRequest(t *testing.T) {
 	for _, c := range []struct {
 		name, reviews, want string
 	}{
-		{"approval after a change request", "[" + rv(1, "CHANGES_REQUESTED", "2026-11-16T01:00:00Z", false) + "," + rv(2, "APPROVED", "2026-11-16T02:00:00Z", false) + "]", "REQUEST_CHANGES"},
+		{"approval after a change request", "[" + rv(1, "CHANGES_REQUESTED", "2026-11-16T01:00:00Z", false) + "," + rv(2, "APPROVED", "2026-11-16T02:00:00Z", false) + "]", "APPROVED"},
+		{"change request after an approval", "[" + rv(1, "APPROVED", "2026-11-16T01:00:00Z", false) + "," + rv(2, "CHANGES_REQUESTED", "2026-11-16T02:00:00Z", false) + "]", "REQUEST_CHANGES"},
 		{"approval after a dismissed change request", "[" + rv(1, "CHANGES_REQUESTED", "2026-11-16T01:00:00Z", true) + "," + rv(2, "APPROVED", "2026-11-16T02:00:00Z", false) + "]", "APPROVED"},
 		{"approval alone", "[" + rv(2, "APPROVED", "2026-11-16T02:00:00Z", false) + "]", "APPROVED"},
 		{"no review", "[]", "NONE"},
@@ -542,167 +544,9 @@ func reviewRuns(fix map[string]string, head string, runs [][3]string) {
 	fix["_actions_workflows_7_runs_"+head] = fmt.Sprintf(`{"total_count":%d,"workflow_runs":[%s]}`, len(list), strings.Join(list, ","))
 }
 
-// Codex P1: the latest codex review attempt on the head, or on the head
-// its approval was carried from, decides: a failed or canceled one (a
-// requested re-review that did not finish) keeps the gate red, whatever
-// label or same-patch push follows, until a later attempt succeeds. A run
-// whose review job was skipped, or that ran no codex step, is no attempt.
-// carryChain: codex approved root, carried it to mid, and mid's to head.
-func carryChain(root, mid, head string) string {
-	review := func(n int, h, from string) string {
-		body := ""
-		if from != "" {
-			body = "<!-- codex-review:verdict head=" + h + " patch=" + strings.Repeat("d", 40) + " carried=" + from + " -->\nCarried"
-		}
-		return fmt.Sprintf(`{"id":%d,"user":{"login":"codex"},"commit_id":%q,"state":"APPROVED","submitted_at":"2026-11-16T0%d:00:00Z","body":%q}`, n, h, n, body)
-	}
-	return "[" + review(1, root, "") + "," + review(2, mid, root) + "," + review(3, head, mid) + "]"
-}
-
-func TestGateRefusesAfterAFailedReviewAttempt(t *testing.T) {
-	a, b, e := strings.Repeat("a", 40), strings.Repeat("c", 40), strings.Repeat("e", 40)
-	approval := func(head, body string) string {
-		return fmt.Sprintf(`[{"id":1,"user":{"login":"codex"},"commit_id":%q,"state":"APPROVED","submitted_at":"2026-11-16T01:00:00Z","body":%q}]`, head, body)
-	}
-	ok, failed, ranNot, skip := [3]string{"", "success", "success"}, [3]string{"", "failure", "success"}, [3]string{"", "success", "skipped"}, [3]string{"", "skipped", "skipped"}
-	id := func(n string, r [3]string) [3]string { r[0] = n; return r }
-	for _, c := range []struct {
-		name     string
-		head     string
-		runs     map[string][][3]string
-		pass     bool
-		mentions string
-	}{
-		{"failed re-review, then an unrelated label", a, map[string][][3]string{
-			a: {id("10", ok), id("11", failed), id("12", skip)},
-		}, false, "a requested re-review has not approved head " + a},
-		{"failed re-review, then an empty commit carries the approval", b, map[string][][3]string{
-			b: {id("20", ranNot)},
-			a: {id("10", ok), id("11", failed)},
-		}, false, "a requested re-review has not approved head " + b},
-		{"failed codex request, then agent:opencode and an unrelated label", a, map[string][][3]string{
-			a: {id("10", ok), id("11", [3]string{"", "failure", "skipped"}), id("12", ranNot), id("13", skip)},
-		}, false, "a requested re-review has not approved head " + a},
-		// Codex P1 (#490): the shared concurrency group cancels an older
-		// pending duplicate before its review step starts; that is no attempt.
-		// Round 4: only a later job whose codex step ran and succeeded (a
-		// real replacement review) clears it; a guard-only skip=reviewed
-		// job ran no review and replaces nothing.
-		{"approved, then a dedup-canceled duplicate and a real replacement review", a, map[string][][3]string{
-			a: {id("10", ok), id("11", [3]string{"", "cancelled", "skipped"}), id("12", ok)}, //nolint:misspell // the runner's spelling, not prose
-		}, true, "codex approved " + a},
-		{"approved, then a duplicate canceled before it listed a review step and a real review", a, map[string][][3]string{
-			a: {id("10", ok), id("11", [3]string{"", "cancelled", "absent"}), id("12", ok)}, //nolint:misspell // the runner's spelling, not prose
-		}, true, "codex approved " + a},
-		{"approved, then an effort re-review canceled before codex and a guard-only skip=reviewed run", a, map[string][][3]string{
-			a: {id("10", ok), id("11", [3]string{"", "cancelled", "skipped"}), id("12", ranNot)}, //nolint:misspell // the runner's spelling, not prose
-		}, false, "a requested re-review has not approved head " + a},
-		{"approved, then a re-review canceled before any step and a guard-only run", a, map[string][][3]string{
-			a: {id("10", ok), id("11", [3]string{"", "cancelled", "absent"}), id("12", ranNot)}, //nolint:misspell // the runner's spelling, not prose
-		}, false, "a requested re-review has not approved head " + a},
-		{"approved, then a re-review canceled while codex ran", a, map[string][][3]string{
-			a: {id("10", ok), id("11", [3]string{"", "cancelled", "cancelled"}), id("12", ranNot)}, //nolint:misspell // the runner's spelling, not prose
-		}, false, "a requested re-review has not approved head " + a},
-		// Codex P1 (#490, round 3): an explicit re-review canceled while it
-		// waited still blocks; only a later same-head review run that ended
-		// success (a replacing duplicate) makes the canceled one no attempt.
-		{"approved, then an effort re-review canceled while queued and an unrelated label", a, map[string][][3]string{
-			a: {id("10", ok), id("11", [3]string{"", "cancelled", "skipped"}), id("12", skip)}, //nolint:misspell // the runner's spelling, not prose
-		}, false, "a requested re-review has not approved head " + a},
-		{"approved, then a re-review canceled before any step and an unrelated label", a, map[string][][3]string{
-			a: {id("10", ok), id("11", [3]string{"", "cancelled", "absent"}), id("12", skip)}, //nolint:misspell // the runner's spelling, not prose
-		}, false, "a requested re-review has not approved head " + a},
-		{"approved, then a canceled re-review alone", a, map[string][][3]string{
-			a: {id("10", ok), id("11", [3]string{"", "cancelled", "skipped"})}, //nolint:misspell // the runner's spelling, not prose
-		}, false, "a requested re-review has not approved head " + a},
-		// Codex P1 (#490, round 5): the run-name carries the request kind. A
-		// canceled job of an ordinary run (a duplicate the shared group
-		// replaced) is no attempt whatever follows; one of an explicit
-		// re-review, or of a run whose kind cannot be read, blocks until a
-		// later real review succeeds.
-		{"round 5: approved, an ordinary duplicate canceled, an ordinary guard-only run", a, map[string][][3]string{
-			a: {id("10~review", ok), id("11~review", [3]string{"", "cancelled", "skipped"}), id("12~review", ranNot)}, //nolint:misspell // the runner's spelling, not prose
-		}, true, "codex approved " + a},
-		{"round 5: approved, an ordinary duplicate canceled before any step, a guard-only run", a, map[string][][3]string{
-			a: {id("10~review", ok), id("11~review", [3]string{"", "cancelled", "absent"}), id("12~review", ranNot)}, //nolint:misspell // the runner's spelling, not prose
-		}, true, "codex approved " + a},
-		{"round 4: approved, an effort:high re-review canceled before codex, a guard-only run", a, map[string][][3]string{
-			a: {id("10~review", ok), id("11~re-review", [3]string{"", "cancelled", "skipped"}), id("12~review", ranNot)}, //nolint:misspell // the runner's spelling, not prose
-		}, false, "a requested re-review has not approved head " + a},
-		{"an explicit re-review canceled, then a real review succeeds", a, map[string][][3]string{
-			a: {id("10~review", ok), id("11~re-review", [3]string{"", "cancelled", "skipped"}), id("12~review", ok)}, //nolint:misspell // the runner's spelling, not prose
-		}, true, "codex approved " + a},
-		{"a canceled run of unknown kind, then a guard-only run", a, map[string][][3]string{
-			a: {id("10~review", ok), id("11", [3]string{"", "cancelled", "skipped"}), id("12~review", ranNot)}, //nolint:misspell // the runner's spelling, not prose
-		}, false, "a requested re-review has not approved head " + a},
-		{"an ordinary run canceled while codex ran", a, map[string][][3]string{
-			a: {id("10~review", ok), id("11~review", [3]string{"", "cancelled", "cancelled"}), id("12~review", ranNot)}, //nolint:misspell // the runner's spelling, not prose
-		}, false, "a requested re-review has not approved head " + a},
-		// Codex P1 (#490, round 6): the scope job of an explicit re-review
-		// failed or was canceled, so its review was skipped (needs: scope);
-		// a later ordinary run's skipped or guard-only review passes no
-		// approval until a real review succeeds.
-		{"round 6: approved, an explicit re-review's scope failed, an ordinary guard-only run", a, map[string][][3]string{
-			a: {id("10~review", ok), id("11~re-review", [3]string{"", "scope:failure", ""}), id("12~review", ranNot)},
-		}, false, "a requested re-review has not approved head " + a},
-		{"round 6: an explicit re-review's scope failed, then a real review succeeds", a, map[string][][3]string{
-			a: {id("10~review", ok), id("11~re-review", [3]string{"", "scope:failure", ""}), id("12~review", ranNot), id("13~review", ok)},
-		}, true, "codex approved " + a},
-		{"round 6: approved, an explicit re-review's scope canceled, an ordinary guard-only run", a, map[string][][3]string{
-			a: {id("10~review", ok), id("11~re-review", [3]string{"", "scope:cancelled", ""}), id("12~review", ranNot)}, //nolint:misspell // the runner's spelling, not prose
-		}, false, "a requested re-review has not approved head " + a},
-		{"round 6: approved, an ordinary duplicate's scope canceled, an ordinary guard-only run", a, map[string][][3]string{
-			a: {id("10~review", ok), id("11~review", [3]string{"", "scope:cancelled", ""}), id("12~review", ranNot)}, //nolint:misspell // the runner's spelling, not prose
-		}, true, "codex approved " + a},
-		{"a later attempt succeeds", a, map[string][][3]string{
-			a: {id("10", ok), id("11", failed), id("14", ok)},
-		}, true, "codex approved " + a},
-		{"no re-review", a, map[string][][3]string{
-			a: {id("10", ok), id("12", skip), id("13", ranNot)},
-		}, true, "codex approved " + a},
-		{"a lower-ID run re-run after a later approval fails", a, map[string][][3]string{
-			a: {id("10@2026-11-16T09:00:00Z", failed), id("11", ok)},
-		}, false, "a requested re-review has not approved head " + a},
-		{"a lower-ID run re-run after a failure approves", a, map[string][][3]string{
-			a: {id("10@2026-11-16T09:00:00Z", ok), id("11", failed)},
-		}, true, "codex approved " + a},
-		{"a failed attempt, then a guard-only re-run of the same run", a, map[string][][3]string{
-			a: {id("10", ok), id("11+guard", failed)},
-		}, false, "a requested re-review has not approved head " + a},
-		{"more jobs than one page", a, map[string][][3]string{
-			a: {id("10", ok), id("11", [3]string{"", "page2", "success"})},
-		}, false, "cannot read the jobs of run 11"},
-		{"a failed re-review on the root of a two-hop carry", e, map[string][][3]string{
-			e: {id("30", ranNot)}, b: {id("20", ranNot)}, a: {id("10", ok), id("11", failed)},
-		}, false, "a requested re-review has not approved head " + e},
-		{"a clean two-hop carry", e, map[string][][3]string{
-			e: {id("30", ranNot)}, b: {id("20", ranNot)}, a: {id("10", ok)},
-		}, true, "codex approved " + e},
-		{"the runs cannot be read", a, map[string][][3]string{}, false, "HTTP 404"},
-	} {
-		fix := map[string]string{}
-		for h, r := range c.runs {
-			reviewRuns(fix, h, r)
-		}
-		body := ""
-		if c.head == b {
-			body = "<!-- codex-review:verdict head=" + b + " patch=" + strings.Repeat("d", 40) + " carried=" + a + " -->\nCarried"
-		}
-		fix["_pulls_1_reviews"] = approval(c.head, body)
-		if c.head == e { // e carried from b, b carried from a
-			fix["_pulls_1_reviews"] = carryChain(a, b, e)
-		}
-		code, out := runGate(t, c.head, fix)
-		if (code == 0) != c.pass || !strings.Contains(out, c.mentions) {
-			t.Errorf("%s: exit %d, want pass=%v and %q in:\n%s", c.name, code, c.pass, c.mentions, out)
-		}
-	}
-}
-
 // The gate never waits for a twin review (template v5.12.6). It reads the
-// queued and in-progress runs of the same PR, base and head once, with or
-// without the run-name's request kind; an APPROVED head passes as before,
-// and otherwise a twin whose "Codex review" job is queued or in progress
+// queued and in-progress runs with this run's exact run-name (the same PR,
+// base and head) once; since v5.12.12 (ruling 1084) a twin whose "Codex review" job is queued or in progress
 // fails the gate at once, naming that run, whose own gate posts the head's
 // check. It never sleeps, and an API error still fails closed. Its timeout
 // is 10 minutes, since no wait is left to budget for.
@@ -774,19 +618,14 @@ func TestGateNeverWaitsForATwinReview(t *testing.T) {
 		mentions string
 		absent   string
 	}
-	// try runs the gate on head a. attempts: the review runs per head (nil:
-	// one ordinary approving run on a). A twin listed queued or in progress
-	// is listed in the unfiltered listing of a's runs too, as GitHub does;
-	// "listed_<head>" adds runs to that head's unfiltered listing only.
-	try := func(c twinCase, attempts map[string][][3]string) {
+	// try runs the gate on head a, with one ordinary approving run on a. A
+	// twin listed queued or in progress is listed in the unfiltered listing
+	// of a's runs too, as GitHub does; "listed_<head>" adds runs to that
+	// head's unfiltered listing only.
+	try := func(c twinCase) {
 		t.Helper()
-		if attempts == nil {
-			attempts = map[string][][3]string{a: {{"10~review", "success", "success"}}}
-		}
 		fix := map[string]string{"_pulls_1_reviews": c.reviews}
-		for h, r := range attempts {
-			reviewRuns(fix, h, r)
-		}
+		reviewRuns(fix, a, [][3]string{{"10~review", "success", "success"}})
 		for k, v := range c.twins {
 			switch {
 			case k == "twins_queued" || k == "twins_in_progress":
@@ -865,76 +704,7 @@ func TestGateNeverWaitsForATwinReview(t *testing.T) {
 			"twins_queued": runs(run("60", title)),
 		}, false, "cannot read the jobs of run 60", "codex approved"},
 	} {
-		try(c, nil)
-	}
-
-	// The twin's own run is no attempt: check_attempts passes over every
-	// active twin, so a completed attempt alone decides. A completed failed
-	// attempt still fails closed with the failed-attempt message, twin or
-	// not; an unfinished run on a carried-from head is no twin of this head
-	// (the twins are read on the head alone) and fails closed as a failed
-	// attempt.
-	root, mid := strings.Repeat("c", 40), strings.Repeat("e", 40)
-	carried := carryChain(root, mid, a)
-	ok, failed, ranNot := [3]string{"", "success", "success"}, [3]string{"", "failure", "success"}, [3]string{"", "success", "skipped"}
-	id := func(n string, r [3]string) [3]string { r[0] = n; return r }
-	for _, c := range []struct {
-		twinCase
-		attempts map[string][][3]string
-	}{
-		{twinCase{"a failed attempt, then a twin reviews the approved head", approved, map[string]string{
-			"twins_in_progress": runs(run("61", title+" (re-review: labeled effort:high)")), "_actions_runs_61_jobs": jobs("in_progress"),
-		}, false, "the latest codex review attempt (run 11) failed or was", "runs in run"},
-			map[string][][3]string{a: {id("10~review", ok), id("11~re-review", failed)}}},
-		{twinCase{"a failed attempt, then a twin reviews the unapproved head", "[]", map[string]string{
-			"twins_queued": runs(run("62", title+" (review: synchronize)")), "_actions_runs_62_jobs": jobs("queued"),
-		}, false, "the latest codex review attempt (run 11) failed or was", "runs in run"},
-			map[string][][3]string{a: {id("10~review", ok), id("11~re-review", failed)}}},
-		{twinCase{"a twin reviews a head whose approval was carried", carried, map[string]string{
-			"twins_in_progress": runs(run("63", title+" (review: synchronize)")), "_actions_runs_63_jobs": jobs("in_progress"),
-		}, true, "codex approved " + a, "latest codex review attempt"},
-			map[string][][3]string{a: {id("10~review", ranNot)}, mid: {id("20~review", ranNot)}, root: {id("30~review", ok)}}},
-		{twinCase{"a twin reviews the head, a failed attempt on a carried-from head", carried, map[string]string{
-			"twins_queued": runs(run("64", title+" (review: synchronize)")), "_actions_runs_64_jobs": jobs("queued"),
-		}, false, "the latest codex review attempt (run 31) failed or was", "codex approved"},
-			map[string][][3]string{a: {id("10~review", ranNot)}, mid: {id("20~review", ranNot)}, root: {id("30~review", ok), id("31~re-review", failed)}}},
-		{twinCase{"an unfinished run on a carried-from head is no twin of the head", carried, map[string]string{
-			"listed_" + root: runs(run("65", "Code Review: PR #1 into main at "+root+" (review: synchronize)")), "_actions_runs_65_jobs": jobs("in_progress"),
-		}, false, "the latest codex review attempt (run 65) failed or was", "codex approved"},
-			map[string][][3]string{a: {id("10~review", ranNot)}, mid: {id("20~review", ranNot)}, root: {id("30~review", ok)}}},
-	} {
-		try(c.twinCase, c.attempts)
-	}
-
-	// Only the unfinished jobs of an active twin are passed over: a twin's
-	// run ID keeps its completed attempts (filter=all lists every attempt),
-	// so an earlier failed attempt of a rerun twin, or a twin that finished
-	// failed after the twin read, is ranked like any other run and fails.
-	codex := func(id, attempt, status, conclusion, started string) string {
-		s := fmt.Sprintf(`{"id":%s,"name":"Codex review","run_attempt":%s,"status":%q,"conclusion":%s`, id, attempt, status, conclusion)
-		if started != "" {
-			s += fmt.Sprintf(`,"started_at":%q`, started)
-		}
-		if status == "completed" {
-			s += `,"steps":[{"name":"Review the head with codex as uid 1000","conclusion":` + conclusion + `}]`
-		}
-		return s + "}"
-	}
-	scope := `{"id":1,"name":"Review scope (InfoSec guard)","run_attempt":1,"status":"completed","conclusion":"success","started_at":"2026-11-16T00:00:11Z"}`
-	for _, c := range []twinCase{
-		{"an approval, a failed re-review, its rerun queued", approved, map[string]string{
-			"twins_queued": runs(run("11", title+" (re-review: labeled effort:high)")),
-			"_actions_runs_11_jobs": `{"jobs":[` + scope + "," + codex("110", "1", "completed", `"failure"`, "2026-11-16T00:00:11Z") + "," +
-				codex("111", "2", "queued", "null", "") + `]}`,
-			"_actions_runs_11_jobs_latest": `{"jobs":[` + codex("111", "2", "queued", "null", "") + `]}`,
-		}, false, "the latest codex review attempt (run 11) failed or was", "runs in run"},
-		{"a twin finished failed after the twin read", approved, map[string]string{
-			"twins_in_progress":            runs(run("12", title+" (review: labeled code-review)")),
-			"_actions_runs_12_jobs":        `{"jobs":[` + scope + "," + codex("120", "1", "completed", `"failure"`, "2026-11-16T00:00:12Z") + `]}`,
-			"_actions_runs_12_jobs_latest": `{"jobs":[` + codex("120", "1", "in_progress", "null", "2026-11-16T00:00:12Z") + `]}`,
-		}, false, "the latest codex review attempt (run 12) failed or was", "runs in run"},
-	} {
-		try(c, nil)
+		try(c)
 	}
 }
 
@@ -977,167 +747,34 @@ func listRuns(t *testing.T, fix map[string]string, head, body string) {
 	fix[key] = string(out)
 }
 
-// Codex P1: the same-patch carry reads the source head's latest codex
-// review attempt before it posts, and carries nothing from a failed one.
-func TestCarryRefusesAHeadWhoseLatestAttemptFailed(t *testing.T) {
-	cr := codeReview(t)
-	i := strings.Index(cr, "\n          # SAME PATCH:")
-	j := strings.Index(cr, `posted=$(api POST "/pulls/$PR_NUM/reviews" "$WORK/review.json")`)
-	if i < 0 || j < i {
-		t.Fatalf("%s: no same-patch carry", codeReviewWorkflow)
-	}
-	if !regexp.MustCompile(`check_lineage "\$psha"`).MatchString(cr[i:j]) {
-		t.Errorf("the carry posts without reading the latest attempt on its source head")
-	}
-	def := regexp.MustCompile(`(?ms)^ +latest_attempt\(\) \{[^\n]*\n.*?^ +\}$`).FindString(cr[:i])
-	if def == "" {
-		t.Fatalf("guard: no latest_attempt")
-	}
-	lineage := regexp.MustCompile(`(?ms)^ +check_lineage\(\) \{[^\n]*\n.*?^ +\}$`).FindString(cr[:i])
-	if lineage == "" {
-		t.Fatalf("guard: no check_lineage")
-	}
-	vars := regexp.MustCompile(`(?ms)^ +jq_(runs|attempt|chain)='.*?'$`).FindAllString(cr[:i], -1)
-	if len(vars) != 3 {
-		t.Fatalf("guard: want jq_runs, jq_attempt and jq_chain, found %d", len(vars))
-	}
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("jq not installed")
-	}
-	a := strings.Repeat("a", 40)
-	for _, c := range []struct {
-		name string
-		runs [][3]string
-		want string
-	}{
-		{"failed last", [][3]string{{"10", "success", "success"}, {"11", "failure", "skipped"}, {"12", "skipped", "skipped"}}, "failed"},
-		{"succeeded last", [][3]string{{"11", "cancelled", "success"}, {"14", "success", "success"}}, "success"}, //nolint:misspell // the runner's spelling, not prose
-		{"lower-ID re-run failed last", [][3]string{{"10@2026-11-16T09:00:00Z", "failure", "success"}, {"11", "success", "success"}}, "failed"},
-		{"lower-ID re-run succeeded last", [][3]string{{"10@2026-11-16T09:00:00Z", "success", "success"}, {"11", "failure", "success"}}, "success"},
-		{"failed, then a guard-only re-run", [][3]string{{"10", "success", "success"}, {"11+guard", "failure", "success"}}, "failed"},
-		{"more jobs than one page", [][3]string{{"10", "success", "success"}, {"11", "page2", "success"}}, "die: cannot read the jobs of run 11"},
-		{"no attempt", [][3]string{{"12", "success", "skipped"}}, "none"},
-		// Codex P1 (#490): a duplicate the concurrency group canceled before
-		// its review step started, and a later same-head review run replaced
-		// with success, is no attempt; one canceled mid-review is. Round 3: a
-		// re-review canceled before its step with no later successful review
-		// run (only an unrelated label run, or none) still failed.
-		// Round 4: only a later real review (codex step success) replaces
-		// it; a guard-only skip=reviewed job does not.
-		{"dedup-cancelled after an approval, then a real review", [][3]string{{"10", "success", "success"}, {"11", "cancelled", "skipped"}, {"12", "success", "success"}}, "success"},                       //nolint:misspell // the runner's spelling, not prose
-		{"cancelled before any step after an approval, then a real review", [][3]string{{"10", "success", "success"}, {"11", "cancelled", "absent"}, {"12", "success", "success"}}, "success"},              //nolint:misspell // the runner's spelling, not prose
-		{"effort re-review cancelled before codex, then a guard-only skip=reviewed job", [][3]string{{"10", "success", "success"}, {"11", "cancelled", "skipped"}, {"12", "success", "skipped"}}, "failed"}, //nolint:misspell // the runner's spelling, not prose
-		{"cancelled before any step after an approval, then a guard-only job", [][3]string{{"10", "success", "success"}, {"11", "cancelled", "absent"}, {"12", "success", "skipped"}}, "failed"},            //nolint:misspell // the runner's spelling, not prose
-		{"re-review cancelled while queued, then an unrelated label", [][3]string{{"10", "success", "success"}, {"11", "cancelled", "skipped"}, {"12", "skipped", "skipped"}}, "failed"},                    //nolint:misspell // the runner's spelling, not prose
-		{"re-review cancelled before any step, nothing later", [][3]string{{"10", "success", "success"}, {"11", "cancelled", "absent"}}, "failed"},                                                          //nolint:misspell // the runner's spelling, not prose
-		{"cancelled while codex ran", [][3]string{{"10", "success", "success"}, {"11", "cancelled", "cancelled"}}, "failed"},                                                                                //nolint:misspell // the runner's spelling, not prose
-		{"failed before the review step", [][3]string{{"10", "success", "success"}, {"11", "failure", "absent"}}, "failed"},
-		// Round 5: the run-name's request kind decides a canceled job.
-		{"round 5: ordinary duplicate cancelled, ordinary guard-only job", [][3]string{{"10~review", "success", "success"}, {"11~review", "cancelled", "skipped"}, {"12~review", "success", "skipped"}}, "success"}, //nolint:misspell // the runner's spelling, not prose
-		{"round 4: effort:high re-review cancelled, guard-only job", [][3]string{{"10~review", "success", "success"}, {"11~re-review", "cancelled", "skipped"}, {"12~review", "success", "skipped"}}, "failed"},     //nolint:misspell // the runner's spelling, not prose
-		{"explicit re-review cancelled, then a real review", [][3]string{{"10~review", "success", "success"}, {"11~re-review", "cancelled", "absent"}, {"12~review", "success", "success"}}, "success"},             //nolint:misspell // the runner's spelling, not prose
-		{"unknown-kind run cancelled, guard-only job", [][3]string{{"10~review", "success", "success"}, {"11", "cancelled", "skipped"}, {"12~review", "success", "skipped"}}, "failed"},                             //nolint:misspell // the runner's spelling, not prose
-		{"ordinary duplicate cancelled, nothing later", [][3]string{{"10~review", "success", "success"}, {"11~review", "cancelled", "absent"}}, "success"},                                                          //nolint:misspell // the runner's spelling, not prose
-		// Round 6: a failed or canceled scope job of an explicit re-review skipped its review.
-		{"round 6: explicit re-review's scope failed, ordinary guard-only job", [][3]string{{"10~review", "success", "success"}, {"11~re-review", "scope:failure", ""}, {"12~review", "success", "skipped"}}, "failed"},
-		{"round 6: explicit re-review's scope failed, then a real review", [][3]string{{"10~review", "success", "success"}, {"11~re-review", "scope:failure", ""}, {"12~review", "success", "skipped"}, {"13~review", "success", "success"}}, "success"},
-		{"round 6: explicit re-review's scope cancelled, ordinary guard-only job", [][3]string{{"10~review", "success", "success"}, {"11~re-review", "scope:cancelled", ""}, {"12~review", "success", "skipped"}}, "failed"}, //nolint:misspell // the runner's spelling, not prose
-		{"round 6: ordinary duplicate's scope cancelled, ordinary guard-only job", [][3]string{{"10~review", "success", "success"}, {"11~review", "scope:cancelled", ""}, {"12~review", "success", "skipped"}}, "success"},   //nolint:misspell // the runner's spelling, not prose
-	} {
-		fix := map[string]string{}
-		reviewRuns(fix, a, c.runs)
-		dir := t.TempDir()
-		for k, v := range fix {
-			if err := os.WriteFile(filepath.Join(dir, k), []byte(v), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		script := "set -euo pipefail\nshopt -s inherit_errexit\ndie() { echo \"die: $*\" >&2; exit 1; }\n" +
-			"api() { local p=$2 f; f=$(printf '%s' \"${p%%\\?*}\" | tr / _); case \"$p\" in *head_sha=*) p=${p#*head_sha=}; f=${f}_${p%%&*} ;; esac; case \"$2\" in *filter=all*) ;; *) [ ! -f \"$FIX/${f}_latest\" ] || f=${f}_latest ;; esac; cat \"$FIX/$f\"; }\n" +
-			strings.Join(vars, "\n") + "\n" + def + "\nwf=7 PR_NUM=1 BASE_REF=main\nlatest_attempt " + a + "\n"
-		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "FIX="+dir)
-		out, err := cmd.CombinedOutput()
-		if got := strings.TrimSpace(string(out)); strings.HasPrefix(c.want, "die: ") {
-			if err == nil || !strings.Contains(got, c.want) {
-				t.Errorf("%s: latest_attempt %q (%v), want it to fail with %q", c.name, got, err, c.want)
-			}
-		} else if err != nil || got != c.want {
-			t.Errorf("%s: latest_attempt %q (%v), want %q", c.name, got, err, c.want)
-		}
-	}
-	// The A->B->C carry: B only carried A's approval; C is about to carry B's.
-	b := strings.Repeat("c", 40)
-	for _, c := range []struct {
-		name  string
-		aRuns [][3]string
-		want  string
-	}{
-		{"a failed re-review on the root A", [][3]string{{"10", "success", "success"}, {"11", "failure", "success"}}, "failed"},
-		{"a clean chain", [][3]string{{"10", "success", "success"}}, "success"},
-	} {
-		fix := map[string]string{"_pulls_1_reviews": carryChain(a, b, strings.Repeat("e", 40))}
-		reviewRuns(fix, a, c.aRuns)
-		reviewRuns(fix, b, [][3]string{{"20", "success", "skipped"}})
-		dir := t.TempDir()
-		for k, v := range fix {
-			if err := os.WriteFile(filepath.Join(dir, k), []byte(v), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		script := "set -euo pipefail\nshopt -s inherit_errexit\ndie() { echo \"die: $*\" >&2; exit 1; }\n" +
-			"api() { local p=$2 f; f=$(printf '%s' \"${p%%\\?*}\" | tr / _); case \"$p\" in *head_sha=*) p=${p#*head_sha=}; f=${f}_${p%%&*} ;; esac; cat \"$FIX/$f\"; }\n" +
-			"api_all() { api GET \"$1\"; }\n" +
-			strings.Join(vars, "\n") + "\n" + def + "\n" + lineage + "\nwf=7 PR_NUM=1 BASE_REF=main REVIEWER=codex\ncheck_lineage " + b + "\n"
-		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "FIX="+dir)
-		out, err := cmd.CombinedOutput()
-		if got := strings.TrimSpace(string(out)); err != nil || got != c.want {
-			t.Errorf("%s: check_lineage %q (%v), want %q", c.name, got, err, c.want)
-		}
-	}
-}
-
-// Codex P1 (#490, round 5): each run's run-name (display_title) names its
-// request kind, an explicit re-review (an agent:, model: or effort: label)
-// or an ordinary trigger, so the reducers can tell a replaced duplicate
-// from a canceled re-review; every reader of the run-name accepts it.
-func TestRunNameCarriesTheRequestKind(t *testing.T) {
+// v5.12.18: the run-name (display_title) names the PR, its base and its
+// head, and nothing else; the guard refuses a run not so named, and every
+// twin reader matches it exactly.
+func TestRunNameNamesThePRBaseAndHead(t *testing.T) {
 	cr := codeReview(t)
 	m := regexp.MustCompile(`(?m)^run-name: (.*)$`).FindStringSubmatch(cr)
 	if m == nil {
 		t.Fatalf("%s: no run-name", codeReviewWorkflow)
 	}
-	base := `"Code Review: PR #${{ github.event.pull_request.number }} into ${{ github.event.pull_request.base.ref }} at ${{ github.event.pull_request.head.sha }} (`
-	if !strings.HasPrefix(m[1], base) {
-		t.Errorf("the run-name does not start with the PR, base and head, then the kind: %s", m[1])
+	want := `"Code Review: PR #${{ github.event.pull_request.number }} into ${{ github.event.pull_request.base.ref }} at ${{ github.event.pull_request.head.sha }}"`
+	if m[1] != want {
+		t.Errorf("the run-name is not the PR, base and head:\n got %s\nwant %s", m[1], want)
 	}
-	for _, want := range []string{
-		"github.event.action", "github.event.label.name", "'re-review'", "'review'",
-		"startsWith(github.event.label.name, 'agent:')", "startsWith(github.event.label.name, 'model:')", "startsWith(github.event.label.name, 'effort:')",
-	} {
-		if !strings.Contains(m[1], want) {
-			t.Errorf("the run-name lacks %s: %s", want, m[1])
-		}
+	if !strings.Contains(cr, `[ "$my_title" = "Code Review: PR #$PR_NUM into $BASE_REF at $EVENT_SHA" ] ||`) {
+		t.Errorf("the guard does not refuse a run whose run-name is not its own")
 	}
-	if n := strings.Count(cr, `+ " (review: ")`); n < 4 {
-		t.Errorf("want the guard's twins and runs and the gate's runs and twin read to accept a run-name with its kind, found %d", n)
+	if n := strings.Count(cr, `title="Code Review: PR #$PR_NUM into $BASE_REF at $EVENT_SHA"`); n < 2 {
+		t.Errorf("want the gate's twin read and handoff to build the run-name from PR, base and head, found %d", n)
 	}
-	if n := strings.Count(cr, `+ " (re-review: ")`); n < 4 {
-		t.Errorf("want every run-name reader to accept an explicit re-review's run-name, found %d", n)
-	}
-	if strings.Contains(cr, `.display_title == $t)`) || strings.Contains(cr, `.display_title == $mine)`) {
-		t.Errorf("a run-name reader still matches only the run-name without its kind")
-	}
-	if !strings.Contains(cr, `"$my_base (review: "*")"`) || !strings.Contains(cr, `"$my_base (re-review: "*")"`) {
-		t.Errorf("the guard refuses its own run-name with the kind")
+	if n := strings.Count(cr, `.display_title == $`); n < 3 {
+		t.Errorf("want the guard's twins and the gate's twin read and handoff to match the run-name exactly, found %d", n)
 	}
 }
 
-// Codex P1 (#490, round 3): enablePullRequestAutoMerge can answer with no
-// error and no auto-merge request; the step reads the request it selected
-// and reports such an answer not armed. expectedHeadOid stays: GitHub's live
-// schema (introspection 2026-11-17) lists it on EnablePullRequestAutoMergeInput.
+// The re-arm step runs only after the confirm step, pins the mutation to the
+// approved head (expectedHeadOid: GitHub's live schema, introspection
+// 2026-11-17, lists it on EnablePullRequestAutoMergeInput) and reports armed
+// only when GitHub's answer carries no error.
 func TestRearmChecksTheAutoMergeRequest(t *testing.T) {
 	cr := codeReview(t)
 	i := strings.Index(cr, "- name: Re-arm auto-merge on the approved head")
@@ -1149,23 +786,20 @@ func TestRearmChecksTheAutoMergeRequest(t *testing.T) {
 		t.Fatalf("%s: the re-arm step has no clean-status merge", codeReviewWorkflow)
 	}
 	step := cr[i : i+j]
-	m := regexp.MustCompile(`mutation\([^']*enablePullRequestAutoMerge\(input:\{([^}]*)\}\)\{([^']*)\}'`).FindStringSubmatch(step)
+	if !strings.Contains(step, "if: env.FORGE == 'github' && steps.confirm.outcome == 'success'") {
+		t.Errorf("the re-arm step does not run only after a codex verdict is confirmed on this head")
+	}
+	m := regexp.MustCompile(`mutation\([^']*enablePullRequestAutoMerge\(input:\{([^}]*)\}\)`).FindStringSubmatch(step)
 	if m == nil {
 		t.Fatalf("the re-arm step has no enablePullRequestAutoMerge mutation")
 	}
 	if !strings.Contains(m[1], "expectedHeadOid:$h") {
 		t.Errorf("the mutation is not pinned to the approved head (expectedHeadOid): %s", m[1])
 	}
-	if !regexp.MustCompile(`pullRequest\{[^']*autoMergeRequest\{enabledAt\}`).MatchString(m[2]) {
-		t.Errorf("the mutation does not select pullRequest.autoMergeRequest.enabledAt: %s", m[2])
-	}
-	check := regexp.MustCompile(`\.data\.enablePullRequestAutoMerge\.pullRequest\.autoMergeRequest\.enabledAt`).FindStringIndex(step)
+	check := strings.Index(step, `if [ -z "$why" ]; then`)
 	armed := strings.Index(step, "armed to auto-merge (squash)")
-	if check == nil || armed < 0 || check[0] > armed {
-		t.Errorf("the step reports armed without reading the auto-merge request it got back")
-	}
-	if !strings.Contains(step, "# CUSTOMIZE: local fix pending upstream (template v5.12.3, Codex P1 on #490)") {
-		t.Errorf("the auto-merge request check carries no CUSTOMIZE marker")
+	if check < 0 || armed < 0 || check > armed {
+		t.Errorf("the step reports armed without reading the errors GitHub gave back")
 	}
 }
 
@@ -1192,10 +826,10 @@ esac
 if [ -f "$STUB_DIR/$f" ]; then cp "$STUB_DIR/$f" "$out"; printf 200; else echo '{}' > "$out"; printf 404; fi
 `
 
-// runRearm runs the re-arm step's script against a PR whose live base is
-// liveBase, for a run reviewed against main, and returns its exit status,
+// runRearm runs the re-arm step's script against an open PR on the approved
+// head whose live labels are labels (a JSON array), and returns its exit status,
 // output and the API calls it made.
-func runRearm(t *testing.T, liveBase string) (int, string, []string) {
+func runRearm(t *testing.T, labels string) (int, string, []string) {
 	t.Helper()
 	for _, tool := range []string{"bash", "jq"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -1216,7 +850,7 @@ func runRearm(t *testing.T, liveBase string) (int, string, []string) {
 		filepath.Join(bin, "curl"):       rearmCurl,
 		filepath.Join(work, "lib.sh"):    "load_token() { :; }\nHDR=\"$WORK/hdr\"\n",
 		filepath.Join(work, "hdr"):       "Authorization: token x\n",
-		filepath.Join(dir, "pr.json"):    fmt.Sprintf(`{"state":"open","draft":false,"auto_merge":null,"node_id":"PR_1","head":{"sha":%q},"base":{"ref":%q}}`, head, liveBase),
+		filepath.Join(dir, "pr.json"):    fmt.Sprintf(`{"state":"open","draft":false,"auto_merge":null,"node_id":"PR_1","head":{"sha":%q},"base":{"ref":"main"},"labels":%s}`, head, labels),
 		filepath.Join(dir, "arm.json"):   `{"errors":[{"message":"Pull request is in clean status"}]}`,
 		filepath.Join(dir, "merge.json"): `{"sha":"2222222222222222222222222222222222222222","merged":true}`,
 		filepath.Join(dir, "step.sh"):    script,
@@ -1245,38 +879,42 @@ func runRearm(t *testing.T, liveBase string) (int, string, []string) {
 	return code, string(out), strings.Fields(strings.ReplaceAll(string(calls), " ", "_"))
 }
 
-// TestRearmRefusesARetargetedPullRequest: a PR retargeted after the confirm
-// step is neither armed nor merged; on the reviewed base the step goes on
-// (here GitHub reads it clean, so it squash-merges at the approved head).
-func TestRearmRefusesARetargetedPullRequest(t *testing.T) {
-	code, out, calls := runRearm(t, "release")
-	for _, c := range calls {
-		if !strings.HasPrefix(c, "GET_") {
-			t.Errorf("retargeted PR: the step made a write call %s\n%s", c, out)
+// TestRearmNeverArmsAHeldPullRequest: a PR carrying a hold label
+// (do-not-finish, needs-owner, needs-coordinator) is neither armed nor
+// merged, and the step ends green (v5.12.16); with no hold it goes on (here
+// GitHub reads it clean, so it squash-merges at the approved head). A
+// retargeted PR is refused by the gate (TestGateRefusesARetargetedPullRequest).
+func TestRearmNeverArmsAHeldPullRequest(t *testing.T) {
+	for _, hold := range []string{"do-not-finish", "needs-owner", "needs-coordinator"} {
+		code, out, calls := runRearm(t, `[{"name":"code-review"},{"name":"`+hold+`"}]`)
+		for _, c := range calls {
+			if !strings.HasPrefix(c, "GET_") {
+				t.Errorf("%s: the step made a write call %s\n%s", hold, c, out)
+			}
+		}
+		if code != 0 || !strings.Contains(out, "auto-merge is not armed") {
+			t.Errorf("%s: want a green step that leaves the PR unarmed, got exit %d:\n%s", hold, code, out)
 		}
 	}
-	if code == 0 || !strings.Contains(out, "retargeted") {
-		t.Errorf("retargeted PR: want a red step naming the retarget, got exit %d:\n%s", code, out)
-	}
 
-	code, out, calls = runRearm(t, "main")
+	code, out, calls := runRearm(t, `[{"name":"code-review"}]`)
 	want := []string{
 		"GET_https://api.example/repos/o/r/pulls/7",
 		"POST_https://api.example/graphql",
 		"PUT_https://api.example/repos/o/r/pulls/7/merge",
 	}
 	if code != 0 || strings.Join(calls, " ") != strings.Join(want, " ") || !strings.Contains(out, "squash-merged") {
-		t.Errorf("same base: want exit 0, calls %v and a squash merge; got exit %d, calls %v:\n%s", want, code, calls, out)
+		t.Errorf("no hold: want exit 0, calls %v and a squash merge; got exit %d, calls %v:\n%s", want, code, calls, out)
 	}
 }
 
 // TestFreshOwnerResumeResetsAnExhaustedCount: an exhausted review keeps
-// needs-coordinator, so a fresh owner-resume must restart the count with
-// that label still on (and take it off), or the new head hits round-limit.
+// needs-coordinator, so a fresh owner-resume restarts the count with that
+// label still on (v5.12.1); the posting step takes both labels off later.
 func TestFreshOwnerResumeResetsAnExhaustedCount(t *testing.T) {
 	cr := codeReview(t)
 	i := strings.Index(cr, "          # v5.10.7: THE OWNER RESUMES.")
-	j := strings.Index(cr, `          if [ "$done_rounds" -ge "$limit" ] && [ "$latest" != APPROVED ]; then`)
+	j := strings.Index(cr, `          if [ "$done_rounds" -ge "$limit" ] && [ "$latest" != APPROVED ] && [ "$head_moved" = 1 ]; then`)
 	if i < 0 || j < i {
 		t.Fatalf("%s: no owner-resume block before the round limit", codeReviewWorkflow)
 	}
@@ -1286,7 +924,7 @@ func TestFreshOwnerResumeResetsAnExhaustedCount(t *testing.T) {
 	for _, c := range []struct {
 		name, labels, resumeID, want string
 	}{
-		{"fresh owner-resume with needs-coordinator on", `["code-review","needs-coordinator","owner-resume"]`, "77", "rounds=0 limit=2 relabel= needs-coordinator"},
+		{"fresh owner-resume with needs-coordinator on", `["code-review","needs-coordinator","owner-resume"]`, "77", "rounds=0 limit=5 relabel="},
 		{"no owner-resume with needs-coordinator on", `["code-review","needs-coordinator"]`, "", "rounds=5 limit=5 relabel="},
 	} {
 		script := "set -euo pipefail\nshopt -s inherit_errexit\ndie() { echo \"die: $*\" >&2; exit 1; }\n" +
