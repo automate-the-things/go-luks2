@@ -584,6 +584,41 @@ func TestGateWalkStopsAtAFreshDirectApproval(t *testing.T) {
 	}
 }
 
+// A go-luks2 local fix pending upstream (template v5.12.18): the gate checks
+// the latest attempt on each head of the live carry chain, so a later
+// successful review job on one head that posted no direct approval does not
+// hide a failed latest attempt on a head it was carried from.
+func TestGateChecksTheLatestAttemptOnEachHead(t *testing.T) {
+	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	review := func(n int, h, from string) string {
+		body := "<!-- codex-review:verdict head=" + h + " patch=" + strings.Repeat("d", 40) + " -->\nApproved"
+		if from != "" {
+			body = "<!-- codex-review:verdict head=" + h + " patch=" + strings.Repeat("d", 40) + " carried=" + from + " -->\nCarried"
+		}
+		return fmt.Sprintf(`{"id":%d,"user":{"login":"codex"},"commit_id":%q,"state":"APPROVED","submitted_at":"2026-11-16T01:00:00Z","body":%q}`, n, h, body)
+	}
+	for _, c0 := range []struct {
+		name     string
+		aRuns    [][3]string
+		pass     bool
+		mentions string
+	}{
+		{"A's latest attempt failed", [][3]string{{"41", "success", "success"}, {"43", "failure", "success"}}, false, "(run 43) failed or was cancelled on " + a},
+		{"A's latest attempt succeeded", [][3]string{{"41", "success", "success"}}, true, "codex approved " + c},
+	} {
+		// A approved directly, carried to B; B's review job succeeded
+		// with no direct approval; B carried to C.
+		fix := map[string]string{"_pulls_1_reviews": "[" + review(1, a, "") + "," + review(2, b, a) + "," + review(3, c, b) + "]"}
+		reviewRuns(fix, a, c0.aRuns)
+		reviewRuns(fix, b, [][3]string{{"45", "success", "success"}})
+		reviewRuns(fix, c, [][3]string{{"50", "success", "skipped"}})
+		code, out := runGate(t, c, fix)
+		if (code == 0) != c0.pass || !strings.Contains(out, c0.mentions) {
+			t.Errorf("%s: exit %d, want pass=%v and %q in:\n%s", c0.name, code, c0.pass, c0.mentions, out)
+		}
+	}
+}
+
 // A go-luks2 local fix pending upstream (template v5.12.18): the same-patch
 // carry never carries from a head whose latest codex attempt, or that of any
 // head in its carry chain, failed or was canceled.

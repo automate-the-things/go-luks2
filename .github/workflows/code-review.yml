@@ -4314,8 +4314,8 @@ jobs:
             done
           }
           # CUSTOMIZE: local fix pending upstream (template v5.12.18): the LATEST
-          # codex review attempt across this PR's runs on the head, and on any head
-          # its approval was carried from, decides: a failed or cancelled one (a
+          # codex review attempt of this PR's runs on the head, and on each head
+          # its approval was carried from, decides per head: a failed one (a
           # requested re-review that did not finish) keeps the gate red whatever
           # label or same-patch push follows, until a later attempt succeeds. An
           # attempt is a Codex review job that ran the codex step, or that ended
@@ -4330,12 +4330,13 @@ jobs:
           jq_attempt='if (.jobs | type) != "array" or (.total_count // 0) > (.jobs | length) then error("more jobs than one page") else .jobs[] | select(.name == "Codex review" or (.name == "Review scope (InfoSec guard)" and .status == "completed" and .conclusion != null and .conclusion != "success" and .conclusion != "skipped")) | [(.started_at // (if $rs == "" then "9999" else $rs end)), (.run_attempt // 0), (.id // 0), (if .name != "Codex review" then (if .conclusion == "cancelled" and $kind == "review" then "none" else "failed" end) elif . == null or .conclusion == "skipped" then "none" elif .status == "completed" and .conclusion == "cancelled" and (any(.steps[]?; .name == "Review the head with codex as uid 1000" and (.conclusion // "skipped") != "skipped") | not) then (if $kind == "review" then "none" else "cancelled" end) elif .status != "completed" or .conclusion != "success" then "failed" elif any(.steps[]?; .name == "Review the head with codex as uid 1000" and .conclusion == "success") then "success" else "done" end), $id] | @tsv end'
           # shellcheck disable=SC2016 # $r, $s, $u, $h are jq's
           jq_chain='. as $r | def src($h): $r | [ .[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") ] as $a | if any($a[]; test("carried=[0-9a-f]{40}") | not) then empty else [ $a[] | capture("carried=(?<o>[0-9a-f]{40})").o ] | unique | .[] end; {seen: [$s], todo: [$s], n: 0} | until(.todo == []; if .n >= 20 then error("a carry chain longer than 20 heads") else ([ .todo[] | src(.) ] | unique) as $next | ($next - .seen) as $new | if ($new | length) < ($next | length) then error("a carry chain with a cycle") else {seen: (.seen + $new), todo: $new, n: (.n + 1)} end end) | .seen[1:] | .[]'
-          check_attempts() { # head... -> fails if the latest attempt on them failed
-            local h runs id kind rs rows="" st j skip=""
-            runs=$(for h in "$@"; do
-                    get "/actions/workflows/$wf/runs?head_sha=$h&per_page=100" |
-                      jq -r --arg t "Code Review: PR #$PR_NUM into $BASE_REF at $h" "$jq_runs" || exit 3
-                  done) || fail "cannot list the review runs on $*"
+          check_attempts() { # head... -> fails if the latest attempt on any one failed
+            local h runs id kind rs rows st j skip=""
+            for h in "$@"; do # per head, as the guard's check_lineage
+            runs=$(get "/actions/workflows/$wf/runs?head_sha=$h&per_page=100" |
+                   jq -r --arg t "Code Review: PR #$PR_NUM into $BASE_REF at $h" "$jq_runs") ||
+              fail "cannot list the review runs on $h"
+            rows=""
             while IFS=$'\t' read -r id kind rs; do
               [ -n "$id" ] || continue
               j=$(get "/actions/runs/$id/jobs?filter=all&per_page=100") || fail "cannot read the jobs of run $id"
@@ -4356,9 +4357,9 @@ jobs:
             st=$(printf '%s' "$rows" | LC_ALL=C sort -t $'\t' -k1,1r -k2,2nr -k3,3nr |
                  awk -F '\t' -v sk="$skip" 'BEGIN { n = split(sk, a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 } ($3 in skip) { next } $4 == "done" { next } $4 == "cancelled" { $4 = "failed" } $4 == "success" || $4 == "failed" { print $4, $5; exit }')
             case "$st" in
-              success\ *) return 0 ;;
-              failed\ *) fail "a requested re-review has not approved head $EVENT_SHA: the latest codex review attempt (run ${st#* }) failed or was cancelled, so no earlier approval stands. Request the review again (an effort: label) for a new attempt" ;;
+              failed\ *) fail "a requested re-review has not approved head $EVENT_SHA: the latest codex review attempt (run ${st#* }) failed or was cancelled on $h, so no earlier approval stands. Request the review again (an effort: label) for a new attempt" ;;
             esac
+            done
           }
           pr=$(get "/pulls/$PR_NUM")
           same_base "$pr"
