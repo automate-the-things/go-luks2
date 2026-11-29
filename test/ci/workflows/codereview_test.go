@@ -49,7 +49,7 @@ func nonCodePaths(t *testing.T) *regexp.Regexp {
 // livePR is PR 1's live body into main of o/r: its author and head repository.
 func livePR(head, author, repo string) string {
 	return `{"base":{"ref":"main","repo":{"full_name":"o/r"}},"head":{"sha":"` + head + `","repo":{"full_name":"` + repo +
-		`"}},"user":{"login":"` + author + `"}}`
+		`"}},"user":{"login":"` + author + `"},"labels":[]}`
 }
 
 // Codex P1: a workflow controls credentials and merge enforcement. Workflows
@@ -244,7 +244,13 @@ func gateStep(t *testing.T) string {
 	if i < 0 {
 		t.Fatalf("%s: no gate step", codeReviewWorkflow)
 	}
-	return cr[i:]
+	// v5.12.7 put the twin handoff step after the gate step: the gate step
+	// ends where the next step (or job) begins.
+	g := cr[i:]
+	if j := regexp.MustCompile(`(?m)^      - name: |^  [a-z]`).FindStringIndex(g[1:]); j != nil {
+		g = g[:j[0]+1]
+	}
+	return g
 }
 
 // Codex P1: a PR retargeted since the event passes nothing. The gate reads
@@ -252,19 +258,41 @@ func gateStep(t *testing.T) string {
 // no-review exit and again after the wait for in-flight reviews.
 func TestGateRefusesARetargetedPullRequest(t *testing.T) {
 	g := gateStep(t)
-	def := regexp.MustCompile(`(?ms)^ +check_base\(\) \{\n.*?^ +\}$`).FindString(g)
-	if def == "" || !strings.Contains(def, `"/pulls/$PR_NUM"`) || !strings.Contains(def, ".base.ref") ||
-		!strings.Contains(def, `"$BASE_REF"`) || !strings.Contains(def, "fail ") {
-		t.Fatalf("gate: no check_base reading the live base.ref against $BASE_REF:\n%s", def)
+	// v5.12.11: same_base checks a live PR body's base.ref against
+	// $BASE_REF; holds reads the live PR and calls it.
+	def := regexp.MustCompile(`(?ms)^ +same_base\(\) \{[^\n]*\n.*?^ +\}$`).FindString(g)
+	if def == "" || !strings.Contains(def, ".base.ref") || !strings.Contains(def, `"$BASE_REF"`) || !strings.Contains(def, "fail ") {
+		t.Fatalf("gate: no same_base reading the live base.ref against $BASE_REF:\n%s", def)
 	}
-	exempt := regexp.MustCompile(`(?ms)^ +if \[ "\$exempt" = 1 \]; then\n.*?^ +fi$`).FindString(g)
-	if !regexp.MustCompile(`(?m)^ +check_base$[\s\S]*exit 0`).MatchString(exempt) {
-		t.Errorf("gate: the no-review exit does not check the live base first:\n%s", exempt)
+	holds := regexp.MustCompile(`(?ms)^ +holds\(\) \{\n.*?^ +\}$`).FindString(g)
+	if holds == "" || !strings.Contains(holds, `get "/pulls/$PR_NUM"`) || !regexp.MustCompile(`(?m)^ +same_base "\$pr"$`).MatchString(holds) {
+		t.Fatalf("gate: no holds reading the live PR and its base:\n%s", holds)
+	}
+	exempt := strings.Index(g, `if [ "$exempt" = 1 ]; then`)
+	call := regexp.MustCompile(`(?m)^ +holds$`).FindAllStringIndex(g, -1)
+	if exempt < 0 || len(call) < 2 || call[0][0] > exempt {
+		t.Errorf("gate: the no-review exit does not check the live base first")
 	}
 	twin := strings.Index(g, "twin=${twin:-$id}")
 	verdict := strings.Index(g, "verdict=$(")
-	if twin < 0 || verdict < twin || !regexp.MustCompile(`(?m)^ +check_base$`).MatchString(g[twin:verdict]) {
+	if twin < 0 || verdict < twin || !regexp.MustCompile(`(?m)^ +holds$`).MatchString(g[twin:verdict]) {
 		t.Errorf("gate: no live base check between the twin read and the verdict")
+	}
+	// Run it: a PR retargeted to another base fails, with an exempt change
+	// and with an approved code change alike.
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	retargeted := strings.Replace(livePR(head, "go-luks2-agent[bot]", "o/r"), `"ref":"main"`, `"ref":"dev"`, 1)
+	approved := `[{"id":1,"user":{"login":"codex"},"commit_id":"` + head + `","state":"APPROVED","submitted_at":"2026-11-16T01:00:00Z"}]`
+	for _, files := range []string{`[{"filename":"docs/a.md"}]`, `[{"filename":"main.go"}]`} {
+		fix := map[string]string{
+			"_compare_" + base + "..." + head: `{"files":` + files + `}`,
+			"_pulls_1":                        retargeted,
+			"_pulls_1_reviews":                approved,
+		}
+		code, out := runGateWith(t, head, fix)
+		if code != 3 || !strings.Contains(out, "was retargeted from main to dev") {
+			t.Errorf("retargeted PR, files %s: exit %d, want the gate's fail naming the retarget:\n%s", files, code, out)
+		}
 	}
 }
 
@@ -322,26 +350,36 @@ func TestGateRefusesAFailedReviewJob(t *testing.T) {
 		t.Fatalf("gate: no REVIEW_RESULT from needs.review.result in its env")
 	}
 	g := gateStep(t)
-	def := regexp.MustCompile(`(?ms)^ +check_review_result\(\) \{\n.*?^ +\}$`).FindString(g)
-	if def == "" {
-		t.Fatalf("gate: no check_review_result")
+	// v5.12.18 reads REVIEW_RESULT in an inline case, not a function.
+	loc := regexp.MustCompile(`(?ms)^ +case "\$REVIEW_RESULT" in\n.*?^ +esac$`).FindStringIndex(g)
+	if loc == nil {
+		t.Fatalf("gate: no case on REVIEW_RESULT")
 	}
+	check := g[loc[0]:loc[1]]
 	exempt := strings.Index(g, `if [ "$exempt" = 1 ]; then`)
 	verdict := strings.Index(g, "verdict=$(")
-	call := regexp.MustCompile(`(?m)^ +check_review_result$`).FindStringIndex(g)
-	if call == nil || call[0] < exempt || call[0] > verdict {
-		t.Errorf("gate: check_review_result is not called after the no-review exit and before the verdict")
+	if loc[0] < exempt || loc[0] > verdict {
+		t.Errorf("gate: the REVIEW_RESULT check is not after the no-review exit and before the verdict")
 	}
 	for _, c := range []struct {
 		result string
 		ok     bool
 	}{{"failure", false}, {"cancelled", false}, {"skipped", true}, {"success", true}} { //nolint:misspell // the runner's spelling, not prose
-		script := "set -euo pipefail\nfail() { echo \"fail: $*\" >&2; exit 3; }\n" + def + "\ncheck_review_result\necho passed\n"
+		script := "set -euo pipefail\nfail() { echo \"fail: $*\" >&2; exit 3; }\n" + check + "\necho passed\n"
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "REVIEW_RESULT="+c.result)
+		cmd.Env = append(os.Environ(), "REVIEW_RESULT="+c.result, "EVENT_SHA=abc")
 		out, _ := cmd.CombinedOutput()
 		if passed := cmd.ProcessState.ExitCode() == 0 && strings.Contains(string(out), "passed"); passed != c.ok {
 			t.Errorf("review job %s: passed=%v, want %v (%s)", c.result, passed, c.ok, out)
+		}
+	}
+	// Run the whole gate: a failed review job refuses an approved head.
+	head := strings.Repeat("a", 40)
+	approved := `[{"id":1,"user":{"login":"codex"},"commit_id":"` + head + `","state":"APPROVED","submitted_at":"2026-11-16T01:00:00Z"}]`
+	for _, r := range []string{"failure", "cancelled"} { //nolint:misspell // the runner's spelling, not prose
+		code, out := runGateWith(t, head, map[string]string{"_pulls_1_reviews": approved}, "REVIEW_RESULT="+r)
+		if code != 3 || !strings.Contains(out, "no earlier approval of "+head+" is reused") {
+			t.Errorf("review job %s on an approved head: exit %d, want the gate's fail:\n%s", r, code, out)
 		}
 	}
 }
@@ -399,7 +437,7 @@ func runGateWith(t *testing.T, head string, fix map[string]string, extra ...stri
 	for _, l := range strings.Split(g[i+len("run: |\n"):], "\n") {
 		script.WriteString(strings.TrimPrefix(l, "          ") + "\n")
 	}
-	nonCode, row := workflowEnv(t, "NON_CODE_PATHS"), workflowEnv(t, "ROW_BRANCH")
+	nonCode, row, fixBranch := workflowEnv(t, "NON_CODE_PATHS"), workflowEnv(t, "ROW_BRANCH"), workflowEnv(t, "FIX_BRANCH")
 	authors, trusted := workflowEnv(t, "TRUSTED_AUTHORS"), workflowEnv(t, "TRUSTED_PR")
 	dir := t.TempDir()
 	bin, fixDir, work := filepath.Join(dir, "bin"), filepath.Join(dir, "fix"), filepath.Join(dir, "work")
@@ -440,7 +478,7 @@ func runGateWith(t *testing.T, head string, fix map[string]string, extra ...stri
 		"FIX="+fixDir, "GITHUB_RUN_ID=42", "GH_API_TOKEN=x", "FORGE=github", "REVIEWER=codex",
 		"REPO_API=https://api.example/repos/o/r", "PR_NUM=1", "EVENT_SHA="+head,
 		"BASE_SHA="+base, "BASE_REF=main", "REVIEW_RESULT=skipped", "SCOPE_RESULT=success",
-		"NON_CODE_PATHS="+nonCode, "ROW_BRANCH="+row, "HEAD_REF=row/1-gate",
+		"NON_CODE_PATHS="+nonCode, "ROW_BRANCH="+row, "FIX_BRANCH="+fixBranch, "HEAD_REF=row/1-gate",
 		"TRUSTED_AUTHORS="+authors, "TRUSTED_PR="+trusted)
 	cmd.Env = append(cmd.Env, extra...)
 	out, _ := cmd.CombinedOutput()
@@ -670,8 +708,8 @@ func TestGateRefusesAfterAFailedReviewAttempt(t *testing.T) {
 // is 10 minutes, since no wait is left to budget for.
 func TestGateNeverWaitsForATwinReview(t *testing.T) {
 	cr := codeReview(t)
-	if !strings.Contains(cr, "# code-review-template: v5.12.6 ") {
-		t.Errorf("%s: not template v5.12.6", codeReviewWorkflow)
+	if !strings.Contains(cr, "# code-review-template: v5.12.18 ") {
+		t.Errorf("%s: not template v5.12.18", codeReviewWorkflow)
 	}
 	gate := regexp.MustCompile(`(?ms)^  gate:\n.*?(?:^  [a-z]|\z)`).FindString(cr)
 	if gate == "" {
@@ -684,7 +722,7 @@ func TestGateNeverWaitsForATwinReview(t *testing.T) {
 	if strings.Contains(g, "sleep") {
 		t.Errorf("gate: the gate sleeps")
 	}
-	start, end := regexp.MustCompile(`(?m)^ +twin='' twins=''$`).FindStringIndex(g), strings.Index(g, "verdict=$(")
+	start, end := regexp.MustCompile(`(?m)^ +twin=$`).FindStringIndex(g), strings.Index(g, "verdict=$(")
 	if start == nil || end < start[1] {
 		t.Fatalf("gate: no twin read before the verdict")
 	}
@@ -696,14 +734,17 @@ func TestGateNeverWaitsForATwinReview(t *testing.T) {
 	if loop := regexp.MustCompile(`(?m)^ +(?:while|until) `).FindString(g[start[0]:end]); loop != "" {
 		t.Errorf("gate: the twin read loops (%q)", loop)
 	}
-	// The go-luks2 twin selector: the run-name alone or with either kind.
-	sel := `select(.id != $me and ($d == $t or ($d | startswith($t + " (review: ")) or ($d | startswith($t + " (re-review: ")))) | .id`
-	if strings.Count(g, sel) != 1 || strings.Contains(g, ".display_title == $t") {
-		t.Errorf("gate: the twin read does not match the PR, base and head with any request kind")
+	// v5.12.18: the run-name carries no request kind, so a twin is a run
+	// with this run's exact run-name (the PR, base and head).
+	sel := `select(.id != $me and .display_title == $t) | .id`
+	if strings.Count(g, sel) != 1 {
+		t.Errorf("gate: the twin read does not match the PR, base and head")
 	}
-	failNow := regexp.MustCompile(`(?m)^ +\[ "\$verdict" = APPROVED \] \|\| \[ -z "\$twin" \] \|\|\n +fail "the Codex review of \$EVENT_SHA runs in run \$twin; that run's gate posts this head's check`)
+	// v5.12.12 (ruling 1084): a twin reviewing the head fails the gate,
+	// approval or not.
+	failNow := regexp.MustCompile(`(?m)^ +\[ -z "\$twin" \] \|\|\n +fail "the Codex review of \$EVENT_SHA runs in run \$twin; that run's gate posts this head's check`)
 	if !failNow.MatchString(g) {
-		t.Errorf("gate: no fail-at-once branch for an unapproved head with a twin review")
+		t.Errorf("gate: no fail-at-once branch for a head with a twin review")
 	}
 	if fn, v := failNow.FindStringIndex(g), strings.Index(g, "verdict=$("); fn != nil && fn[0] < v {
 		t.Errorf("gate: the twin branch runs before the verdict is read")
@@ -782,34 +823,38 @@ func TestGateNeverWaitsForATwinReview(t *testing.T) {
 		{"no twin, approved", approved, nil, true, "codex approved " + a, "runs in run"},
 		{"no twin, not approved", "[]", nil, false, "no codex approval of " + a, "runs in run"},
 		{"no twin, changes requested", changes, nil, false, "codex requested changes on " + a, "runs in run"},
-		{"a queued twin of an ordinary push, not approved", "[]", map[string]string{
-			"twins_queued": runs(run("50", title+" (review: synchronize)")), "_actions_runs_50_jobs": jobs("queued"),
+		{"a queued twin, not approved", "[]", map[string]string{
+			"twins_queued": runs(run("50", title)), "_actions_runs_50_jobs": jobs("queued"),
 		}, false, "the Codex review of " + a + " runs in run 50; that run's gate posts this head's check (verdict here: NONE", "no codex approval"},
-		{"an in-progress twin of an explicit re-review, changes requested", changes, map[string]string{
-			"twins_in_progress": runs(run("51", title+" (re-review: labeled effort:high)")), "_actions_runs_51_jobs": jobs("in_progress"),
+		{"an in-progress twin, changes requested", changes, map[string]string{
+			"twins_in_progress": runs(run("51", title)), "_actions_runs_51_jobs": jobs("in_progress"),
 		}, false, "runs in run 51; that run's gate posts this head's check (verdict here: REQUEST_CHANGES", "requested changes on"},
-		{"a twin with the run-name of no kind", "[]", map[string]string{
-			"twins_queued": runs(run("52", title)), "_actions_runs_52_jobs": jobs("queued"),
-		}, false, "runs in run 52;", "no codex approval"},
+		// v5.12.18: the run-name carries no request kind, so a run-name
+		// with one is no run of this workflow's twin.
+		{"a run-name with a request kind is no twin", "[]", map[string]string{
+			"twins_queued": runs(run("52", title+" (review: synchronize)")), "_actions_runs_52_jobs": jobs("queued"),
+		}, false, "no codex approval of " + a, "runs in run"},
+		// v5.12.12 (ruling 1084): approval or not, a twin reviewing the
+		// head fails the gate; the twin's gate posts the check.
 		{"a twin reviews, the head is already approved", approved, map[string]string{
-			"twins_in_progress": runs(run("53", title+" (review: labeled code-review)")), "_actions_runs_53_jobs": jobs("in_progress"),
-		}, true, "codex approved " + a, "runs in run"},
+			"twins_in_progress": runs(run("53", title)), "_actions_runs_53_jobs": jobs("in_progress"),
+		}, false, "runs in run 53; that run's gate posts this head's check (verdict here: APPROVED", "codex approved"},
 		{"the first twin is named", "[]", map[string]string{
-			"twins_queued":          runs(run("54", title+" (review: synchronize)")),
-			"twins_in_progress":     runs(run("55", title+" (review: labeled code-review)")),
+			"twins_queued":          runs(run("54", title)),
+			"twins_in_progress":     runs(run("55", title)),
 			"_actions_runs_54_jobs": jobs("queued"), "_actions_runs_55_jobs": jobs("in_progress"),
 		}, false, "runs in run 54;", "run 55"},
 		{"a twin whose review has ended is no twin", "[]", map[string]string{
-			"twins_in_progress": runs(run("56", title+" (review: synchronize)")), "_actions_runs_56_jobs": jobs("completed"),
+			"twins_in_progress": runs(run("56", title)), "_actions_runs_56_jobs": jobs("completed"),
 		}, false, "no codex approval of " + a, "runs in run"},
 		{"this run itself is no twin", "[]", map[string]string{
-			"twins_in_progress": runs(run("42", title+" (review: synchronize)")), "_actions_runs_42_jobs": jobs("in_progress"),
+			"twins_in_progress": runs(run("42", title)), "_actions_runs_42_jobs": jobs("in_progress"),
 		}, false, "no codex approval of " + a, "runs in run"},
 		{"a run into another base is no twin", "[]", map[string]string{
-			"twins_queued": runs(run("57", "Code Review: PR #1 into dev at "+a+" (review: synchronize)")), "_actions_runs_57_jobs": jobs("queued"),
+			"twins_queued": runs(run("57", "Code Review: PR #1 into dev at "+a)), "_actions_runs_57_jobs": jobs("queued"),
 		}, false, "no codex approval of " + a, "runs in run"},
 		{"a run of another PR is no twin", "[]", map[string]string{
-			"twins_queued": runs(run("58", "Code Review: PR #10 into main at "+a+" (review: synchronize)")), "_actions_runs_58_jobs": jobs("queued"),
+			"twins_queued": runs(run("58", "Code Review: PR #10 into main at "+a)), "_actions_runs_58_jobs": jobs("queued"),
 		}, false, "no codex approval of " + a, "runs in run"},
 		{"a run-name with another suffix is no twin", "[]", map[string]string{
 			"twins_queued": runs(run("59", title+" (other: x)")), "_actions_runs_59_jobs": jobs("queued"),
@@ -817,7 +862,7 @@ func TestGateNeverWaitsForATwinReview(t *testing.T) {
 		{"the twin listing cannot be read", approved, map[string]string{"twins_unreadable": ""},
 			false, "cannot list the queued runs on " + a, "codex approved"},
 		{"a twin's jobs cannot be read", approved, map[string]string{
-			"twins_queued": runs(run("60", title+" (review: synchronize)")),
+			"twins_queued": runs(run("60", title)),
 		}, false, "cannot read the jobs of run 60", "codex approved"},
 	} {
 		try(c, nil)
