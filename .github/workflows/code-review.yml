@@ -2345,12 +2345,12 @@ jobs:
           # (cancelled in an ordinary run: a replaced duplicate, none).
           # shellcheck disable=SC2016 # $rs, $id and $kind are jq's
           jq_attempt='if (.jobs | type) != "array" or (.total_count // 0) > (.jobs | length) then error("more jobs than one page") else .jobs[] | select(.name == "Codex review" or (.name == "Review scope (InfoSec guard)" and .status == "completed" and .conclusion != null and .conclusion != "success" and .conclusion != "skipped")) | [(.started_at // (if $rs == "" then "9999" else $rs end)), (.run_attempt // 0), (.id // 0), (if .name != "Codex review" then (if .conclusion == "cancelled" and $kind == "review" then "none" else "failed" end) elif . == null or .conclusion == "skipped" then "none" elif .status == "completed" and .conclusion == "cancelled" and (any(.steps[]?; .name == "Review the head with codex as uid 1000" and (.conclusion // "skipped") != "skipped") | not) then (if $kind == "review" then "none" else "cancelled" end) elif .status != "completed" or .conclusion != "success" then "failed" elif any(.steps[]?; .name == "Review the head with codex as uid 1000" and .conclusion == "success") then "success" else "done" end), $id] | @tsv end'
-          # The heads an approval of $h was carried from (carried=), one step;
+          # The heads an approval of $h was carried from (marker carried=), one step;
           # none once $REVIEWER approved $h directly: that fresh review
           # supersedes what $h was carried from before. Keep it equal to the
           # src of the gate's jq_chain.
           # shellcheck disable=SC2016 # $u and $h are jq's
-          jq_src='[ .[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") ] as $a | if any($a[]; test("carried=[0-9a-f]{40}") | not) then empty else [ $a[] | capture("carried=(?<o>[0-9a-f]{40})").o ] | unique | .[] end'
+          jq_src='[ .[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") ] as $a | if any($a[]; test("\\A<!-- codex-review:verdict [^>\\n]* carried=[0-9a-f]{40} -->") | not) then empty else [ $a[] | capture("\\A<!-- codex-review:verdict [^>\\n]* carried=(?<o>[0-9a-f]{40}) -->").o ] | unique | .[] end'
           latest_attempt() { # head -> success, failed or none
             local runs id kind rs rows="" st
             runs=$(gha "/actions/workflows/$wf/runs?head_sha=$1&per_page=100" |
@@ -4332,12 +4332,14 @@ jobs:
           # a head approved directly, which supersedes its carried ancestry
           # (the depth limit counts the live chain: CARRY_MAX_HEADS heads from
           # EVENT_SHA, the carry's check_lineage limit). More than one page fails.
+          # carried= is read only from the verdict marker that leads a review
+          # body, never from the summary or findings quoted after it.
           # shellcheck disable=SC2016 # $t is jq's
           jq_runs='if (.workflow_runs | type) != "array" or .total_count > (.workflow_runs | length) then error("not one page of runs") else .workflow_runs[] | (.display_title // "") as $d | select($d == $t or ($d | startswith($t + " (review: ")) or ($d | startswith($t + " (re-review: "))) | [.id, (if ($d | startswith($t + " (review: ")) then "review" else "re-review" end), (.run_started_at // "")] | @tsv end'
           # shellcheck disable=SC2016 # $rs, $id and $kind are jq's
           jq_attempt='if (.jobs | type) != "array" or (.total_count // 0) > (.jobs | length) then error("more jobs than one page") else .jobs[] | select(.name == "Codex review" or (.name == "Review scope (InfoSec guard)" and .status == "completed" and .conclusion != null and .conclusion != "success" and .conclusion != "skipped")) | [(.started_at // (if $rs == "" then "9999" else $rs end)), (.run_attempt // 0), (.id // 0), (if .name != "Codex review" then (if .conclusion == "cancelled" and $kind == "review" then "none" else "failed" end) elif . == null or .conclusion == "skipped" then "none" elif .status == "completed" and .conclusion == "cancelled" and (any(.steps[]?; .name == "Review the head with codex as uid 1000" and (.conclusion // "skipped") != "skipped") | not) then (if $kind == "review" then "none" else "cancelled" end) elif .status != "completed" or .conclusion != "success" then "failed" elif any(.steps[]?; .name == "Review the head with codex as uid 1000" and .conclusion == "success") then "success" else "done" end), $id] | @tsv end'
           # shellcheck disable=SC2016 # $r, $s, $u, $h, $max are jq's
-          jq_chain='. as $r | def src($h): $r | [ .[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") ] as $a | if any($a[]; test("carried=[0-9a-f]{40}") | not) then empty else [ $a[] | capture("carried=(?<o>[0-9a-f]{40})").o ] | unique | .[] end; {seen: [$s], todo: [$s], n: 0} | until(.todo == []; if .n >= $max then error("a carry chain longer than \($max) heads") else ([ .todo[] | src(.) ] | unique) as $next | ($next - .seen) as $new | if ($new | length) < ($next | length) then error("a carry chain with a cycle") else {seen: (.seen + $new), todo: $new, n: (.n + 1)} end end) | .seen[1:] | .[]'
+          jq_chain='. as $r | def src($h): $r | [ .[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") ] as $a | if any($a[]; test("\\A<!-- codex-review:verdict [^>\\n]* carried=[0-9a-f]{40} -->") | not) then empty else [ $a[] | capture("\\A<!-- codex-review:verdict [^>\\n]* carried=(?<o>[0-9a-f]{40}) -->").o ] | unique | .[] end; {seen: [$s], todo: [$s], n: 0} | until(.todo == []; if .n >= $max then error("a carry chain longer than \($max) heads") else ([ .todo[] | src(.) ] | unique) as $next | ($next - .seen) as $new | if ($new | length) < ($next | length) then error("a carry chain with a cycle") else {seen: (.seen + $new), todo: $new, n: (.n + 1)} end end) | .seen[1:] | .[]'
           check_attempts() { # head... -> fails if the latest attempt on any one failed
             local h runs id kind rs rows st j skip=""
             for h in "$@"; do # per head, as the guard's check_lineage

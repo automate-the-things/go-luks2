@@ -539,6 +539,10 @@ func TestGateRefusesAfterAFailedReviewAttempt(t *testing.T) {
 // a fresh direct approval of its last head carries on to a new head without
 // the depth limit; a failed re-review after that approval still fails.
 func TestGateWalkStopsAtAFreshDirectApproval(t *testing.T) {
+	limit, err := strconv.Atoi(workflowEnv(t, "CARRY_MAX_HEADS"))
+	if err != nil || limit < 2 {
+		t.Fatalf("CARRY_MAX_HEADS is not a chain limit of 2 heads or more: %v", err)
+	}
 	cr := codeReview(t)
 	src := regexp.MustCompile(`(?m)^ +jq_src='(.*)'$`).FindStringSubmatch(cr)
 	chain := regexp.MustCompile(`(?m)^ +jq_chain='\. as \$r \| def src\(\$h\): \$r \| (.*?); \{seen:`).FindStringSubmatch(gateStep(t))
@@ -561,24 +565,25 @@ func TestGateWalkStopsAtAFreshDirectApproval(t *testing.T) {
 		pass     bool
 		mentions string
 	}{
-		{"a fresh direct approval ends the chain", true, [][3]string{ranNot, ok}, true, "codex approved " + head(21)},
-		{"a failed re-review after the direct approval", true, [][3]string{ranNot, ok, failed}, false, "a requested re-review has not approved head " + head(21)},
-		{"a fresh review with no direct approval", false, [][3]string{ranNot, ok}, false, "cannot follow the carried approvals of " + head(21)},
+		{"a fresh direct approval ends the chain", true, [][3]string{ranNot, ok}, true, "codex approved " + head(limit+1)},
+		{"a failed re-review after the direct approval", true, [][3]string{ranNot, ok, failed}, false, "a requested re-review has not approved head " + head(limit+1)},
+		{"a fresh review with no direct approval", false, [][3]string{ranNot, ok}, false, "cannot follow the carried approvals of " + head(limit+1)},
 	} {
-		// head(0) approved directly; head(1..20) each carried from the one
-		// before; then head(20) reviewed fresh; head(21) carried from it.
+		// head(0) approved directly; head(1..limit) each carried from the
+		// one before, a chain past the shared limit; then head(limit)
+		// reviewed fresh; head(limit+1) carried from it.
 		list := []string{review(1, head(0), "")}
-		for i := 1; i <= 20; i++ {
+		for i := 1; i <= limit; i++ {
 			list = append(list, review(i+1, head(i), head(i-1)))
 		}
 		if c.direct {
-			list = append(list, review(30, head(20), ""))
+			list = append(list, review(limit+10, head(limit), ""))
 		}
-		list = append(list, review(31, head(21), head(20)))
+		list = append(list, review(limit+11, head(limit+1), head(limit)))
 		fix := map[string]string{"_pulls_1_reviews": "[" + strings.Join(list, ",") + "]"}
-		reviewRuns(fix, head(21), [][3]string{{"50", "success", "skipped"}})
-		reviewRuns(fix, head(20), c.lastRuns)
-		code, out := runGate(t, head(21), fix)
+		reviewRuns(fix, head(limit+1), [][3]string{{"50", "success", "skipped"}})
+		reviewRuns(fix, head(limit), c.lastRuns)
+		code, out := runGate(t, head(limit+1), fix)
 		if (code == 0) != c.pass || !strings.Contains(out, c.mentions) {
 			t.Errorf("%s: exit %d, want pass=%v and %q in:\n%s", c.name, code, c.pass, c.mentions, out)
 		}
@@ -852,6 +857,65 @@ func TestCarryAndGateShareTheChainLimit(t *testing.T) {
 		if (code == 0) != c.pass || !strings.Contains(out, mentions) {
 			t.Errorf("%s: gate exit %d, want pass=%v and %q in:\n%s", c.name, code, c.pass, mentions, out)
 		}
+		if tooLong := fmt.Sprintf("a carry chain longer than %d heads", limit); !c.pass && !strings.Contains(out, tooLong) {
+			t.Errorf("%s: gate output lacks %q:\n%s", c.name, tooLong, out)
+		}
+	}
+}
+
+// TestCarriedIsReadOnlyFromTheVerdictMarker pins that check_lineage and the
+// gate read carried= only from the verdict marker that leads a review body.
+// A fresh direct approval whose summary or findings quote carried=<sha> (the
+// head itself, or a failed ancestor, even as a whole quoted marker line)
+// stays a fresh approval; a real carried marker still parses, and text quoted
+// after it adds no ancestor.
+func TestCarriedIsReadOnlyFromTheVerdictMarker(t *testing.T) {
+	head, failed, carry := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	patch := strings.Repeat("d", 40)
+	quoted := "\n## Codex review: APPROVED\n\nThe summary quotes carried=" + head + " and carried=" + failed + ".\n\n" +
+		"- [P2] a finding quoting the marker:\n  <!-- codex-review:verdict head=" + head + " patch=" + patch + " carried=" + failed + " -->\n"
+	review := func(n int, h, body string) string {
+		return fmt.Sprintf(`{"id":%d,"user":{"login":"codex"},"commit_id":%q,"state":"APPROVED","submitted_at":"2026-11-16T01:00:00Z","body":%q}`, n, h, body)
+	}
+	direct := review(2, head, "<!-- codex-review:verdict head="+head+" patch="+patch+" round=1 -->"+quoted)
+	failedApproval := review(1, failed, "<!-- codex-review:verdict head="+failed+" patch="+patch+" round=1 -->\nApproved")
+	fixture := func(reviews ...string) map[string]string {
+		fix := map[string]string{"_pulls_1_reviews": "[" + strings.Join(reviews, ",") + "]"}
+		reviewRuns(fix, failed, [][3]string{{"43", "failure", "success"}})
+		reviewRuns(fix, head, [][3]string{{"41", "success", "success"}})
+		reviewRuns(fix, carry, [][3]string{{"50", "success", "skipped"}})
+		return fix
+	}
+
+	// A fresh direct approval that quotes carried= text.
+	fix := fixture(failedApproval, direct)
+	if got, err := runLineage(t, fix, head); err != nil || got != "success" {
+		t.Errorf("direct approval quoting carried=: check_lineage %q (%v), want success", got, err)
+	}
+	if code, out := runGate(t, head, fix); code != 0 || !strings.Contains(out, "codex approved "+head) {
+		t.Errorf("direct approval quoting carried=: gate exit %d, want a pass in:\n%s", code, out)
+	}
+
+	// A real carried marker, from the approved head, with carried= text of a
+	// failed ancestor quoted after it.
+	carried := review(3, carry, "<!-- codex-review:verdict head="+carry+" patch="+patch+" ctx="+patch+" carried="+head+" -->"+quoted)
+	fix = fixture(failedApproval, direct, carried)
+	if got, err := runLineage(t, fix, carry); err != nil || got != "success" {
+		t.Errorf("real carried marker: check_lineage %q (%v), want success", got, err)
+	}
+	if code, out := runGate(t, carry, fix); code != 0 || !strings.Contains(out, "codex approved "+carry) {
+		t.Errorf("real carried marker: gate exit %d, want a pass in:\n%s", code, out)
+	}
+
+	// A real carried marker from the failed ancestor still parses: the
+	// ancestry is followed and the failed review blocks.
+	fromFailed := review(3, carry, "<!-- codex-review:verdict head="+carry+" patch="+patch+" ctx="+patch+" round=2 carried="+failed+" -->\nCarried")
+	fix = fixture(failedApproval, fromFailed)
+	if got, err := runLineage(t, fix, carry); err != nil || got != "failed" {
+		t.Errorf("carried from a failed head: check_lineage %q (%v), want failed", got, err)
+	}
+	if code, out := runGate(t, carry, fix); code == 0 {
+		t.Errorf("carried from a failed head: gate passed, want a block in:\n%s", out)
 	}
 }
 
