@@ -25,10 +25,19 @@ const (
 // its override, and ubuntu-latest off github.com.
 const preflightRunsOn = `${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
 
-// preflightRunsOnV164 is ci-template v1.64's preflight runs-on value with its
-// comment: ubuntu-latest on every event; v1.64 withdrew v1.52's form (above,
-// which the runner-label checker still accepts) and CI_PREFLIGHT_RUNS_ON.
-const preflightRunsOnV164 = "ubuntu-latest   # v1.64"
+// preflightRunsOnV165Expr is ci-template v1.65's preflight runs-on value:
+// under the repository variable CI_RUNNER_POOL=balanced, v1.63's form (the
+// main-only label on a push to main when CI_MAIN_RUNNER_LABEL and
+// CI_MAIN_RUNNER_LABEL_DOCKER are set, otherwise CI_PREFLIGHT_RUNS_ON, read
+// again, or bigdisk for a push to main and a same-repository pull request,
+// ubuntu-latest for every other event); without it ubuntu-latest on every
+// event, as v1.64's literal was.
+const preflightRunsOnV165Expr = `${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}`
+
+// preflightRunsOnV165 is ci-template v1.65's preflight runs-on value with its
+// comment. v1.65 replaced v1.64's literal (`ubuntu-latest   # v1.64`, which
+// the runner-label checker still accepts on preflight).
+const preflightRunsOnV165 = preflightRunsOnV165Expr + "   # v1.65"
 
 // releaseRunsOn is the runs-on line of the release-runner `if:` fixtures.
 const releaseRunsOn = "release  # self-hosted: hardware: the host"
@@ -176,6 +185,13 @@ func TestRunnerLabelsManifest(t *testing.T) {
 		{"reject-preflight-without-fromjson.yml", "ci.yml", "preflight", "${{ vars.CI_PREFLIGHT_RUNS_ON || 'ubuntu-latest' }}"},
 		{"reject-preflight-other-variable.yml", "ci.yml", "preflight", strings.Replace(preflightRunsOn, "CI_PREFLIGHT_RUNS_ON", "CI_PREFLIGHT_RUNS_ON_X", 1)},
 		{"reject-preflight-off-github-label.yml", "ci.yml", "preflight", strings.Replace(preflightRunsOn, "|| 'ubuntu-latest' }}", "|| 'bigdisk' }}", 1)},
+		// ci-template v1.65 part L.
+		{"accept-preflight-v165-balanced.yml", "ci.yml", "preflight", preflightRunsOnV165},
+		{"reject-preflight-v165-pool-unset.yml", "ci.yml", "preflight", strings.Replace(preflightRunsOnV165Expr, "vars.CI_RUNNER_POOL == 'balanced'", "vars.CI_RUNNER_POOL != 'balanced'", 1)},
+		{"reject-preflight-v165-fork-pr.yml", "ci.yml", "preflight", strings.Replace(preflightRunsOnV165Expr,
+			"(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)", "github.event_name == 'pull_request'", 1)},
+		{"reject-preflight-v165-form-other-job.yml", "ci.yml", "lint", preflightRunsOnV165Expr},
+		{"reject-preflight-v165-pool-without-variable.yml", "ci.yml", "preflight", strings.Replace(preflightRunsOnV165Expr, "vars.CI_PREFLIGHT_RUNS_ON || ", "", 1)},
 	} {
 		c, ok := byFixture[w.fixture]
 		if !ok {
@@ -232,24 +248,44 @@ func TestRunnerLabelsSelfTestStep(t *testing.T) {
 	}
 }
 
-// TestPreflightRunsOnTemplateForm: ci-template v1.64's preflight runs-on,
-// exactly once and on preflight only, no CI_PREFLIGHT_RUNS_ON read, and the
+// TestPreflightRunsOnTemplateForm: ci-template v1.65's preflight runs-on,
+// exactly once and on preflight only, CI_PREFLIGHT_RUNS_ON read in that
+// runs-on alone, CI_RUNNER_POOL in no other runs-on and in no other job, and the
 // schedule guard's AGENT_TOKEN
 // passed off github.com only.
 func TestPreflightRunsOnTemplateForm(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	line := "    runs-on: " + preflightRunsOnV164 + "\n"
+	pre := job(t, ci, "preflight")
+	line := "    runs-on: " + preflightRunsOnV165 + "\n"
 	if n := strings.Count(ci, line); n != 1 {
-		t.Errorf("ci.yml holds v1.64's preflight runs-on %d times, want 1", n)
+		t.Errorf("ci.yml holds v1.65's preflight runs-on %d times, want 1", n)
 	}
-	if !strings.Contains(job(t, ci, "preflight"), line) {
-		t.Error("ci.yml's preflight job does not run on v1.64's preflight runs-on")
+	if !strings.Contains(pre, line) {
+		t.Error("ci.yml's preflight job does not run on v1.65's preflight runs-on")
 	}
-	if strings.Contains(ci, "CI_PREFLIGHT_RUNS_ON ||") {
-		t.Error("ci.yml still reads CI_PREFLIGHT_RUNS_ON, which ci-template v1.64 no longer reads")
+	// v1.65 reads CI_PREFLIGHT_RUNS_ON again, in preflight's runs-on only
+	// (a comment that names it reads nothing).
+	var code strings.Builder
+	for _, l := range strings.SplitAfter(ci, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			code.WriteString(l)
+		}
+	}
+	if n := strings.Count(code.String(), "vars.CI_PREFLIGHT_RUNS_ON"); n != 1 || !strings.Contains(line, "vars.CI_PREFLIGHT_RUNS_ON") {
+		t.Errorf("ci.yml reads CI_PREFLIGHT_RUNS_ON %d times, want once, in preflight's runs-on", n)
+	}
+	// CI_RUNNER_POOL: no runs-on but preflight's reads it, and nothing
+	// outside preflight (its Balanced runner pool step reads it too).
+	for _, m := range jobRunsOn.FindAllStringSubmatch(ci, -1) {
+		if strings.Contains(m[1], "vars.CI_RUNNER_POOL") && m[1] != preflightRunsOnV165 {
+			t.Errorf("a runs-on other than preflight's reads CI_RUNNER_POOL, which v1.65 allows only there: %.80s", m[1])
+		}
+	}
+	if n, in := strings.Count(ci, "vars.CI_RUNNER_POOL"), strings.Count(pre, "vars.CI_RUNNER_POOL"); n != in {
+		t.Errorf("ci.yml reads CI_RUNNER_POOL %d times outside the preflight job, want 0", n-in)
 	}
 	bot := "          BOT: ${{ github.server_url != 'https://github.com' && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.AGENT_TOKEN || '' }}\n"
-	if !strings.Contains(job(t, ci, "preflight"), bot) {
+	if !strings.Contains(pre, bot) {
 		t.Error("the schedule guard's BOT is not v1.49's off-github.com-only form")
 	}
 }

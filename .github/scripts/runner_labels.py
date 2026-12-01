@@ -546,6 +546,21 @@ MAIN_SET = {"vars.ci_main_runner_label": "main-label", "vars.ci_main_runner_labe
 MAIN_READ = re.compile(r"(?<![\w.])vars\.CI_MAIN_RUNNER_LABEL(_DOCKER)?(?![\w-])", re.I)
 MAIN_ONLY = ["self-hosted", "linux", "x64", MAIN_SET["vars.ci_main_runner_label"]]
 PRE_SELS = ("unset", "set", "main", "main-set")
+# v1.65 (Tenant Agent order 04:54Z): ci.yml's preflight alone may also read
+# vars.CI_RUNNER_POOL. A runs-on that reads it is checked in each state above
+# twice, with the variable unset (the state's own name) and set to
+# `balanced` (the name prefixed "bal-"). Its self-hosted placements (bigdisk,
+# the main-only label) pass in a balanced state only; with the pool unset it
+# must give a standard image on every event, as v1.64's literal did. Another
+# job that reads the variable reads an unknown.
+POOL_VAR = "vars.ci_runner_pool"
+POOL_READ = re.compile(r"(?<![\w.])vars\.CI_RUNNER_POOL(?![\w-])", re.I)
+PRE_SELS = PRE_SELS + tuple("bal-" + x for x in PRE_SELS)
+
+
+def pre_base(sel):
+    # v1.65: the v1.49/v1.63 state under a pool state.
+    return sel[4:] if sel and sel.startswith("bal-") else sel
 HOSTED_CTX = [  # (event, ref, head repo) on github.com; o/r is this repository
     ("push", "refs/heads/main", None), ("push", "refs/heads/feature", None),
     ("pull_request", "refs/pull/1/merge", "o/r"), ("pull_request", "refs/pull/1/merge", "fork/r"),
@@ -568,6 +583,16 @@ RO_ALLOW = {
     "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) "
     "&& fromJSON(vars.CI_PREFLIGHT_RUNS_ON || "
     "'[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]') || 'ubuntu-latest'": "ci.yml: preflight",
+    # ci-template v1.65: under CI_RUNNER_POOL=balanced, v1.63's form (the
+    # main-only label on a push to main, else the form above); without it
+    # ubuntu-latest on every event.
+    "vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && "
+    "github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && "
+    "fromJSON(format('[\"self-hosted\",\"linux\",\"x64\",\"{0}\"]', vars.CI_MAIN_RUNNER_LABEL)) || "
+    "github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || "
+    "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) "
+    "&& fromJSON(vars.CI_PREFLIGHT_RUNS_ON || "
+    "'[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]') || 'ubuntu-latest') || 'ubuntu-latest'": "ci.yml: preflight (v1.65)",
     "github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk'": "code-review.yml: scope, gate",
     # ci-template v1.54: every other ci.yml job reads the pool that
     # preflight's Balanced runner pool step picks.
@@ -607,9 +632,11 @@ def hosted_get(ev, ref, head, sel=None, hr="feature", br="main"):
             fork_pr = ev in ("pull_request", "pull_request_target") and head == "fork/r"
             return json.dumps("ubuntu-latest" if sel == "default" or fork_pr else ["self-hosted", "linux", "x64", SEL_OUT[p]])
         if sel in PRE_SELS and p == PRE_VAR:  # v1.49: unset, or the fallback switch
-            return None if sel in ("unset", "main") else json.dumps("ubuntu-latest")
+            return None if pre_base(sel) in ("unset", "main") else json.dumps("ubuntu-latest")
         if sel in PRE_SELS and p in MAIN_SET:  # v1.63: both set, or both unset
-            return MAIN_SET[p] if sel.startswith("main") else None
+            return MAIN_SET[p] if pre_base(sel).startswith("main") else None
+        if sel in PRE_SELS and p == POOL_VAR:  # v1.65: balanced, or unset
+            return "balanced" if sel.startswith("bal-") else None
         if p == "github.server_url":
             return GH
         if p == "github.repository":
@@ -1135,6 +1162,14 @@ def check(path):
                         sels = ("unset", "set")  # v1.49: its own two states, no selection output
                         if MAIN_READ.search(ro):
                             sels += ("main", "main-set")  # v1.63: the main-only labels set
+                        if POOL_READ.search(ro):
+                            sels += tuple("bal-" + x for x in sels)  # v1.65: the pool unset and balanced
+                    pooled = sels[0] in PRE_SELS and POOL_READ.search(ro) is not None
+                    if POOL_READ.search(ro) and not pooled:
+                        # v1.65: an unread pool would otherwise fall to the hosted branch.
+                        bad.append(f"{where}: (c) reads CI_RUNNER_POOL in its runs-on; v1.65 allows that only in "
+                                   f"{PRE_JOB}'s runs-on, beside CI_PREFLIGHT_RUNS_ON")
+                        continue
                     for ev, ref, head, hr, br in hosted_cands(ro):
                         for sel in sels:
                             try:
@@ -1160,17 +1195,22 @@ def check(path):
                             fork = head == "fork/r"
                             if got is not None and sel == "overflow" and got in OVERFLOW and not fork:
                                 continue
-                            if sel in ("main", "main-set") and got == MAIN_ONLY and (ev, ref) == ("push", "refs/heads/main"):
+                            # v1.65: a runs-on that reads CI_RUNNER_POOL is self-hosted only when it is balanced.
+                            may_self = not pooled or sel.startswith("bal-")
+                            if (may_self and pre_base(sel) in ("main", "main-set") and got == MAIN_ONLY
+                                    and (ev, ref) == ("push", "refs/heads/main")):
                                 continue  # v1.63: a push to main alone takes the main-only label
-                            if sel in ("unset", "main") and got == OVERFLOW[0] and not fork:
+                            if may_self and pre_base(sel) in ("unset", "main") and got == OVERFLOW[0] and not fork:
                                 continue
                             if got is None or len(got) != 1 or not STANDARD.fullmatch(got[0]):
                                 what = "an unknown label" if got is None else ", ".join(got)
                                 note = ", runner selection overflow" if sel == "overflow" else ""
                                 if sel in PRE_SELS:
-                                    note = ", CI_PREFLIGHT_RUNS_ON " + ("unset" if sel in ("unset", "main") else 'set to "ubuntu-latest"')
-                                    if sel.startswith("main"):
+                                    note = ", CI_PREFLIGHT_RUNS_ON " + ("unset" if pre_base(sel) in ("unset", "main") else 'set to "ubuntu-latest"')
+                                    if pre_base(sel).startswith("main"):
                                         note = ", CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER set" + note
+                                    if pooled:
+                                        note = ", CI_RUNNER_POOL " + ("balanced" if sel.startswith("bal-") else "unset") + note
                                 off.append(f"{ev} ({ref}{', fork' if head == 'fork/r' else ''}{note}): {what}")
                     if off and BARE.search(ro_line):
                         bad.append(f"{where}: (e) its `# self-hosted:` reason names no category; ruling 999 allows a self-hosted job "

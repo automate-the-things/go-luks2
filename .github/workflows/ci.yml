@@ -1,5 +1,5 @@
-# ci-template: v1.64 (customized)
-# go-luks2 keeps these deviations from v1.64, each marked
+# ci-template: v1.65 (customized)
+# go-luks2 keeps these deviations from v1.65, each marked
 # `# CUSTOMIZE (go-luks2):` where it lives: the merge-check, test-race and
 # fips jobs and their CI Gate lines; no schedule trigger (#341,
 # TestNoScheduleTrigger); no shell scripts (#211), so each template script is
@@ -11,14 +11,33 @@
 # `runner_docker` output (CI Gate its `runner` output), as the template has
 # them; the merge-check, test-race and fips jobs build or run images, so
 # they read `runner_docker` too.
-# v1.64: preflight runs on ubuntu-latest on every event, and
-# CI_PREFLIGHT_RUNS_ON is no longer read; the repository variable
-# CI_RUNNER_POOL=balanced keeps the v1.63 runner selection. The schedule
-# guard's AGENT_TOKEN is passed off github.com only, where it is read. The
-# Runner labels step checks every runs-on.
+# v1.65: the repository variable CI_RUNNER_POOL=balanced keeps the v1.63
+# runner selection, and under it preflight takes the v1.63 runs-on
+# expression exactly: the main-only label on a push to main when
+# CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER are set, otherwise
+# bigdisk, or CI_PREFLIGHT_RUNS_ON (read again), for a push to main and a
+# same-repository pull request. merge_group and every other event stay
+# ubuntu-latest; without `balanced`, preflight is ubuntu-latest on every
+# event, as in v1.64. The schedule guard's AGENT_TOKEN is passed off
+# github.com only, where it is read. The Runner labels step checks every
+# runs-on.
 # The runner-label checker is .github/scripts/runner_labels.py: one file
 # the step and its self-test both run, so no run block holds a 54 KB
-# script. v1.51, v1.52 and v1.54's checker changes are in that file.
+# script. v1.51, v1.52, v1.54, v1.63 and v1.65's checker changes are in
+# that file.
+# v1.65 (2026-12-01, the Tenant Agent's order at 04:54Z, handbook issue #159,
+# the v1.64 defect: a balanced repository's preflight waited in the hosted
+# queue): when the repository variable CI_RUNNER_POOL is `balanced`,
+# preflight takes the v1.63 runs-on expression exactly: the main-only label
+# on a push to main when CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER
+# are set, otherwise bigdisk, or CI_PREFLIGHT_RUNS_ON (read again), for a
+# push to main and a same-repository pull request. merge_group and every
+# other event stay ubuntu-latest. Without `balanced`, preflight is
+# ubuntu-latest on every event, as in v1.64. The Runner labels lint
+# evaluates preflight in each state with the pool unset and balanced, and a
+# runs-on that reads CI_RUNNER_POOL anywhere but beside CI_PREFLIGHT_RUNS_ON
+# in preflight fails (c). testdata/runner-labels-tests.py part L and
+# testdata/merge-queue-tests.py M7/M8 hold the cases.
 # v1.64 (2026-12-01, owner direction relayed by the Tenant Agent: merge
 # queues, and every CI job on GitHub-hosted runners): (a) a `merge_group`
 # trigger (types: checks_requested), so the ruleset rule "Require merge
@@ -35,7 +54,8 @@
 # (ruling 1137)` outputs the hosted default for every event with a
 # ::notice, unless the repository variable CI_RUNNER_POOL is `balanced`,
 # which restores the v1.63 selection (the self-hosted balance and the
-# main-only labels) unchanged. CI_PREFLIGHT_RUNS_ON is no longer read. A job
+# main-only labels) unchanged. CI_PREFLIGHT_RUNS_ON is no longer read (v1.65
+# reads it again under `balanced`). A job
 # that needs AMD SEV or board, debugger or other hardware keeps its own
 # runs-on with `# self-hosted: hardware: <reason>` (ruling 999). The release
 # job is unchanged. testdata/merge-queue-tests.py holds the cases.
@@ -812,7 +832,15 @@ jobs:
     # v1.64 (owner direction 12-01): ubuntu-latest on every event; the
     # v1.49, v1.52 and v1.63 self-hosted placements and CI_PREFLIGHT_RUNS_ON
     # are withdrawn. Off github.com it was already the ubuntu-latest label.
-    runs-on: ubuntu-latest   # v1.64
+    # v1.65 (Tenant Agent order 04:54Z, the v1.64 defect): when the
+    # repository variable CI_RUNNER_POOL is `balanced`, preflight takes the
+    # v1.63 expression above exactly (bigdisk for a push to main and a
+    # same-repository pull request, the main-only label on a push to main,
+    # CI_PREFLIGHT_RUNS_ON read again), so a balanced repository's run no
+    # longer waits in the hosted queue for its ten-second preflight. A
+    # merge_group run and every other event still take ubuntu-latest there.
+    # Without `balanced`, ubuntu-latest on every event, as in v1.64.
+    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.65
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 10       # v1.34: the three jobs had 5 each

@@ -1119,8 +1119,8 @@ func reviewRuns(fix map[string]string, head string, runs [][3]string) {
 // is 10 minutes, since no wait is left to budget for.
 func TestGateNeverWaitsForATwinReview(t *testing.T) {
 	cr := codeReview(t)
-	if !strings.Contains(cr, "# code-review-template: v5.14.0 ") {
-		t.Errorf("%s: not template v5.14.0", codeReviewWorkflow)
+	if !strings.Contains(cr, "# code-review-template: v5.14.1 ") {
+		t.Errorf("%s: not template v5.14.1", codeReviewWorkflow)
 	}
 	gate := regexp.MustCompile(`(?ms)^  gate:\n.*?(?:^  [a-z]|\z)`).FindString(cr)
 	if gate == "" {
@@ -1468,14 +1468,17 @@ func TestRearmChecksTheAutoMergeRequest(t *testing.T) {
 }
 
 // rearmCurl stands in for curl in the re-arm step: it records each call as
-// "METHOD URL" in $STUB_DIR/calls and answers from the fixture files.
+// "METHOD URL" in $STUB_DIR/calls and answers from the fixture files. A
+// GraphQL call is answered by its query: v5.14.1's merge-queue read from
+// queue.json, its enqueue from enqueue.json, the auto-merge arm from arm.json.
 const rearmCurl = `#!/usr/bin/env bash
-out= method=GET url=
+out= method=GET url= data=
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift 2 ;;
     -X) method=$2; shift 2 ;;
-    -w|-H|--proto|--max-time|--data-binary) shift 2 ;;
+    --data-binary) data=${2#@}; shift 2 ;;
+    -w|-H|--proto|--max-time) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
@@ -1483,7 +1486,14 @@ done
 echo "$method $url" >> "$STUB_DIR/calls"
 case "$method $url" in
   "GET "*/pulls/*) f=pr.json ;;
-  "POST "*/graphql) f=arm.json ;;
+  "POST "*/graphql)
+    f=arm.json
+    if [ -n "$data" ] && [ -f "$data" ]; then
+      case "$(cat "$data")" in
+        *mergeQueue*) f=queue.json ;;
+        *enqueuePullRequest*) f=enqueue.json ;;
+      esac
+    fi ;;
   "PUT "*/merge) f=merge.json ;;
   *) f=none ;;
 esac
@@ -1502,6 +1512,16 @@ func runRearm(t *testing.T, labels string) (int, string, []string) {
 // was reviewed against main.
 func runRearmOn(t *testing.T, labels, base string) (int, string, []string) {
 	t.Helper()
+	return runRearmQueue(t, labels, base, rearmNoQueue)
+}
+
+// rearmNoQueue is GitHub's answer for a base branch without a merge queue.
+const rearmNoQueue = `{"data":{"repository":{"mergeQueue":null}}}`
+
+// runRearmQueue is runRearmOn with queue as the answer to v5.14.1's
+// merge-queue read (GraphQL repository.mergeQueue(branch:)).
+func runRearmQueue(t *testing.T, labels, base, queue string) (int, string, []string) {
+	t.Helper()
 	for _, tool := range []string{"bash", "jq"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s not found: %v", tool, err)
@@ -1518,13 +1538,15 @@ func runRearmOn(t *testing.T, labels, base string) (int, string, []string) {
 	}
 	const head = "1111111111111111111111111111111111111111"
 	files := map[string]string{
-		filepath.Join(bin, "curl"):       rearmCurl,
-		filepath.Join(work, "lib.sh"):    "load_token() { :; }\nHDR=\"$WORK/hdr\"\n",
-		filepath.Join(work, "hdr"):       "Authorization: token x\n",
-		filepath.Join(dir, "pr.json"):    fmt.Sprintf(`{"state":"open","draft":false,"auto_merge":null,"node_id":"PR_1","head":{"sha":%q},"base":{"ref":%q},"labels":%s}`, head, base, labels),
-		filepath.Join(dir, "arm.json"):   `{"errors":[{"message":"Pull request is in clean status"}]}`,
-		filepath.Join(dir, "merge.json"): `{"sha":"2222222222222222222222222222222222222222","merged":true}`,
-		filepath.Join(dir, "step.sh"):    script,
+		filepath.Join(bin, "curl"):         rearmCurl,
+		filepath.Join(work, "lib.sh"):      "load_token() { :; }\nHDR=\"$WORK/hdr\"\n",
+		filepath.Join(work, "hdr"):         "Authorization: token x\n",
+		filepath.Join(dir, "pr.json"):      fmt.Sprintf(`{"state":"open","draft":false,"auto_merge":null,"node_id":"PR_1","head":{"sha":%q},"base":{"ref":%q,"repo":{"full_name":"o/r"}},"labels":%s}`, head, base, labels),
+		filepath.Join(dir, "arm.json"):     `{"errors":[{"message":"Pull request is in clean status"}]}`,
+		filepath.Join(dir, "queue.json"):   queue,
+		filepath.Join(dir, "enqueue.json"): `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":1}}}}`,
+		filepath.Join(dir, "merge.json"):   `{"sha":"2222222222222222222222222222222222222222","merged":true}`,
+		filepath.Join(dir, "step.sh"):      script,
 	}
 	for p, body := range files {
 		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
@@ -1567,6 +1589,7 @@ func TestRearmRefusesARetargetedPullRequest(t *testing.T) {
 	want := []string{
 		"GET_https://api.example/repos/o/r/pulls/7",
 		"POST_https://api.example/graphql",
+		"POST_https://api.example/graphql", // v5.14.1: the base branch's merge queue, none here
 		"PUT_https://api.example/repos/o/r/pulls/7/merge",
 	}
 	if code != 0 || strings.Join(calls, " ") != strings.Join(want, " ") || !strings.Contains(out, "squash-merged") {
@@ -1596,10 +1619,40 @@ func TestRearmNeverArmsAHeldPullRequest(t *testing.T) {
 	want := []string{
 		"GET_https://api.example/repos/o/r/pulls/7",
 		"POST_https://api.example/graphql",
+		"POST_https://api.example/graphql", // v5.14.1: the base branch's merge queue, none here
 		"PUT_https://api.example/repos/o/r/pulls/7/merge",
 	}
 	if code != 0 || strings.Join(calls, " ") != strings.Join(want, " ") || !strings.Contains(out, "squash-merged") {
 		t.Errorf("no hold: want exit 0, calls %v and a squash merge; got exit %d, calls %v:\n%s", want, code, calls, out)
+	}
+}
+
+// TestRearmJoinsTheMergeQueue: code-review template v5.14.1. On GitHub's
+// clean-status refusal, a base branch with a merge queue gets the PR added to
+// the queue pinned to the approved head, never a direct merge; an unreadable
+// queue answer is a warning, never read as "no queue".
+func TestRearmJoinsTheMergeQueue(t *testing.T) {
+	code, out, calls := runRearmQueue(t, `[{"name":"code-review"}]`, "main", `{"data":{"repository":{"mergeQueue":{"id":"MQ_1"}}}}`)
+	want := []string{
+		"GET_https://api.example/repos/o/r/pulls/7",
+		"POST_https://api.example/graphql",
+		"POST_https://api.example/graphql",
+		"POST_https://api.example/graphql",
+	}
+	if code != 0 || strings.Join(calls, " ") != strings.Join(want, " ") || !strings.Contains(out, "added to the main merge queue") {
+		t.Errorf("merge queue: want exit 0, calls %v and the PR queued; got exit %d, calls %v:\n%s", want, code, calls, out)
+	}
+
+	for _, answer := range []string{`{"errors":[{"message":"boom"}]}`, `{"data":{}}`, `not json`} {
+		code, out, calls = runRearmQueue(t, `[{"name":"code-review"}]`, "main", answer)
+		for _, c := range calls {
+			if strings.HasPrefix(c, "PUT_") {
+				t.Errorf("queue answer %s: the step merged directly (%s)\n%s", answer, c, out)
+			}
+		}
+		if code != 0 || !strings.Contains(out, "::warning::") {
+			t.Errorf("queue answer %s: want a green step with a warning, got exit %d:\n%s", answer, code, out)
+		}
 	}
 }
 
