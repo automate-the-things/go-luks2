@@ -211,7 +211,7 @@ func TestCIGateRunsOnTheSelectedRunner(t *testing.T) {
 const freeDiskStep = "Free runner disk"
 
 // TestEveryCIJobRunsOnTheSelectedPool: every ci.yml job runs on its
-// ci-template v1.54 runs-on line (TestCIJobsRunOnTheV154Selection pins each).
+// ci-template v1.64 runs-on line (TestCIJobsRunOnTheV164Selection pins each).
 // Every job that builds a devcontainer image frees the runner's disk first,
 // on github.com and a GitHub-hosted runner only, before any image build.
 func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
@@ -219,10 +219,10 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	for _, id := range jobIDs(t, ci) {
 		got := jobRunsOn.FindAllStringSubmatch(job(t, ci, id), -1)
 		if id == "preflight" && len(got) == 1 && isPreflightTemplateRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
-			continue // hosted off github.com and by CI_PREFLIGHT_RUNS_ON
+			continue // ubuntu-latest on every event (v1.64)
 		}
 		if len(got) != 1 || got[0][1] != selectRunsOn(id)+selectRunsOnNote {
-			t.Errorf("job %s runs on %v, want %s (ci-template v1.54)", id, got, selectRunsOn(id)+selectRunsOnNote)
+			t.Errorf("job %s runs on %v, want %s (ci-template v1.64)", id, got, selectRunsOn(id)+selectRunsOnNote)
 		}
 	}
 	for _, id := range toolchainJobs {
@@ -270,12 +270,11 @@ func TestNoRetiredRunnerLabel(t *testing.T) {
 }
 
 // isPreflightTemplateRunsOn reports whether a runs-on value is ci-template
-// v1.52's preflight form on ci.yml's preflight job, held once in the file
-// (the github.com default, which CI_PREFLIGHT_RUNS_ON overrides). The other
-// place bigdisk is named is v1.54's selection forms on every other job.
+// v1.64's preflight form (ubuntu-latest on every event) on ci.yml's preflight
+// job, held once in the file. Every other job reads v1.54's selection forms.
 func isPreflightTemplateRunsOn(t *testing.T, path, workflow, value string) bool {
 	t.Helper()
-	if path != ".github/workflows/ci.yml" || value != preflightRunsOn+"   # v1.52" {
+	if path != ".github/workflows/ci.yml" || value != preflightRunsOnV164 {
 		return false
 	}
 	line := "    runs-on: " + value + "\n"

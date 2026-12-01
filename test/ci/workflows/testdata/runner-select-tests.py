@@ -136,6 +136,11 @@ def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="pus
             "SERVER": server, "API": "https://api.github.com/repos/o/r/actions", "RUN_ID": "100",
             "JOB_TOKEN": TOKEN, "HS": hs, "C1": c1, "C2": c2,
             "EVENT": event, "HEAD_REPO": head, "REPO": "o/r", "REF": ref,
+            # ci-template v1.64: the step takes the GitHub-hosted default unless
+            # POOL (vars.CI_RUNNER_POOL) is `balanced`, as the repository sets it.
+            # v1.63: ML and MLD (vars.CI_MAIN_RUNNER_LABEL and _DOCKER) unset
+            # reach the step empty, which keeps the v1.62 balance these cases test.
+            "POOL": "balanced", "ML": "", "MLD": "",
         }
         p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(d / "step.sh")],
                            env=env, capture_output=True, text=True, timeout=60)

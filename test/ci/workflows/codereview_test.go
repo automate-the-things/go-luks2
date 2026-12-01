@@ -260,6 +260,40 @@ func gateStep(t *testing.T) string {
 	return g
 }
 
+// foldedSteps are the hosted supersede, scope and gate jobs' steps that
+// code-review-template v5.13.0 also carries in the codex review job, their
+// run bodies "byte-for-byte the hosted jobs'".
+var foldedSteps = []string{
+	"Cancel this PR's runs on an older head",
+	"Does the change touch code, and is it a SPEC row PR?",
+	"Is the change CI/SDLC-only and inside InfoSec's guard?",
+	"Require a Codex approval of the head, or a no-review change",
+	"Re-run a newer twin's failed gate on this head",
+}
+
+// TestFoldedStepsEqualTheHostedJobs: each folded step's run body is the
+// hosted job's, so a local fix (or the PROTECTED, CI_FILE and GATE_JOB values)
+// made in one copy is made in the other.
+func TestFoldedStepsEqualTheHostedJobs(t *testing.T) {
+	cr := codeReview(t)
+	lines := strings.Split(cr, "\n")
+	bodies := map[string][]string{}
+	for line, v := range runValues(cr) {
+		name := stepNameAt(lines, line-1)
+		bodies[name] = append(bodies[name], v)
+	}
+	for _, name := range foldedSteps {
+		b := bodies[name]
+		if len(b) != 2 {
+			t.Errorf("%s: %d run blocks of step %q, want 2 (the hosted job's and the codex job's)", codeReviewWorkflow, len(b), name)
+			continue
+		}
+		if b[0] != b[1] {
+			t.Errorf("%s: the two copies of step %q differ; apply each change to both", codeReviewWorkflow, name)
+		}
+	}
+}
+
 // Codex P1: a PR retargeted since the event passes nothing. The gate reads
 // the live base, as the review job's skip=retargeted guards do, before the
 // no-review exit and again after the wait for in-flight reviews.
