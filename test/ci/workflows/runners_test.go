@@ -41,8 +41,9 @@ func runsOnViolation(file, jobID, line string) string {
 			break
 		}
 	}
-	if file == "ci.yml" && jobID == "preflight" && strings.TrimSpace(value) == preflightRunsOn {
-		// Preflight alone may run on the bigdisk pool on github.com, in this exact form.
+	if file == "ci.yml" && jobID == "preflight" && (strings.TrimSpace(value) == preflightRunsOn || strings.TrimSpace(value) == preflightRunsOnV165Expr) {
+		// Preflight alone may run on the bigdisk pool on github.com, in these
+		// exact forms: v1.52's, and v1.65's under CI_RUNNER_POOL=balanced.
 		return ""
 	}
 	if file == "ci.yml" && jobID != "preflight" && strings.TrimSpace(value) == selectRunsOn(jobID) {
@@ -91,20 +92,20 @@ func selectRunsOn(jobID string) string {
 	return selectRunsOnDocker
 }
 
-// TestCIJobsRunOnTheV154Selection: every ci.yml job runs on exactly the
-// ci-template v1.54 runs-on line for its kind, trailing comment included:
-// preflight on the template's own form, CI Gate on the `runner` output and
+// TestCIJobsRunOnTheV165Selection: every ci.yml job runs on exactly the
+// ci-template v1.65 runs-on line for its kind, trailing comment included:
+// preflight on v1.65's CI_RUNNER_POOL-guarded form, CI Gate on the `runner` output and
 // every other job on the `runner_docker` output.
-func TestCIJobsRunOnTheV154Selection(t *testing.T) {
+func TestCIJobsRunOnTheV165Selection(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	for _, id := range jobIDs(t, ci) {
 		want := selectRunsOn(id) + selectRunsOnNote
 		if id == "preflight" {
-			want = preflightRunsOn + "   # v1.52"
+			want = preflightRunsOnV165
 		}
 		got := jobRunsOn.FindAllStringSubmatch(job(t, ci, id), -1)
 		if len(got) != 1 || got[0][1] != want {
-			t.Errorf("job %s runs on %v, want exactly %q (ci-template v1.54)", id, got, want)
+			t.Errorf("job %s runs on %v, want exactly %q (ci-template v1.65)", id, got, want)
 		}
 	}
 }
@@ -192,6 +193,9 @@ func TestRunsOnViolation(t *testing.T) {
 		{"v1.52 preflight form on another job", "ci.yml", "lint", " " + preflightRunsOn, false},
 		{"v1.52 preflight form outside ci.yml", "batch.yml", "preflight", " " + preflightRunsOn, false},
 		{"v1.52 preflight form, other default", "ci.yml", "preflight", " " + strings.Replace(preflightRunsOn, `"bigdisk"]`, `"bigdisk-docker"]`, 1), false},
+		{"v1.65 preflight form", "ci.yml", "preflight", " " + preflightRunsOnV165, true},
+		{"v1.65 preflight form on another job", "ci.yml", "lint", " " + preflightRunsOnV165Expr, false},
+		{"v1.65 preflight form outside ci.yml", "batch.yml", "preflight", " " + preflightRunsOnV165Expr, false},
 		{"v1.54 image form", "ci.yml", "lint", " " + selectRunsOnDocker + selectRunsOnNote, true},
 		{"v1.54 image form on a repository job", "ci.yml", "test-race", " " + selectRunsOnDocker, true},
 		{"v1.54 gate form", "ci.yml", "ci-gate", " " + selectRunsOnGate + selectRunsOnNote, true},

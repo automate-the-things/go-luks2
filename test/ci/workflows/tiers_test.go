@@ -101,6 +101,64 @@ func TestOnlyNightlyIsScheduled(t *testing.T) {
 	}
 }
 
+// onBlock returns the lines of a workflow's top-level `on:` mapping, without
+// comments and blank lines.
+func onBlock(t *testing.T, body string) []string {
+	t.Helper()
+	var out []string
+	in := false
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !in {
+			in = line == "on:"
+			continue
+		}
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if !strings.HasPrefix(line, " ") {
+			break
+		}
+		out = append(out, line)
+	}
+	if !in {
+		t.Fatalf("no top-level on: mapping")
+	}
+	return out
+}
+
+// ci-template v1.64 and code-review template v5.14.0 (#528): the merge queue.
+// ci.yml and code-review.yml take merge_group with exactly
+// types: [checks_requested], and neither has a schedule trigger (#341).
+func TestMergeGroupTrigger(t *testing.T) {
+	for _, f := range []string{".github/workflows/ci.yml", ".github/workflows/code-review.yml"} {
+		// The published tree strips code-review.yml (export-ignore); ci.yml is always checked.
+		text, ok := readUnlessStripped(t, f)
+		if !ok {
+			continue
+		}
+		lines := onBlock(t, text)
+		var mg []string
+		for i, line := range lines {
+			if strings.HasPrefix(line, "  schedule:") {
+				t.Errorf("%s: on: has a schedule trigger, want none (#341)", f)
+			}
+			if line != "  merge_group:" {
+				continue
+			}
+			for _, sub := range lines[i+1:] {
+				if !strings.HasPrefix(sub, "    ") {
+					break
+				}
+				mg = append(mg, strings.TrimSpace(sub))
+			}
+		}
+		if len(mg) != 1 || mg[0] != "types: [checks_requested]" {
+			t.Errorf("%s: merge_group trigger %q, want [\"types: [checks_requested]\"]", f, mg)
+		}
+	}
+}
+
 // TestMainRunsCancelPerEvent: a push to main is grouped by its own sha, other main runs one group per event, elsewhere one per ref; cancel-in-progress is literal true.
 func TestMainRunsCancelPerEvent(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
@@ -158,7 +216,7 @@ func TestCIGateRunsOnTheSelectedRunner(t *testing.T) {
 const freeDiskStep = "Free runner disk"
 
 // TestEveryCIJobRunsOnTheSelectedPool: every ci.yml job runs on its
-// ci-template v1.54 runs-on line (TestCIJobsRunOnTheV154Selection pins each).
+// ci-template v1.65 runs-on line (TestCIJobsRunOnTheV165Selection pins each).
 // Every job that builds a devcontainer image frees the runner's disk first,
 // on github.com and a GitHub-hosted runner only, before any image build.
 func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
@@ -166,10 +224,10 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	for _, id := range jobIDs(t, ci) {
 		got := jobRunsOn.FindAllStringSubmatch(job(t, ci, id), -1)
 		if id == "preflight" && len(got) == 1 && isPreflightTemplateRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
-			continue // hosted off github.com and by CI_PREFLIGHT_RUNS_ON
+			continue // v1.65: v1.63's placement under CI_RUNNER_POOL=balanced, else ubuntu-latest on every event
 		}
 		if len(got) != 1 || got[0][1] != selectRunsOn(id)+selectRunsOnNote {
-			t.Errorf("job %s runs on %v, want %s (ci-template v1.54)", id, got, selectRunsOn(id)+selectRunsOnNote)
+			t.Errorf("job %s runs on %v, want %s (ci-template v1.65)", id, got, selectRunsOn(id)+selectRunsOnNote)
 		}
 	}
 	for _, id := range toolchainJobs {
@@ -217,12 +275,14 @@ func TestNoRetiredRunnerLabel(t *testing.T) {
 }
 
 // isPreflightTemplateRunsOn reports whether a runs-on value is ci-template
-// v1.52's preflight form on ci.yml's preflight job, held once in the file
-// (the github.com default, which CI_PREFLIGHT_RUNS_ON overrides). The other
-// place bigdisk is named is v1.54's selection forms on every other job.
+// v1.65's preflight form on ci.yml's preflight job, held once in the file:
+// under CI_RUNNER_POOL=balanced, bigdisk (or CI_PREFLIGHT_RUNS_ON) for a push
+// to main and a same-repository pull request and the main-only label on a
+// push to main; merge_group, every other event, and every event without
+// `balanced`, ubuntu-latest. Every other job reads v1.54's selection forms.
 func isPreflightTemplateRunsOn(t *testing.T, path, workflow, value string) bool {
 	t.Helper()
-	if path != ".github/workflows/ci.yml" || value != preflightRunsOn+"   # v1.52" {
+	if path != ".github/workflows/ci.yml" || value != preflightRunsOnV165 {
 		return false
 	}
 	line := "    runs-on: " + value + "\n"

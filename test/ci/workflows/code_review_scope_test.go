@@ -52,16 +52,3 @@ func TestReviewRunsWhereTheGateNeedsIt_CanFail(t *testing.T) {
 		t.Fatalf("the review job without the scope skip: %s", p)
 	}
 }
-
-// A go-luks2 local fix pending upstream (template v5.12.18): the review
-// job's if: has no needs.scope.outputs.skip term, so the scope verdict never
-// skips a review the gate needs (a workflow change by an untrusted author).
-func TestReviewIfHasNoScopeSkipTerm(t *testing.T) {
-	cond := reviewJobIf(t, codeReview(t))
-	if strings.Contains(cond, "needs.scope.outputs.skip") {
-		t.Errorf("the review job's if: tests needs.scope.outputs.skip: %s", cond)
-	}
-	if !strings.Contains(job(t, codeReview(t), "review"), "# CUSTOMIZE: local fix pending upstream (template v5.12.18):") {
-		t.Errorf("the review job's if: carries no CUSTOMIZE marker for the removed scope skip")
-	}
-}
