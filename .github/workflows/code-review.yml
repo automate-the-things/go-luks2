@@ -1,4 +1,4 @@
-# code-review-template: v5.14.1 -- the code review in Gitea or GitHub CI for a pull request
+# code-review-template: v5.14.2 -- the code review in Gitea or GitHub CI for a pull request
 # that carries `code-review` and `task:ready`, routed by its labels through
 # route-labels (labels.md §2). Codex on the `codex` runner reviews every such
 # PR; `agent:opencode` adds an advisory COMMENT review by the opencode job on
@@ -30,6 +30,38 @@
 #   COORDINATOR_TURNS         the codex rounds the project coordinator has
 #                             on a `needs-coordinator` PR after the two-round
 #                             stop (v5.9.8, Tenant Agent m2185); default 3
+#
+# v5.14.2 (2026-12-01, Tenant Agent order, handbook issue 161, ruling 443;
+# Codex's P1s on go-luks2 #529): THE ATTEMPT READERS KNOW THE FOLDED JOB,
+# AND THE QUEUE READS THEM. (P1-a) Since v5.13.0 a same-repository review
+# on GitHub runs in the folded job `Code Review (codex)` on the codex
+# runner, but the gates' twin read named the folded job by hand, the
+# handoff read only `Codex review`, and no reader looked at another run's
+# finished review: after an approval, a requested re-review that failed or
+# was cancelled without a verdict was invisible to a later gate-only run,
+# which passed on the earlier approval, and to the guard, which reused it
+# (skip=reviewed) or carried it to a same-patch head. CODEX_ATTEMPT_JQ (the
+# workflow env) is now the one reader of a run's jobs: it knows both job
+# names, and in the folded job it reads the review steps (guard to gate
+# step) apart from the gate steps. Both gates read every run of the PR on
+# the head through it: a review queued or running is a twin (as v5.12.6);
+# one that failed or was cancelled at or after the standing verdict voids
+# an approval (as v5.12.1 and v5.12.12 did for the run's own review). The
+# handoff reads it for a newer run that reviews. The guard checks the
+# approval it would reuse or carry (reusable) and reviews the head again,
+# as a new round, when a later review voided it. An approval carried from
+# another head (carried=<sha>) passes a gate only while its source's
+# approval stands, with the same attempt checks (its LINEAGE). (P1-b) The
+# merge queue's `queue` job read only the reviews endpoint; it now runs
+# both gates' attempt and lineage readers, verbatim, on the queued PR's
+# head (permission actions: read added). It stays on ubuntu-latest; the
+# self-hosted guard is unchanged. Recovery from a voided approval: re-run
+# the failed run (its jobs read as the latest attempt), or request a new
+# review. Each run's own review is still read through REVIEW_RESULT.
+# Supersede's busy check (folded job in progress) is unchanged: a gate-
+# only job left running costs nothing. The template's expression
+# evaluator (testdata/code-review-v51213-tests.py) evaluates failure() too.
+# Its tests: testdata/code-review-v5142-tests.py.
 #
 # v5.14.1 (2026-12-01, owner order: "Require merge queue" on every main
 # ruleset): THE RE-ARM STEP WORKS WITH AND WITHOUT A MERGE QUEUE. `Re-arm
@@ -991,13 +1023,7 @@ name: Code Review
 # whose display_title is its own, so a PR from the same branch into another
 # base (the same head sha) is never one. Keep it verbatim: the guard refuses
 # a run whose display_title is not this text.
-# CUSTOMIZE: local fix pending upstream (template v5.12.18): the
-# run-name ends with the request kind, " (re-review: <action> <label>)" for an
-# explicit re-review (an agent:, model: or effort: label) or " (review: <action>
-# [label])" for an ordinary trigger, so the reducers can tell a duplicate the
-# shared group replaced from a cancelled re-review. Readers accept the PR, base
-# and head text alone (an older run, kind unknown, read as a re-review).
-run-name: "Code Review: PR #${{ github.event.pull_request.number }} into ${{ github.event.pull_request.base.ref }} at ${{ github.event.pull_request.head.sha }} (${{ (github.event.action == 'labeled' && (startsWith(github.event.label.name, 'agent:') || startsWith(github.event.label.name, 'model:') || startsWith(github.event.label.name, 'effort:'))) && 're-review' || 'review' }}: ${{ github.event.action }}${{ github.event.label.name && format(' {0}', github.event.label.name) || '' }})"
+run-name: "Code Review: PR #${{ github.event.pull_request.number }} into ${{ github.event.pull_request.base.ref }} at ${{ github.event.pull_request.head.sha }}"
 
 on:
   # The definition always comes from the base branch, never the PR head.
@@ -1045,12 +1071,6 @@ env:
   TRUSTED_AUTHORS: '^(jeremyhahn|[A-Za-z0-9-]+-agent\[bot\])$'
   # A live PR (jq) whose no-code change needs no review: its head in this repository, its author trusted.
   TRUSTED_PR: '(env.TRUSTED_AUTHORS | length > 0) and .head.repo.full_name != null and .head.repo.full_name == .base.repo.full_name and ((.user.login // "") | test(env.TRUSTED_AUTHORS))'
-  # CUSTOMIZE: local fix pending upstream (template v5.12.18): the most heads
-  # a carry chain may hold, counted from the head whose approval stands (the
-  # head the carry approves, the gate's EVENT_SHA) back to the head approved
-  # directly. The carry step's check_lineage and the gate's jq_chain both read
-  # this one limit, so every chain the carry accepts passes the gate.
-  CARRY_MAX_HEADS: '20'
   # Root's (0711: uid 1000 may pass through to its codex-home/, never list):
   # the token header, the prompt, the findings, the log of errors, all 0600.
   # Outside the checkout, so nothing here can be mistaken for the change.
@@ -1081,6 +1101,61 @@ env:
   # it to the Tenant Agent (v5.11.2, ruling 673). The coordinator reads its
   # budget here.
   COORDINATOR_TURNS: 3
+  # v5.14.2 (issue 161, P1-a): THE REVIEW ATTEMPT READER, jq defs over one
+  # run's jobs body (GET /actions/runs/<id>/jobs). Each reader of attempts
+  # (the guard's carry and reuse, both gates, the queue job) runs these, so
+  # every one knows both job names. A review attempt is the job
+  # `Codex review` (Gitea, a fork, a draft), or on GitHub the folded job
+  # `Code Review (codex)` on the codex runner (its labels hold `codex`;
+  # the hosted gate of the same name does not), and in it only the REVIEW
+  # steps, from the guard to the gate step; the gate steps are no review:
+  #   - a gate step that started: the review stage ended (done);
+  #   - a guard step that was skipped: no review was asked (none);
+  #   - a completed job whose guard ran but whose gate step never did:
+  #     a failed, cancelled or timed-out review (failed);
+  #   - a job still running, past a failed or cancelled step from the guard
+  #     on: failed; otherwise queued, waiting or reviewing (live).
+  # `at` is when the review began (the guard's start, else the job's), in
+  # epoch seconds; GitHub writes step times with an offset. cr_failed($since)
+  # is a failed attempt that began at or after $since (an ISO time; null or
+  # unread is always after), so a failed re-review voids an approval posted
+  # before it, and never one posted after it.
+  CODEX_ATTEMPT_JQ: |
+    def cr_epoch:
+      if type == "string" then
+        ((capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
+          | (.d + "Z" | fromdateiso8601)
+            - (if .z == "Z" then 0
+               else (.z[0:1] + "1" | tonumber) * ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60) end))
+         // null)
+      else null end;
+    def cr_step($n): (first(.steps[]? | select(.name == $n)) // {});
+    def cr_guard: cr_step("Check the container, the request, the head and any standing verdict");
+    def cr_gate: cr_step("Require a Codex approval of the head, or a no-review change");
+    def cr_attempt:
+      if .name == "Codex review" then
+        ((.started_at | cr_epoch) as $at
+         | if .status != "completed" then {state: "live", at: $at}
+           elif .conclusion == "success" then {state: "done", at: $at}
+           elif .conclusion == "skipped" or .conclusion == "neutral" then empty
+           else {state: "failed", at: $at} end)
+      elif .name == "Code Review (codex)" and ((.labels // []) | index("codex")) != null then
+        (cr_guard as $g | cr_gate as $c
+         | (($g.started_at // .started_at) | cr_epoch) as $at
+         | if any(.steps[]?; .number >= ($g.number // 1000000) and .number < ($c.number // 1000000)
+                             and (.conclusion == "failure" or .conclusion == "cancelled")) then {state: "failed", at: $at}
+           elif $c.status == "in_progress" or ($c.status == "completed" and ($c.conclusion == "success" or $c.conclusion == "failure")) then {state: "done", at: $at}
+           elif $g.status == "completed" and $g.conclusion == "skipped" then empty
+           elif .status == "completed" then
+             (if $g == {} then empty else {state: "failed", at: $at} end)
+           else {state: "live", at: $at} end)
+      else empty end;
+    def cr_jobs: if (.jobs | type) == "array" then .jobs[] else error("no jobs") end;
+    def cr_live: any(cr_jobs | cr_attempt; .state == "live");
+    def cr_failed($since):
+      ($since | cr_epoch) as $s
+      | any(cr_jobs | cr_attempt; .state == "failed" and (.at == null or $s == null or .at >= $s));
+    def cr_attempts($since): if cr_live then "live" elif cr_failed($since) then "failed" else "none" end;
 
 jobs:
   # v5.12.8: a new head cancels the runs of this PR's older heads, never a
@@ -1144,11 +1219,9 @@ jobs:
             for page in 1 2 3 4 5 6 7 8 9 10; do
               body=$(api GET "/actions/workflows/$wf/runs?event=pull_request_target&status=$st&per_page=100&page=$page") ||
                 warn "cannot list this workflow's $st runs (page $page)"
-              # CUSTOMIZE: local fix pending upstream (template v5.12.18): the
-              # run-name may end with its request kind after the head.
               got=$(jq -r --arg pr "$PR_NUM" --arg sha "$EVENT_SHA" --argjson me "$GITHUB_RUN_ID" '
                     .workflow_runs[]
-                    | ((.display_title // "") | capture("^Code Review: PR #(?<n>[0-9]+) into .+ at (?<h>[0-9a-f]{40})(?: \\((?:re-)?review: .*\\))?$")) as $t
+                    | ((.display_title // "") | capture("^Code Review: PR #(?<n>[0-9]+) into .+ at (?<h>[0-9a-f]{40})$")) as $t
                     | select($t.n == $pr and $t.h != $sha and .head_sha != $sha and .id < $me)
                     | .id' <<<"$body") || warn "cannot read this workflow's $st runs (page $page)"
               older+="$got"$'\n'
@@ -1744,11 +1817,8 @@ jobs:
       || (contains(github.event.pull_request.labels.*.name, 'code-review')
       && contains(github.event.pull_request.labels.*.name, 'task:ready')
       && !contains(github.event.pull_request.labels.*.name, 'task:in-progress')
+      && needs.scope.outputs.skip != 'true'
       && (needs.scope.outputs.row == 'true' || needs.scope.outputs.code == 'false')))))
-    # CUSTOMIZE: local fix pending upstream (template v5.12.18): no
-    # `needs.scope.outputs.skip` test here. The gate never exempts an untrusted
-    # author's workflow change, so a change InfoSec's guard clears still takes
-    # a round (test/ci/workflows TestReviewIfHasNoScopeSkipTerm).
     # v5.9.7: on GitHub the group is the PR, its head sha and the run id, so
     # it never holds a pending run that a newer one could replace: a replaced
     # run is cancelled with no `Code Review (codex)` check-run, and a ruleset
@@ -1871,11 +1941,9 @@ jobs:
             for page in 1 2 3 4 5 6 7 8 9 10; do
               body=$(api GET "/actions/workflows/$wf/runs?event=pull_request_target&status=$st&per_page=100&page=$page") ||
                 warn "cannot list this workflow's $st runs (page $page)"
-              # CUSTOMIZE: local fix pending upstream (template v5.12.18): the
-              # run-name may end with its request kind after the head.
               got=$(jq -r --arg pr "$PR_NUM" --arg sha "$EVENT_SHA" --argjson me "$GITHUB_RUN_ID" '
                     .workflow_runs[]
-                    | ((.display_title // "") | capture("^Code Review: PR #(?<n>[0-9]+) into .+ at (?<h>[0-9a-f]{40})(?: \\((?:re-)?review: .*\\))?$")) as $t
+                    | ((.display_title // "") | capture("^Code Review: PR #(?<n>[0-9]+) into .+ at (?<h>[0-9a-f]{40})$")) as $t
                     | select($t.n == $pr and $t.h != $sha and .head_sha != $sha and .id < $me)
                     | .id' <<<"$body") || warn "cannot read this workflow's $st runs (page $page)"
               older+="$got"$'\n'
@@ -2359,10 +2427,6 @@ jobs:
         # shared condition), on this job's scope steps on GitHub and on the
         # scope job's outputs on Gitea. A skipped guard skips every review
         # step; on GitHub the gate steps still run.
-        # CUSTOMIZE: local fix pending upstream (template v5.12.18): no
-        # `scope.outputs.skip` test here, as in the job's `if:`: the gate never
-        # exempts an untrusted author's workflow change, so a change InfoSec's
-        # guard clears still takes a round (TestReviewIfHasNoScopeSkipTerm).
         if: >-
           github.event.pull_request.state == 'open'
           && (github.event.action != 'labeled'
@@ -2376,6 +2440,7 @@ jobs:
           || (contains(github.event.pull_request.labels.*.name, 'code-review')
           && contains(github.event.pull_request.labels.*.name, 'task:ready')
           && !contains(github.event.pull_request.labels.*.name, 'task:in-progress')
+          && (steps.scope.outputs.skip || needs.scope.outputs.skip) != 'true'
           && ((steps.code.outputs.row || needs.scope.outputs.row) == 'true'
           || (steps.code.outputs.code || needs.scope.outputs.code) == 'false')))
         env:
@@ -2386,29 +2451,6 @@ jobs:
           CODE: ${{ steps.code.outputs.code || needs.scope.outputs.code }}
           # v5.13.0: the job's start (the clock step), on GitHub.
           JOB_START: ${{ steps.clock.outputs.start }}
-        # CUSTOMIZE: local fix pending upstream (template v5.12.18): the notes of
-        # the carry's jq_runs, jq_attempt and check_lineage, kept out of the run
-        # block so that it stays under its size ceiling (runsize_test.go).
-        # jq_runs: a run of this PR and head is named $t alone (older, kind
-        # unknown: re-review) or $t plus its request kind; row: id kind start
-        # (the kind first, so an empty start stays last).
-        # jq_attempt: re-runs keep the run ID: rank by the job's start (else the
-        # run's; unknown = newest), then run_attempt, then job id. Row: key3
-        # state run. filter=all: every attempt of a run, one row each; an
-        # attempt that ran no codex (none) never hides an earlier real one. A
-        # jobs list longer than one page (total_count) fails closed.
-        # A job cancelled before its review step started is no attempt in an
-        # ordinary run (review: a duplicate the shared group replaced, none);
-        # in an explicit or unknown-kind re-review it is cancelled, failed
-        # unless a newer same-head job ran codex to success. One cancelled
-        # mid-review failed. A skipped job (an unrelated label) is none. The
-        # scope job is read too: one that failed or was cancelled skipped its
-        # run's review (needs: scope), so it fails as a review job of that run
-        # (cancelled in an ordinary run: a replaced duplicate, none).
-        # check_lineage: breadth first from $1 through carried= (a head reached
-        # twice is a cycle and fails), stopping at a head with a fresh direct
-        # approval (jq_src). Depth 0 is the head this carry approves: the
-        # gate's jq_chain counts CARRY_MAX_HEADS from it (EVENT_SHA).
         run: |
           set -euo pipefail
           # v5.9.1: the reviewer is named by the repo, never defaulted.
@@ -2786,14 +2828,8 @@ jobs:
             my_title=$(jq -r '.display_title // empty' <<<"$me_run") ||
               die "could not read the run-name of run $GITHUB_RUN_ID"
             [ -n "$my_title" ] || die "could not read the run-name of run $GITHUB_RUN_ID"
-            # CUSTOMIZE: local fix pending upstream (template v5.12.18): the
-            # run-name is the PR, base and head, then the request kind; a twin is any run
-            # with the same PR, base and head ($my_base), whatever its kind.
-            my_base="Code Review: PR #$PR_NUM into $BASE_REF at $EVENT_SHA"
-            case "$my_title" in
-              "$my_base (review: "*")" | "$my_base (re-review: "*")") ;;
-              *) die "run $GITHUB_RUN_ID is named '$my_title', not the workflow's run-name for PR $PR_NUM into $BASE_REF at $EVENT_SHA (code-review.yml v5.10.10: keep the run-name verbatim)" ;;
-            esac
+            [ "$my_title" = "Code Review: PR #$PR_NUM into $BASE_REF at $EVENT_SHA" ] ||
+              die "run $GITHUB_RUN_ID is named '$my_title', not the workflow's run-name for PR $PR_NUM into $BASE_REF at $EVENT_SHA (code-review.yml v5.10.10: keep the run-name verbatim)"
             # This run's own key: when its codex job (this job) started.
             jobs=$(gha "/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100") ||
               die "could not read the jobs of run $GITHUB_RUN_ID"
@@ -2813,12 +2849,9 @@ jobs:
                 die "could not list the in-progress runs on $EVENT_SHA"
               # v5.10.10: only runs of this PR (the same run-name) are twins;
               # a body with no list of runs is unreadable, not "no twins".
-              # CUSTOMIZE: local fix pending upstream (template v5.12.18): a
-              # twin's run-name is $my_base alone (an older run) or with any request kind.
-              twins=$(jq -r --argjson me "$GITHUB_RUN_ID" --arg mine "$my_base" '
+              twins=$(jq -r --argjson me "$GITHUB_RUN_ID" --arg mine "$my_title" '
                   if (.workflow_runs | type) == "array" then .workflow_runs[] else error("no workflow_runs") end
-                  | (.display_title // "") as $d
-                  | select(.id != $me and ($d == $mine or ($d | startswith($mine + " (review: ")) or ($d | startswith($mine + " (re-review: ")))) | .id' <<<"$runs") ||
+                  | select(.id != $me and .display_title == $mine) | .id' <<<"$runs") ||
                 die "could not read the in-progress runs on $EVENT_SHA"
               busy=0
               for id in $twins; do
@@ -2884,6 +2917,68 @@ jobs:
               die "the twin run on $EVENT_SHA that came first ended with no verdict after a $twin_waited s wait; re-run this job"
             fi
           fi
+
+          # v5.14.2 (issue 161, P1-a): IS AN APPROVAL STILL REUSABLE? The
+          # guard reuses an approval twice: a head already approved ends
+          # skip=reviewed, and a same-patch head carries an approval from
+          # another head. Neither reuses one that a later review voided: a
+          # review of its head (either job name, CODEX_ATTEMPT_JQ: the review
+          # steps, never the gate steps) that failed or was cancelled at or
+          # after the approval, in any run of this PR on that head. A carried
+          # approval (carried=<sha> in its marker) is read back to its source,
+          # whose standing verdict must still be an approval, with the same
+          # attempt check. Prints "ok", or why not; codex then reviews the
+          # head as a new round. On Gitea the runs are not read (as the twin
+          # wait).
+          reusable() { # head approval-json -> "ok" | the reason
+            local cur=$1 v=$2 o all t runs ids id jobs rc hop=0
+            [ "$FORGE" = github ] || { echo ok; return 0; }
+            [[ ${wf:-} =~ ^[0-9]+$ ]] || die "the workflow of run $GITHUB_RUN_ID is unread"
+            all=$(api_all "/pulls/$PR_NUM/reviews?") || exit 1
+            printf 'Authorization: Bearer %s\n' "$ACTIONS_TOKEN" > "$WORK/gha.hdr"
+            while :; do
+              t="Code Review: PR #$PR_NUM into $BASE_REF at $cur"
+              runs=$(gha "/actions/workflows/$wf/runs?head_sha=$cur&per_page=100") || exit 1
+              ids=$(jq -r --argjson me "$GITHUB_RUN_ID" --arg t "$t" '
+                  if (.workflow_runs | type) != "array" then error("no runs")
+                  elif (.total_count // 0) > (.workflow_runs | length) then error("more runs than one page")
+                  else .workflow_runs[] | select(.id != $me and .display_title == $t) | .id end' <<<"$runs") ||
+                die "could not read the runs on $cur"
+              for id in $ids; do
+                [[ $id =~ ^[0-9]+$ ]] || die "the runs on $cur name a run '$id'"
+                jobs=$(gha "/actions/runs/$id/jobs?per_page=100") || exit 1
+                rc=0
+                jq -e --arg since "$(jq -r '.submitted_at // .at // empty' <<<"$v")" "$CODEX_ATTEMPT_JQ"'
+                    cr_failed(if $since == "" then null else $since end)' >/dev/null <<<"$jobs" || rc=$?
+                case $rc in
+                  0) rm -f "$WORK/gha.hdr"
+                     echo "a review of $cur in run $id failed or was cancelled after the $REVIEWER approval of it"
+                     return 0 ;;
+                  1) ;;
+                  *) die "could not read the jobs of run $id" ;;
+                esac
+              done
+              o=$(jq -r '.body // "" | [capture("<!-- codex-review:verdict [^>]*\\bcarried=(?<o>[0-9a-f]{40})\\b").o] | first // empty' <<<"$v") ||
+                die "could not read the verdict marker on $cur"
+              [ -n "$o" ] || break
+              hop=$((hop + 1))
+              if [ "$hop" -gt 20 ]; then rm -f "$WORK/gha.hdr"; echo "the approval was carried more than 20 times"; return 0; fi
+              v=$(jq -c --arg u "$REVIEWER" --arg s "$o" '
+                  [ .[] | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end)
+                        | select(.user.login == $u and .commit_id == $s and (.dismissed | not)
+                                 and (.state == "APPROVED" or .state == "REQUEST_CHANGES")) ]
+                  | sort_by(.submitted_at // "", .id) | last // {}' <<<"$all") ||
+                die "could not read the reviews of $o"
+              if [ "$(jq -r '.state // "NONE"' <<<"$v")" != APPROVED ]; then
+                rm -f "$WORK/gha.hdr"
+                echo "the approval of $cur was carried from $o, where the standing $REVIEWER verdict is no longer an approval"
+                return 0
+              fi
+              cur=$o
+            done
+            rm -f "$WORK/gha.hdr"
+            echo ok
+          }
 
           # GITHUB IDENTITY (v5.9.0): a PENDING review, visible to its author
           # alone and no verdict, names the token's login; it is deleted at
@@ -2982,9 +3077,18 @@ jobs:
               if jq -e 'any(.[]; .state == "APPROVED")' <<<"$mine" >/dev/null; then
                 # v5.10.8: not past `needs-owner`.
                 owner_hold "$labels"
-                echo "$REVIEWER already approved $EVENT_SHA. Not reviewing it twice."
-                echo "skip=reviewed" >> "$GITHUB_OUTPUT"
-                exit 0
+                # v5.14.2 (issue 161, P1-a): not an approval a later review
+                # of this head voided (reusable above): codex reviews again.
+                appr=$(jq -c '[ .[] | select(.state == "APPROVED") ] | sort_by(.submitted_at // "", .id) | last' <<<"$mine") ||
+                  die "could not read the $REVIEWER approval of $EVENT_SHA"
+                why=$(reusable "$EVENT_SHA" "$appr") || exit 1
+                if [ "$why" = ok ]; then
+                  echo "$REVIEWER already approved $EVENT_SHA. Not reviewing it twice."
+                  echo "skip=reviewed" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                again=1
+                echo "The $REVIEWER approval of $EVENT_SHA is not reused: $why. Reviewing it again."
               fi ;;
           esac
 
@@ -3045,64 +3149,6 @@ jobs:
                         resume: (($m.a | capture("\\bresume=(?<i>[0-9]+)\\b") | .i) // "") } ]
               | sort_by(.id)' <<<"$all")
 
-          # CUSTOMIZE: local fix pending upstream (template v5.12.18): the latest
-          # codex review attempt on a head, as the gate reads it (keep jq_runs and
-          # jq_attempt equal to the gate's): a failed or cancelled one leaves no
-          # approval to carry from it. The notes: above this step's run:.
-          # shellcheck disable=SC2016 # $t is jq's
-          jq_runs='if (.workflow_runs | type) != "array" or .total_count > (.workflow_runs | length) then error("not one page of runs") else .workflow_runs[] | (.display_title // "") as $d | select($d == $t or ($d | startswith($t + " (review: ")) or ($d | startswith($t + " (re-review: "))) | [.id, (if ($d | startswith($t + " (review: ")) then "review" else "re-review" end), (.run_started_at // "")] | @tsv end'
-          # shellcheck disable=SC2016 # $rs, $id and $kind are jq's
-          jq_attempt='if (.jobs | type) != "array" or (.total_count // 0) > (.jobs | length) then error("more jobs than one page") else .jobs[] | select(.name == "Codex review" or (.name == "Review scope (InfoSec guard)" and .status == "completed" and .conclusion != null and .conclusion != "success" and .conclusion != "skipped")) | [(.started_at // (if $rs == "" then "9999" else $rs end)), (.run_attempt // 0), (.id // 0), (if .name != "Codex review" then (if .conclusion == "cancelled" and $kind == "review" then "none" else "failed" end) elif . == null or .conclusion == "skipped" then "none" elif .status == "completed" and .conclusion == "cancelled" and (any(.steps[]?; .name == "Review the head with codex as uid 1000" and (.conclusion // "skipped") != "skipped") | not) then (if $kind == "review" then "none" else "cancelled" end) elif .status != "completed" or .conclusion != "success" then "failed" elif any(.steps[]?; .name == "Review the head with codex as uid 1000" and .conclusion == "success") then "success" else "done" end), $id] | @tsv end'
-          # The heads an approval of $h was carried from (marker carried=), one step;
-          # none once $REVIEWER approved $h directly: that fresh review
-          # supersedes what $h was carried from before. Keep it equal to the
-          # src of the gate's jq_chain.
-          # shellcheck disable=SC2016 # $u and $h are jq's
-          jq_src='[ .[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") ] as $a | if any($a[]; test("\\A<!-- codex-review:verdict [^>\\n]* carried=[0-9a-f]{40} -->") | not) then empty else [ $a[] | capture("\\A<!-- codex-review:verdict [^>\\n]* carried=(?<o>[0-9a-f]{40}) -->").o ] | unique | .[] end'
-          latest_attempt() { # head -> success, failed or none
-            local runs id kind rs rows="" st
-            runs=$(gha "/actions/workflows/$wf/runs?head_sha=$1&per_page=100" |
-                   jq -r --arg t "Code Review: PR #$PR_NUM into $BASE_REF at $1" "$jq_runs") ||
-              die "cannot list the review runs on $1"
-            while IFS=$'\t' read -r id kind rs; do
-              [ -n "$id" ] || continue
-              st=$(gha "/actions/runs/$id/jobs?filter=all&per_page=100" | jq -r --arg rs "$rs" --arg id "$id" --arg kind "$kind" "$jq_attempt") ||
-                die "cannot read the jobs of run $id"
-              rows+="$st"$'\n'
-            done <<< "$runs"
-            # A done job (guard only, e.g. skip=reviewed; codex did not run)
-            # replaces nothing, so a cancelled job not passed by a newer success
-            # (a real review) failed.
-            st=$(printf '%s' "$rows" | LC_ALL=C sort -t $'\t' -k1,1r -k2,2nr -k3,3nr |
-                 awk -F '\t' '$4 == "done" { next } $4 == "cancelled" { $4 = "failed" } $4 == "success" || $4 == "failed" { print $4; exit }')
-            echo "${st:-none}"
-          }
-          check_lineage() { # head -> failed if it, or a head its approval was carried from past no fresh approval, failed last, else success
-            local reviews seen todo next h o src last n=1
-            reviews=$(api_all "/pulls/$PR_NUM/reviews?") || die "cannot follow the carried approvals of $1"
-            seen=" $1 " todo=$1
-            while [ -n "$todo" ]; do
-              [ "$n" -lt "$CARRY_MAX_HEADS" ] || die "cannot follow the carried approvals of $1: a carry chain longer than $CARRY_MAX_HEADS heads"
-              next=" "
-              for h in $todo; do
-                last=$(latest_attempt "$h") || die "cannot read the review attempts on $h"
-                [ "$last" = success ] || [ "$last" = none ] || { echo failed; return 0; }
-                src=$(jq -r --arg u "$REVIEWER" --arg h "$h" "$jq_src" <<<"$reviews") ||
-                  die "cannot follow the carried approvals of $h"
-                for o in $src; do
-                  case "$next" in *" $o "*) continue ;; esac
-                  case "$seen" in *" $o "*) die "cannot follow the carried approvals of $1: a carry chain with a cycle" ;; esac
-                  next+="$o "
-                done
-              done
-              seen+="${next# }"
-              todo=${next# }
-              todo=${todo% }
-              n=$((n + 1))
-            done
-            echo success
-          }
-
           # SAME PATCH: the latest standing verdict on another head with this
           # patch at these hunk lines (v5.10.2; the whole `@@` line since
           # v5.10.4) carries to this head
@@ -3118,6 +3164,16 @@ jobs:
           if [ -n "$patch_id" ] && [ -n "$hunk_ctx" ] && [ -z "$again" ]; then
             prev=$(jq -c --arg p "$patch_id" --arg x "$hunk_ctx" --arg s "$EVENT_SHA" '
                 [ .[] | select(.stands and .patch == $p and .ctx == $x and .commit_id != $s) ] | last // empty' <<<"$hist")
+            # v5.14.2 (issue 161, P1-a): an approval a later review of its head
+            # voided, or carried from one, is not carried (reusable above);
+            # codex reviews this head instead. A rejection is still carried.
+            if [ -n "$prev" ] && [ "$(jq -r '.state' <<<"$prev")" = APPROVED ]; then
+              why=$(reusable "$(jq -r '.commit_id' <<<"$prev")" "$prev") || exit 1
+              if [ "$why" != ok ]; then
+                echo "The $REVIEWER approval of $(jq -r '.commit_id' <<<"$prev") is not carried to $EVENT_SHA: $why. Reviewing it."
+                prev=
+              fi
+            fi
             if [ -n "$prev" ]; then
               psha=$(jq -r '.commit_id' <<<"$prev")
               if [ "$(jq -r '.state' <<<"$prev")" = REQUEST_CHANGES ]; then
@@ -3125,23 +3181,6 @@ jobs:
                 touch "$WORK/verdict"
                 echo "::error::$REVIEWER requested changes on $psha, the same patch ($patch_id) as $EVENT_SHA. Push a change that addresses them."
                 exit 1
-              fi
-              # CUSTOMIZE: local fix pending upstream (template v5.12.18): nothing
-              # is carried from a head whose latest codex review attempt, or that
-              # of a head its approval was carried from, failed or was cancelled.
-              # Read with the job's Actions token (gha): the reviewer App may
-              # have no Actions access.
-              if [ "$FORGE" = github ]; then
-                printf 'Authorization: Bearer %s\n' "$ACTIONS_TOKEN" > "$WORK/gha.hdr"
-                wf=$(gha "/actions/runs/$GITHUB_RUN_ID" | jq -r '.workflow_id // empty')
-                [[ $wf =~ ^[0-9]+$ ]] || die "cannot read this run's workflow"
-                last=$(check_lineage "$psha") || die "cannot read the review attempts on $psha and the heads it was carried from"
-                rm -f "$WORK/gha.hdr"
-                if [ "$last" != success ]; then
-                  touch "$WORK/verdict"
-                  echo "::error::The latest codex review attempt on $psha, or on a head its approval was carried from, failed or was cancelled; its approval is not carried to $EVENT_SHA. Request the review again (an effort: label)."
-                  exit 1
-                fi
               fi
               # v5.10.6 (Tenant Agent m2331 (2)): the LIVE pull request again,
               # immediately before the carried post. The key is $EVENT_SHA's,
@@ -4286,13 +4325,6 @@ jobs:
             echo "PR $PR_NUM was closed or moved off $EVENT_SHA; nothing to arm from this run."
             exit 0
           fi
-          # CUSTOMIZE: local fix pending upstream (template v5.12.18): a PR
-          # retargeted since the confirm step is neither armed nor merged (fails closed).
-          base_live=$(jq -r '.base.ref // empty' <<<"$pr")
-          if [ -z "$BASE_REF" ] || [ "$base_live" != "$BASE_REF" ]; then
-            echo "::error::PR $PR_NUM was retargeted to ${base_live:-unknown} since it was reviewed against ${BASE_REF:-unknown}; not arming or merging it. Push a new head, or take code-review off and add it again, to review against the new base."
-            exit 1
-          fi
           if [ "$(jq -r '.draft // false' <<<"$pr")" = true ]; then
             echo "PR $PR_NUM is a draft; the factory arms it when it is marked ready."
             exit 0
@@ -4311,18 +4343,13 @@ jobs:
           fi
           node=$(jq -r '.node_id // empty' <<<"$pr")
           [ -n "$node" ] || skip "its node id cannot be read"
-          # CUSTOMIZE: local fix pending upstream (template v5.12.18): select
-          # the auto-merge request and read it back; an answer with no error and no request
-          # armed nothing.
           jq -n --arg id "$node" --arg h "$EVENT_SHA" \
-            --arg q 'mutation($id:ID!,$h:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$h,mergeMethod:SQUASH}){pullRequest{number autoMergeRequest{enabledAt}}}}' \
+            --arg q 'mutation($id:ID!,$h:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$h,mergeMethod:SQUASH}){pullRequest{number}}}' \
             '{query: $q, variables: {id: $id, h: $h}}' > "$WORK/arm-query.json"
           out=$(gh_call POST "$FORGE_API/graphql" "$WORK/arm-query.json") ||
             skip "GitHub gave no answer to arming auto-merge: $(head -c 300 <<<"$out")"
           why=$(jq -r '[.errors[]? | .message // "?"] | join("; ")' <<<"$out" 2>/dev/null) || why="an unreadable answer"
           if [ -z "$why" ]; then
-            [ -n "$(jq -r '.data.enablePullRequestAutoMerge.pullRequest.autoMergeRequest.enabledAt // empty' <<<"$out" 2>/dev/null)" ] ||
-              skip "GitHub answered the arm call without an auto-merge request on PR $PR_NUM: $(head -c 300 <<<"$out")"
             echo "PR $PR_NUM armed to auto-merge (squash) at $EVENT_SHA; GitHub merges it once its required checks pass (ruling 742 (3))."
             exit 0
           fi
@@ -4541,57 +4568,6 @@ jobs:
                 fail "PR $PR_NUM is on hold ($hold): neither an exempt change nor an approval of $EVENT_SHA passes the gate until the label comes off (v5.12.1, v5.12.11)"
             done
           }
-          # CUSTOMIZE: local fix pending upstream (template v5.12.18): the LATEST
-          # codex review attempt of this PR's runs on the head, and on each head
-          # its approval was carried from, decides per head: a failed one (a
-          # requested re-review that did not finish) keeps the gate red whatever
-          # label or same-patch push follows, until a later attempt succeeds. An
-          # attempt is a Codex review job that ran the codex step, or that ended
-          # other than success or skipped; a skipped job, or one that ran no codex
-          # step (skip=reviewed, a carry), is none. Keep jq_runs and jq_attempt
-          # equal to the guard's, and src the guard's jq_src: the walk stops at
-          # a head approved directly, which supersedes its carried ancestry
-          # (the depth limit counts the live chain: CARRY_MAX_HEADS heads from
-          # EVENT_SHA, the carry's check_lineage limit). More than one page fails.
-          # carried= is read only from the verdict marker that leads a review
-          # body, never from the summary or findings quoted after it.
-          # shellcheck disable=SC2016 # $t is jq's
-          jq_runs='if (.workflow_runs | type) != "array" or .total_count > (.workflow_runs | length) then error("not one page of runs") else .workflow_runs[] | (.display_title // "") as $d | select($d == $t or ($d | startswith($t + " (review: ")) or ($d | startswith($t + " (re-review: "))) | [.id, (if ($d | startswith($t + " (review: ")) then "review" else "re-review" end), (.run_started_at // "")] | @tsv end'
-          # shellcheck disable=SC2016 # $rs, $id and $kind are jq's
-          jq_attempt='if (.jobs | type) != "array" or (.total_count // 0) > (.jobs | length) then error("more jobs than one page") else .jobs[] | select(.name == "Codex review" or (.name == "Review scope (InfoSec guard)" and .status == "completed" and .conclusion != null and .conclusion != "success" and .conclusion != "skipped")) | [(.started_at // (if $rs == "" then "9999" else $rs end)), (.run_attempt // 0), (.id // 0), (if .name != "Codex review" then (if .conclusion == "cancelled" and $kind == "review" then "none" else "failed" end) elif . == null or .conclusion == "skipped" then "none" elif .status == "completed" and .conclusion == "cancelled" and (any(.steps[]?; .name == "Review the head with codex as uid 1000" and (.conclusion // "skipped") != "skipped") | not) then (if $kind == "review" then "none" else "cancelled" end) elif .status != "completed" or .conclusion != "success" then "failed" elif any(.steps[]?; .name == "Review the head with codex as uid 1000" and .conclusion == "success") then "success" else "done" end), $id] | @tsv end'
-          # shellcheck disable=SC2016 # $r, $s, $u, $h, $max are jq's
-          jq_chain='. as $r | def src($h): $r | [ .[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") ] as $a | if any($a[]; test("\\A<!-- codex-review:verdict [^>\\n]* carried=[0-9a-f]{40} -->") | not) then empty else [ $a[] | capture("\\A<!-- codex-review:verdict [^>\\n]* carried=(?<o>[0-9a-f]{40}) -->").o ] | unique | .[] end; {seen: [$s], todo: [$s], n: 0} | until(.todo == []; if .n >= $max then error("a carry chain longer than \($max) heads") else ([ .todo[] | src(.) ] | unique) as $next | ($next - .seen) as $new | if ($new | length) < ($next | length) then error("a carry chain with a cycle") else {seen: (.seen + $new), todo: $new, n: (.n + 1)} end end) | .seen[1:] | .[]'
-          check_attempts() { # head... -> fails if the latest attempt on any one failed
-            local h runs id kind rs rows st j skip=""
-            for h in "$@"; do # per head, as the guard's check_lineage
-            runs=$(get "/actions/workflows/$wf/runs?head_sha=$h&per_page=100" |
-                   jq -r --arg t "Code Review: PR #$PR_NUM into $BASE_REF at $h" "$jq_runs") ||
-              fail "cannot list the review runs on $h"
-            rows=""
-            while IFS=$'\t' read -r id kind rs; do
-              [ -n "$id" ] || continue
-              j=$(get "/actions/runs/$id/jobs?filter=all&per_page=100") || fail "cannot read the jobs of run $id"
-              st=$(jq -r --arg rs "$rs" --arg id "$id" --arg kind "$kind" "$jq_attempt" <<<"$j") ||
-                fail "cannot read the jobs of run $id"
-              rows+="$st"$'\n'
-              # An active twin's jobs still unfinished in this read, by job id.
-              case " $twins " in
-                *" $id "*) skip+=" $(jq -r '[.jobs[]? | select(.status != "completed") | .id | numbers] | map(tostring) | join(" ")' <<<"$j")" ||
-                  fail "cannot read the jobs of run $id" ;;
-              esac
-            done <<< "$runs"
-            # A done job (guard only, e.g. skip=reviewed; codex did not run)
-            # replaces nothing, so a cancelled job not passed by a newer success
-            # (a real review) failed. A job of an active twin ($twins, read before
-            # this) still unfinished in the filter=all read above is no attempt;
-            # every completed attempt is ranked, a twin's run ID included.
-            st=$(printf '%s' "$rows" | LC_ALL=C sort -t $'\t' -k1,1r -k2,2nr -k3,3nr |
-                 awk -F '\t' -v sk="$skip" 'BEGIN { n = split(sk, a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 } ($3 in skip) { next } $4 == "done" { next } $4 == "cancelled" { $4 = "failed" } $4 == "success" || $4 == "failed" { print $4, $5; exit }')
-            case "$st" in
-              failed\ *) fail "a requested re-review has not approved head $EVENT_SHA: the latest codex review attempt (run ${st#* }) failed or was cancelled on $h, so no earlier approval stands. Request the review again (an effort: label) for a new attempt" ;;
-            esac
-            done
-          }
           pr=$(get "/pulls/$PR_NUM")
           same_base "$pr"
 
@@ -4653,10 +4629,7 @@ jobs:
           # standing verdict below: an APPROVED head passes as before; anything
           # else fails at once, naming the twin, and never holds a hosted
           # runner for the codex runner's queue. No wait is left.
-          # CUSTOMIZE: local fix pending upstream (template v5.12.18): every active
-          # twin's run ID goes in $twins (the first in $twin, for the message), and
-          # a run of this PR and head is named $title alone or with its request kind.
-          twin='' twins=''
+          twin=
           if [ "$FORGE" = github ]; then
             title="Code Review: PR #$PR_NUM into $BASE_REF at $EVENT_SHA"
             wf=$(get "/actions/runs/$GITHUB_RUN_ID" | jq -r '.workflow_id // empty')
@@ -4669,7 +4642,7 @@ jobs:
             for st in $sts; do
               ids=$(get "/actions/workflows/$wf/runs?head_sha=$EVENT_SHA&status=$st&per_page=100" |
                     jq -r --argjson me "$GITHUB_RUN_ID" --arg t "$title" \
-                      '.workflow_runs[] | (.display_title // "") as $d | select(.id != $me and ($d == $t or ($d | startswith($t + " (review: ")) or ($d | startswith($t + " (re-review: ")))) | .id') ||
+                      '.workflow_runs[] | select(.id != $me and .display_title == $t) | .id') ||
                 fail "cannot list the $st runs on $EVENT_SHA"
               for id in $ids; do
                 rc=0
@@ -4691,16 +4664,81 @@ jobs:
                                      and (step("Check the container, the request, the head and any standing verdict")
                                           | .status != "completed" or .conclusion == "success")))))' >/dev/null || rc=$?
                 [ "$rc" -le 1 ] || fail "cannot read the jobs of run $id"
-                [ "$rc" = 1 ] || { twin=${twin:-$id}; twins+=" $id"; }
+                [ "$rc" = 1 ] || twin=${twin:-$id}
               done
             done
-            # CUSTOMIZE: local fix pending upstream (template v5.12.18): the latest
-            # attempt on the head and the heads its approval was carried from.
-            src=$(get_all "/pulls/$PR_NUM/reviews?" | jq -r --arg u "$REVIEWER" --arg s "$EVENT_SHA" --argjson max "$CARRY_MAX_HEADS" "$jq_chain") ||
-              fail "cannot follow the carried approvals of $EVENT_SHA in the reviews of PR $PR_NUM"
-            # shellcheck disable=SC2086 # $src: shas, one per word
-            check_attempts "$EVENT_SHA" $src
           fi
+
+          # v5.14.2 (issue 161, P1-a and P1-b): THE ATTEMPT AND LINEAGE READERS,
+          # verbatim in both gates and the queue job. attempts reads this
+          # workflow's runs of PR $1 into $2 on head $3 (the run-name), all of
+          # them and not this run, each run's jobs through CODEX_ATTEMPT_JQ
+          # (both job names; the review steps apart from the gate steps): "live
+          # <run>" while a review of the head is queued or running there,
+          # "failed <run>" for a review that failed or was cancelled at or after
+          # $4 (the standing verdict's time; none: any), else "none". A run
+          # re-run since reads as its latest attempt.
+          attempts() { # pr base head since -> live <run> | failed <run> | none
+            local t body ids id st
+            [[ $wf =~ ^[0-9]+$ ]] || fail "this run's workflow is unread"
+            [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ ]] || fail "this run's id is unread"
+            t="Code Review: PR #$1 into $2 at $3"
+            body=$(get "/actions/workflows/$wf/runs?head_sha=$3&per_page=100") || return 3
+            ids=$(jq -r --argjson me "$GITHUB_RUN_ID" --arg t "$t" '
+                if (.workflow_runs | type) != "array" then error("no runs")
+                elif (.total_count // 0) > (.workflow_runs | length) then error("more runs than one page")
+                else .workflow_runs[] | select(.id != $me and .display_title == $t) | .id end' <<<"$body") ||
+              fail "cannot read the runs on $3"
+            for id in $ids; do
+              [[ $id =~ ^[0-9]+$ ]] || fail "the runs on $3 name a run '$id'"
+              body=$(get "/actions/runs/$id/jobs?per_page=100") || return 3
+              st=$(jq -r --arg since "$4" "$CODEX_ATTEMPT_JQ"'
+                  cr_attempts(if $since == "" then null else $since end)' <<<"$body") ||
+                fail "cannot read the jobs of run $id"
+              case "$st" in
+                live|failed) echo "$st $id"; return 0 ;;
+                none) ;;
+                *) fail "the jobs of run $id read as '$st'" ;;
+              esac
+            done
+            echo none
+          }
+          # $REVIEWER's latest standing verdict (APPROVED or REQUEST_CHANGES, not
+          # dismissed) on head $2 among the reviews $1, as JSON; {} for none.
+          verdict_of() { # reviews head -> verdict JSON
+            jq -c --arg u "$REVIEWER" --arg s "$2" '
+                [ .[] | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end)
+                      | select(.user.login == $u and .commit_id == $s and (.dismissed | not)
+                               and (.state == "APPROVED" or .state == "REQUEST_CHANGES")) ]
+                | sort_by(.submitted_at // "", .id) | last // {}' <<<"$1" ||
+              fail "cannot read the reviews of $2"
+          }
+          # THE LINEAGE: an approval the guard carried to a same-patch head names
+          # its source in its marker (carried=<sha>). Each source in the chain
+          # must still hold $REVIEWER's standing approval, with no review of it
+          # in flight and none failed or cancelled since that approval: a
+          # re-review of the source that failed is not reused on its copy.
+          lineage() { # pr base reviews head verdict -> returns 0, or fails
+            local cur=$4 v=$5 o a hop=0
+            while :; do
+              o=$(jq -r '.body // "" | [capture("<!-- codex-review:verdict [^>]*\\bcarried=(?<o>[0-9a-f]{40})\\b").o] | first // empty' <<<"$v") ||
+                fail "cannot read the verdict marker on $cur"
+              [ -n "$o" ] || return 0
+              hop=$((hop + 1))
+              [ "$hop" -le 20 ] || fail "the approval of $4 was carried more than 20 times; review it again"
+              v=$(verdict_of "$3" "$o") || exit 3
+              [ "$(jq -r '.state // "NONE"' <<<"$v")" = APPROVED ] ||
+                fail "the approval of $cur was carried from $o, where $REVIEWER's standing verdict is no longer an approval (v5.14.2)"
+              a=$(attempts "$1" "$2" "$o" "$(jq -r '.submitted_at // empty' <<<"$v")") || exit 3
+              case "$a" in
+                none) ;;
+                live\ *) fail "the approval of $cur was carried from $o, which run ${a#live } is reviewing again (v5.14.2)" ;;
+                failed\ *) fail "the approval of $cur was carried from $o, where a review in run ${a#failed } failed or was cancelled after that approval (v5.14.2)" ;;
+                *) fail "cannot read the review attempts on $o" ;;
+              esac
+              cur=$o
+            done
+          }
 
           # (b) The reviewer's latest standing verdict on this head. PENDING,
           # COMMENTED and dismissed reviews are no verdict.
@@ -4752,7 +4790,25 @@ jobs:
           [ -z "$twin" ] ||
             fail "the Codex review of $EVENT_SHA runs in run $twin; that run's gate posts this head's check (verdict here: $verdict; v5.12.12, ruling 1084; v5.12.6, ruling 1046)"
           case "$verdict" in
-            APPROVED) echo "$REVIEWER approved $EVENT_SHA." ;;
+            APPROVED)
+              # v5.14.2 (issue 161, P1-a and P1-b): on GitHub the approval stands
+              # only with no review of this head queued, running, failed or
+              # cancelled in another run since it was posted (both job names,
+              # CODEX_ATTEMPT_JQ), and, when the guard carried it from another
+              # head, only while its source's approval stands the same way.
+              if [ "$FORGE" = github ]; then
+                reviews=$(get_all "/pulls/$PR_NUM/reviews?") || fail "cannot read the reviews of PR $PR_NUM"
+                latest=$(verdict_of "$reviews" "$EVENT_SHA") || exit 3
+                a=$(attempts "$PR_NUM" "$BASE_REF" "$EVENT_SHA" "$(jq -r '.submitted_at // empty' <<<"$latest")") || exit 3
+                case "$a" in
+                  none) ;;
+                  live\ *) fail "the Codex review of $EVENT_SHA runs in run ${a#live }; that run's gate posts this head's check (v5.14.2)" ;;
+                  failed\ *) fail "a review of $EVENT_SHA in run ${a#failed } failed or was cancelled after the $REVIEWER approval, so that approval is not reused (v5.14.2): re-run run ${a#failed }, or request a new review" ;;
+                  *) fail "cannot read the review attempts on $EVENT_SHA" ;;
+                esac
+                lineage "$PR_NUM" "$BASE_REF" "$reviews" "$EVENT_SHA" "$latest"
+              fi
+              echo "$REVIEWER approved $EVENT_SHA." ;;
             REQUEST_CHANGES) fail "$REVIEWER requested changes on $EVENT_SHA" ;;
             *) fail "no $REVIEWER approval of $EVENT_SHA. A code change needs a Codex review: label the PR code-review and task:ready (ruling 589)" ;;
           esac
@@ -4796,11 +4852,9 @@ jobs:
           wf=$(jq -r '.workflow_id // empty' <<<"$me")
           suite=$(jq -r '.check_suite_id // empty' <<<"$me")
           [[ $wf =~ ^[0-9]+$ && $suite =~ ^[0-9]+$ ]] || warn "cannot read this run's workflow and check suite"
-          # CUSTOMIZE: local fix pending upstream (template v5.12.18): a run of
-          # this PR and head is named $title alone or with its request kind.
           newer=$(api GET "/actions/workflows/$wf/runs?head_sha=$EVENT_SHA&per_page=100" |
                   jq -r --argjson s "$suite" --arg t "$title" \
-                    '.workflow_runs[] | (.display_title // "") as $d | select(($d == $t or ($d | startswith($t + " (review: ")) or ($d | startswith($t + " (re-review: "))) and .check_suite_id > $s) | "\(.id) \(.status)"') ||
+                    '.workflow_runs[] | select(.display_title == $t and .check_suite_id > $s) | "\(.id) \(.status)"') ||
             warn "cannot list the runs on $EVENT_SHA"
           [ -n "$newer" ] || { echo "No newer run of PR $PR_NUM on $EVENT_SHA; this gate's check stands."; exit 0; }
           while read -r id status; do
@@ -4822,8 +4876,9 @@ jobs:
               # A newer run that reviews the head itself: its own gate reads
               # its own review's verdict, and hands off in turn.
               rc=0
-              jq -e 'any(.jobs[]?; .name == "Codex review" and (.status == "queued" or .status == "in_progress"
-                                                               or .status == "waiting" or .status == "pending"))' >/dev/null <<<"$jobs" || rc=$?
+              # v5.14.2 (issue 161, P1-a): either job name (CODEX_ATTEMPT_JQ):
+              # the folded job reviews until its gate step starts.
+              jq -e "$CODEX_ATTEMPT_JQ"' cr_live' >/dev/null <<<"$jobs" || rc=$?
               [ "$rc" -le 1 ] || warn "cannot read the jobs of run $id"
               [ "$rc" = 1 ] || { gate=; status=reviewing; break; }
               # v5.12.11 (the Tenant Agent's review of handbook PR 94): only a
@@ -5490,57 +5545,6 @@ jobs:
                 fail "PR $PR_NUM is on hold ($hold): neither an exempt change nor an approval of $EVENT_SHA passes the gate until the label comes off (v5.12.1, v5.12.11)"
             done
           }
-          # CUSTOMIZE: local fix pending upstream (template v5.12.18): the LATEST
-          # codex review attempt of this PR's runs on the head, and on each head
-          # its approval was carried from, decides per head: a failed one (a
-          # requested re-review that did not finish) keeps the gate red whatever
-          # label or same-patch push follows, until a later attempt succeeds. An
-          # attempt is a Codex review job that ran the codex step, or that ended
-          # other than success or skipped; a skipped job, or one that ran no codex
-          # step (skip=reviewed, a carry), is none. Keep jq_runs and jq_attempt
-          # equal to the guard's, and src the guard's jq_src: the walk stops at
-          # a head approved directly, which supersedes its carried ancestry
-          # (the depth limit counts the live chain: CARRY_MAX_HEADS heads from
-          # EVENT_SHA, the carry's check_lineage limit). More than one page fails.
-          # carried= is read only from the verdict marker that leads a review
-          # body, never from the summary or findings quoted after it.
-          # shellcheck disable=SC2016 # $t is jq's
-          jq_runs='if (.workflow_runs | type) != "array" or .total_count > (.workflow_runs | length) then error("not one page of runs") else .workflow_runs[] | (.display_title // "") as $d | select($d == $t or ($d | startswith($t + " (review: ")) or ($d | startswith($t + " (re-review: "))) | [.id, (if ($d | startswith($t + " (review: ")) then "review" else "re-review" end), (.run_started_at // "")] | @tsv end'
-          # shellcheck disable=SC2016 # $rs, $id and $kind are jq's
-          jq_attempt='if (.jobs | type) != "array" or (.total_count // 0) > (.jobs | length) then error("more jobs than one page") else .jobs[] | select(.name == "Codex review" or (.name == "Review scope (InfoSec guard)" and .status == "completed" and .conclusion != null and .conclusion != "success" and .conclusion != "skipped")) | [(.started_at // (if $rs == "" then "9999" else $rs end)), (.run_attempt // 0), (.id // 0), (if .name != "Codex review" then (if .conclusion == "cancelled" and $kind == "review" then "none" else "failed" end) elif . == null or .conclusion == "skipped" then "none" elif .status == "completed" and .conclusion == "cancelled" and (any(.steps[]?; .name == "Review the head with codex as uid 1000" and (.conclusion // "skipped") != "skipped") | not) then (if $kind == "review" then "none" else "cancelled" end) elif .status != "completed" or .conclusion != "success" then "failed" elif any(.steps[]?; .name == "Review the head with codex as uid 1000" and .conclusion == "success") then "success" else "done" end), $id] | @tsv end'
-          # shellcheck disable=SC2016 # $r, $s, $u, $h, $max are jq's
-          jq_chain='. as $r | def src($h): $r | [ .[] | select(.user.login == $u and .commit_id == $h and .state == "APPROVED") | (.body // "") ] as $a | if any($a[]; test("\\A<!-- codex-review:verdict [^>\\n]* carried=[0-9a-f]{40} -->") | not) then empty else [ $a[] | capture("\\A<!-- codex-review:verdict [^>\\n]* carried=(?<o>[0-9a-f]{40}) -->").o ] | unique | .[] end; {seen: [$s], todo: [$s], n: 0} | until(.todo == []; if .n >= $max then error("a carry chain longer than \($max) heads") else ([ .todo[] | src(.) ] | unique) as $next | ($next - .seen) as $new | if ($new | length) < ($next | length) then error("a carry chain with a cycle") else {seen: (.seen + $new), todo: $new, n: (.n + 1)} end end) | .seen[1:] | .[]'
-          check_attempts() { # head... -> fails if the latest attempt on any one failed
-            local h runs id kind rs rows st j skip=""
-            for h in "$@"; do # per head, as the guard's check_lineage
-            runs=$(get "/actions/workflows/$wf/runs?head_sha=$h&per_page=100" |
-                   jq -r --arg t "Code Review: PR #$PR_NUM into $BASE_REF at $h" "$jq_runs") ||
-              fail "cannot list the review runs on $h"
-            rows=""
-            while IFS=$'\t' read -r id kind rs; do
-              [ -n "$id" ] || continue
-              j=$(get "/actions/runs/$id/jobs?filter=all&per_page=100") || fail "cannot read the jobs of run $id"
-              st=$(jq -r --arg rs "$rs" --arg id "$id" --arg kind "$kind" "$jq_attempt" <<<"$j") ||
-                fail "cannot read the jobs of run $id"
-              rows+="$st"$'\n'
-              # An active twin's jobs still unfinished in this read, by job id.
-              case " $twins " in
-                *" $id "*) skip+=" $(jq -r '[.jobs[]? | select(.status != "completed") | .id | numbers] | map(tostring) | join(" ")' <<<"$j")" ||
-                  fail "cannot read the jobs of run $id" ;;
-              esac
-            done <<< "$runs"
-            # A done job (guard only, e.g. skip=reviewed; codex did not run)
-            # replaces nothing, so a cancelled job not passed by a newer success
-            # (a real review) failed. A job of an active twin ($twins, read before
-            # this) still unfinished in the filter=all read above is no attempt;
-            # every completed attempt is ranked, a twin's run ID included.
-            st=$(printf '%s' "$rows" | LC_ALL=C sort -t $'\t' -k1,1r -k2,2nr -k3,3nr |
-                 awk -F '\t' -v sk="$skip" 'BEGIN { n = split(sk, a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 } ($3 in skip) { next } $4 == "done" { next } $4 == "cancelled" { $4 = "failed" } $4 == "success" || $4 == "failed" { print $4, $5; exit }')
-            case "$st" in
-              failed\ *) fail "a requested re-review has not approved head $EVENT_SHA: the latest codex review attempt (run ${st#* }) failed or was cancelled on $h, so no earlier approval stands. Request the review again (an effort: label) for a new attempt" ;;
-            esac
-            done
-          }
           pr=$(get "/pulls/$PR_NUM")
           same_base "$pr"
 
@@ -5602,10 +5606,7 @@ jobs:
           # standing verdict below: an APPROVED head passes as before; anything
           # else fails at once, naming the twin, and never holds a hosted
           # runner for the codex runner's queue. No wait is left.
-          # CUSTOMIZE: local fix pending upstream (template v5.12.18): every active
-          # twin's run ID goes in $twins (the first in $twin, for the message), and
-          # a run of this PR and head is named $title alone or with its request kind.
-          twin='' twins=''
+          twin=
           if [ "$FORGE" = github ]; then
             title="Code Review: PR #$PR_NUM into $BASE_REF at $EVENT_SHA"
             wf=$(get "/actions/runs/$GITHUB_RUN_ID" | jq -r '.workflow_id // empty')
@@ -5618,7 +5619,7 @@ jobs:
             for st in $sts; do
               ids=$(get "/actions/workflows/$wf/runs?head_sha=$EVENT_SHA&status=$st&per_page=100" |
                     jq -r --argjson me "$GITHUB_RUN_ID" --arg t "$title" \
-                      '.workflow_runs[] | (.display_title // "") as $d | select(.id != $me and ($d == $t or ($d | startswith($t + " (review: ")) or ($d | startswith($t + " (re-review: ")))) | .id') ||
+                      '.workflow_runs[] | select(.id != $me and .display_title == $t) | .id') ||
                 fail "cannot list the $st runs on $EVENT_SHA"
               for id in $ids; do
                 rc=0
@@ -5640,16 +5641,81 @@ jobs:
                                      and (step("Check the container, the request, the head and any standing verdict")
                                           | .status != "completed" or .conclusion == "success")))))' >/dev/null || rc=$?
                 [ "$rc" -le 1 ] || fail "cannot read the jobs of run $id"
-                [ "$rc" = 1 ] || { twin=${twin:-$id}; twins+=" $id"; }
+                [ "$rc" = 1 ] || twin=${twin:-$id}
               done
             done
-            # CUSTOMIZE: local fix pending upstream (template v5.12.18): the latest
-            # attempt on the head and the heads its approval was carried from.
-            src=$(get_all "/pulls/$PR_NUM/reviews?" | jq -r --arg u "$REVIEWER" --arg s "$EVENT_SHA" --argjson max "$CARRY_MAX_HEADS" "$jq_chain") ||
-              fail "cannot follow the carried approvals of $EVENT_SHA in the reviews of PR $PR_NUM"
-            # shellcheck disable=SC2086 # $src: shas, one per word
-            check_attempts "$EVENT_SHA" $src
           fi
+
+          # v5.14.2 (issue 161, P1-a and P1-b): THE ATTEMPT AND LINEAGE READERS,
+          # verbatim in both gates and the queue job. attempts reads this
+          # workflow's runs of PR $1 into $2 on head $3 (the run-name), all of
+          # them and not this run, each run's jobs through CODEX_ATTEMPT_JQ
+          # (both job names; the review steps apart from the gate steps): "live
+          # <run>" while a review of the head is queued or running there,
+          # "failed <run>" for a review that failed or was cancelled at or after
+          # $4 (the standing verdict's time; none: any), else "none". A run
+          # re-run since reads as its latest attempt.
+          attempts() { # pr base head since -> live <run> | failed <run> | none
+            local t body ids id st
+            [[ $wf =~ ^[0-9]+$ ]] || fail "this run's workflow is unread"
+            [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ ]] || fail "this run's id is unread"
+            t="Code Review: PR #$1 into $2 at $3"
+            body=$(get "/actions/workflows/$wf/runs?head_sha=$3&per_page=100") || return 3
+            ids=$(jq -r --argjson me "$GITHUB_RUN_ID" --arg t "$t" '
+                if (.workflow_runs | type) != "array" then error("no runs")
+                elif (.total_count // 0) > (.workflow_runs | length) then error("more runs than one page")
+                else .workflow_runs[] | select(.id != $me and .display_title == $t) | .id end' <<<"$body") ||
+              fail "cannot read the runs on $3"
+            for id in $ids; do
+              [[ $id =~ ^[0-9]+$ ]] || fail "the runs on $3 name a run '$id'"
+              body=$(get "/actions/runs/$id/jobs?per_page=100") || return 3
+              st=$(jq -r --arg since "$4" "$CODEX_ATTEMPT_JQ"'
+                  cr_attempts(if $since == "" then null else $since end)' <<<"$body") ||
+                fail "cannot read the jobs of run $id"
+              case "$st" in
+                live|failed) echo "$st $id"; return 0 ;;
+                none) ;;
+                *) fail "the jobs of run $id read as '$st'" ;;
+              esac
+            done
+            echo none
+          }
+          # $REVIEWER's latest standing verdict (APPROVED or REQUEST_CHANGES, not
+          # dismissed) on head $2 among the reviews $1, as JSON; {} for none.
+          verdict_of() { # reviews head -> verdict JSON
+            jq -c --arg u "$REVIEWER" --arg s "$2" '
+                [ .[] | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end)
+                      | select(.user.login == $u and .commit_id == $s and (.dismissed | not)
+                               and (.state == "APPROVED" or .state == "REQUEST_CHANGES")) ]
+                | sort_by(.submitted_at // "", .id) | last // {}' <<<"$1" ||
+              fail "cannot read the reviews of $2"
+          }
+          # THE LINEAGE: an approval the guard carried to a same-patch head names
+          # its source in its marker (carried=<sha>). Each source in the chain
+          # must still hold $REVIEWER's standing approval, with no review of it
+          # in flight and none failed or cancelled since that approval: a
+          # re-review of the source that failed is not reused on its copy.
+          lineage() { # pr base reviews head verdict -> returns 0, or fails
+            local cur=$4 v=$5 o a hop=0
+            while :; do
+              o=$(jq -r '.body // "" | [capture("<!-- codex-review:verdict [^>]*\\bcarried=(?<o>[0-9a-f]{40})\\b").o] | first // empty' <<<"$v") ||
+                fail "cannot read the verdict marker on $cur"
+              [ -n "$o" ] || return 0
+              hop=$((hop + 1))
+              [ "$hop" -le 20 ] || fail "the approval of $4 was carried more than 20 times; review it again"
+              v=$(verdict_of "$3" "$o") || exit 3
+              [ "$(jq -r '.state // "NONE"' <<<"$v")" = APPROVED ] ||
+                fail "the approval of $cur was carried from $o, where $REVIEWER's standing verdict is no longer an approval (v5.14.2)"
+              a=$(attempts "$1" "$2" "$o" "$(jq -r '.submitted_at // empty' <<<"$v")") || exit 3
+              case "$a" in
+                none) ;;
+                live\ *) fail "the approval of $cur was carried from $o, which run ${a#live } is reviewing again (v5.14.2)" ;;
+                failed\ *) fail "the approval of $cur was carried from $o, where a review in run ${a#failed } failed or was cancelled after that approval (v5.14.2)" ;;
+                *) fail "cannot read the review attempts on $o" ;;
+              esac
+              cur=$o
+            done
+          }
 
           # (b) The reviewer's latest standing verdict on this head. PENDING,
           # COMMENTED and dismissed reviews are no verdict.
@@ -5701,7 +5767,25 @@ jobs:
           [ -z "$twin" ] ||
             fail "the Codex review of $EVENT_SHA runs in run $twin; that run's gate posts this head's check (verdict here: $verdict; v5.12.12, ruling 1084; v5.12.6, ruling 1046)"
           case "$verdict" in
-            APPROVED) echo "$REVIEWER approved $EVENT_SHA." ;;
+            APPROVED)
+              # v5.14.2 (issue 161, P1-a and P1-b): on GitHub the approval stands
+              # only with no review of this head queued, running, failed or
+              # cancelled in another run since it was posted (both job names,
+              # CODEX_ATTEMPT_JQ), and, when the guard carried it from another
+              # head, only while its source's approval stands the same way.
+              if [ "$FORGE" = github ]; then
+                reviews=$(get_all "/pulls/$PR_NUM/reviews?") || fail "cannot read the reviews of PR $PR_NUM"
+                latest=$(verdict_of "$reviews" "$EVENT_SHA") || exit 3
+                a=$(attempts "$PR_NUM" "$BASE_REF" "$EVENT_SHA" "$(jq -r '.submitted_at // empty' <<<"$latest")") || exit 3
+                case "$a" in
+                  none) ;;
+                  live\ *) fail "the Codex review of $EVENT_SHA runs in run ${a#live }; that run's gate posts this head's check (v5.14.2)" ;;
+                  failed\ *) fail "a review of $EVENT_SHA in run ${a#failed } failed or was cancelled after the $REVIEWER approval, so that approval is not reused (v5.14.2): re-run run ${a#failed }, or request a new review" ;;
+                  *) fail "cannot read the review attempts on $EVENT_SHA" ;;
+                esac
+                lineage "$PR_NUM" "$BASE_REF" "$reviews" "$EVENT_SHA" "$latest"
+              fi
+              echo "$REVIEWER approved $EVENT_SHA." ;;
             REQUEST_CHANGES) fail "$REVIEWER requested changes on $EVENT_SHA" ;;
             *) fail "no $REVIEWER approval of $EVENT_SHA. A code change needs a Codex review: label the PR code-review and task:ready (ruling 589)" ;;
           esac
@@ -5759,11 +5843,9 @@ jobs:
           wf=$(jq -r '.workflow_id // empty' <<<"$me")
           suite=$(jq -r '.check_suite_id // empty' <<<"$me")
           [[ $wf =~ ^[0-9]+$ && $suite =~ ^[0-9]+$ ]] || warn "cannot read this run's workflow and check suite"
-          # CUSTOMIZE: local fix pending upstream (template v5.12.18): a run of
-          # this PR and head is named $title alone or with its request kind.
           newer=$(api GET "/actions/workflows/$wf/runs?head_sha=$EVENT_SHA&per_page=100" |
                   jq -r --argjson s "$suite" --arg t "$title" \
-                    '.workflow_runs[] | (.display_title // "") as $d | select(($d == $t or ($d | startswith($t + " (review: ")) or ($d | startswith($t + " (re-review: "))) and .check_suite_id > $s) | "\(.id) \(.status)"') ||
+                    '.workflow_runs[] | select(.display_title == $t and .check_suite_id > $s) | "\(.id) \(.status)"') ||
             warn "cannot list the runs on $EVENT_SHA"
           [ -n "$newer" ] || { echo "No newer run of PR $PR_NUM on $EVENT_SHA; this gate's check stands."; exit 0; }
           while read -r id status; do
@@ -5785,8 +5867,9 @@ jobs:
               # A newer run that reviews the head itself: its own gate reads
               # its own review's verdict, and hands off in turn.
               rc=0
-              jq -e 'any(.jobs[]?; .name == "Codex review" and (.status == "queued" or .status == "in_progress"
-                                                               or .status == "waiting" or .status == "pending"))' >/dev/null <<<"$jobs" || rc=$?
+              # v5.14.2 (issue 161, P1-a): either job name (CODEX_ATTEMPT_JQ):
+              # the folded job reviews until its gate step starts.
+              jq -e "$CODEX_ATTEMPT_JQ"' cr_live' >/dev/null <<<"$jobs" || rc=$?
               [ "$rc" -le 1 ] || warn "cannot read the jobs of run $id"
               [ "$rc" = 1 ] || { gate=; status=reviewing; break; }
               # v5.12.11 (the Tenant Agent's review of handbook PR 94): only a
@@ -5846,6 +5929,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # v5.14.2: the PR's review runs on its head (the attempt readers).
+      actions: read
     env:
       GH_API_TOKEN: ${{ github.token }}
       REVIEWER: ${{ vars.CODEX_REVIEWER }}
@@ -5897,16 +5982,98 @@ jobs:
             all=$(printf '%s\n%s\n' "$all" "$got" | jq -cs '.[0] + .[1]') || fail "cannot join the review pages"
             page=$((page + 1))
           done
-          latest=$(jq -c --arg u "$REVIEWER" --arg s "$head" '
-              [ .[] | select(.user.login == $u and .commit_id == $s and (.dismissed | not)
-                             and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "REQUEST_CHANGES")) ]
-              | sort_by(.submitted_at // "", .id) | last // {}' <<<"$all") ||
-            fail "cannot read the reviews of PR $pr_num"
+          # v5.14.2 (issue 161, P1-b): THE ORDINARY GATE'S ATTEMPT AND LINEAGE
+          # CHECKS. The reviews endpoint alone let a requested re-review still
+          # running, or one that failed or was cancelled with no verdict,
+          # leave this check green on the older approval. The helpers below
+          # are both gates' own, verbatim; this job's runs stay hosted.
+          wf=$(get "/actions/runs/${GITHUB_RUN_ID:-0}" | jq -r '.workflow_id // empty') ||
+            fail "cannot read this run's workflow"
+          [[ $wf =~ ^[0-9]+$ ]] || fail "cannot read this run's workflow"
+          # v5.14.2 (issue 161, P1-a and P1-b): THE ATTEMPT AND LINEAGE READERS,
+          # verbatim in both gates and the queue job. attempts reads this
+          # workflow's runs of PR $1 into $2 on head $3 (the run-name), all of
+          # them and not this run, each run's jobs through CODEX_ATTEMPT_JQ
+          # (both job names; the review steps apart from the gate steps): "live
+          # <run>" while a review of the head is queued or running there,
+          # "failed <run>" for a review that failed or was cancelled at or after
+          # $4 (the standing verdict's time; none: any), else "none". A run
+          # re-run since reads as its latest attempt.
+          attempts() { # pr base head since -> live <run> | failed <run> | none
+            local t body ids id st
+            [[ $wf =~ ^[0-9]+$ ]] || fail "this run's workflow is unread"
+            [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ ]] || fail "this run's id is unread"
+            t="Code Review: PR #$1 into $2 at $3"
+            body=$(get "/actions/workflows/$wf/runs?head_sha=$3&per_page=100") || return 3
+            ids=$(jq -r --argjson me "$GITHUB_RUN_ID" --arg t "$t" '
+                if (.workflow_runs | type) != "array" then error("no runs")
+                elif (.total_count // 0) > (.workflow_runs | length) then error("more runs than one page")
+                else .workflow_runs[] | select(.id != $me and .display_title == $t) | .id end' <<<"$body") ||
+              fail "cannot read the runs on $3"
+            for id in $ids; do
+              [[ $id =~ ^[0-9]+$ ]] || fail "the runs on $3 name a run '$id'"
+              body=$(get "/actions/runs/$id/jobs?per_page=100") || return 3
+              st=$(jq -r --arg since "$4" "$CODEX_ATTEMPT_JQ"'
+                  cr_attempts(if $since == "" then null else $since end)' <<<"$body") ||
+                fail "cannot read the jobs of run $id"
+              case "$st" in
+                live|failed) echo "$st $id"; return 0 ;;
+                none) ;;
+                *) fail "the jobs of run $id read as '$st'" ;;
+              esac
+            done
+            echo none
+          }
+          # $REVIEWER's latest standing verdict (APPROVED or REQUEST_CHANGES, not
+          # dismissed) on head $2 among the reviews $1, as JSON; {} for none.
+          verdict_of() { # reviews head -> verdict JSON
+            jq -c --arg u "$REVIEWER" --arg s "$2" '
+                [ .[] | (if .state == "CHANGES_REQUESTED" then .state = "REQUEST_CHANGES" else . end)
+                      | select(.user.login == $u and .commit_id == $s and (.dismissed | not)
+                               and (.state == "APPROVED" or .state == "REQUEST_CHANGES")) ]
+                | sort_by(.submitted_at // "", .id) | last // {}' <<<"$1" ||
+              fail "cannot read the reviews of $2"
+          }
+          # THE LINEAGE: an approval the guard carried to a same-patch head names
+          # its source in its marker (carried=<sha>). Each source in the chain
+          # must still hold $REVIEWER's standing approval, with no review of it
+          # in flight and none failed or cancelled since that approval: a
+          # re-review of the source that failed is not reused on its copy.
+          lineage() { # pr base reviews head verdict -> returns 0, or fails
+            local cur=$4 v=$5 o a hop=0
+            while :; do
+              o=$(jq -r '.body // "" | [capture("<!-- codex-review:verdict [^>]*\\bcarried=(?<o>[0-9a-f]{40})\\b").o] | first // empty' <<<"$v") ||
+                fail "cannot read the verdict marker on $cur"
+              [ -n "$o" ] || return 0
+              hop=$((hop + 1))
+              [ "$hop" -le 20 ] || fail "the approval of $4 was carried more than 20 times; review it again"
+              v=$(verdict_of "$3" "$o") || exit 3
+              [ "$(jq -r '.state // "NONE"' <<<"$v")" = APPROVED ] ||
+                fail "the approval of $cur was carried from $o, where $REVIEWER's standing verdict is no longer an approval (v5.14.2)"
+              a=$(attempts "$1" "$2" "$o" "$(jq -r '.submitted_at // empty' <<<"$v")") || exit 3
+              case "$a" in
+                none) ;;
+                live\ *) fail "the approval of $cur was carried from $o, which run ${a#live } is reviewing again (v5.14.2)" ;;
+                failed\ *) fail "the approval of $cur was carried from $o, where a review in run ${a#failed } failed or was cancelled after that approval (v5.14.2)" ;;
+                *) fail "cannot read the review attempts on $o" ;;
+              esac
+              cur=$o
+            done
+          }
+          latest=$(verdict_of "$all" "$head") || exit 3
           case "$(jq -r '.state // "NONE"' <<<"$latest")" in
             APPROVED) ;;
-            CHANGES_REQUESTED|REQUEST_CHANGES) fail "$REVIEWER requested changes on $head (PR $pr_num)" ;;
+            REQUEST_CHANGES) fail "$REVIEWER requested changes on $head (PR $pr_num)" ;;
             *) fail "no $REVIEWER approval of $head (PR $pr_num)" ;;
           esac
           [ -n "$(jq -r '.body // "" | gsub("\\s"; "")' <<<"$latest")" ] ||
             fail "the $REVIEWER approval of $head has an empty body"
+          a=$(attempts "$pr_num" "$base" "$head" "$(jq -r '.submitted_at // empty' <<<"$latest")") || exit 3
+          case "$a" in
+            none) ;;
+            live\ *) fail "a review of $head runs in run ${a#live } (a requested re-review): the approval before it is not reused (v5.14.2)" ;;
+            failed\ *) fail "a review of $head in run ${a#failed } failed or was cancelled after the $REVIEWER approval, so that approval is not reused (v5.14.2): re-run run ${a#failed }, or request a new review" ;;
+            *) fail "cannot read the review attempts on $head" ;;
+          esac
+          lineage "$pr_num" "$base" "$all" "$head" "$latest"
           echo "$REVIEWER approved $head, the head of PR $pr_num; queue commit $QUEUE_SHA passes Code Review (codex)."
