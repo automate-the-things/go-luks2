@@ -216,7 +216,7 @@ func TestCIGateRunsOnTheSelectedRunner(t *testing.T) {
 const freeDiskStep = "Free runner disk"
 
 // TestEveryCIJobRunsOnTheSelectedPool: every ci.yml job runs on its
-// ci-template v1.65 runs-on line (TestCIJobsRunOnTheV165Selection pins each).
+// ci-template v1.66 runs-on line (TestCIJobsRunOnTheV166Selection pins each).
 // Every job that builds a devcontainer image frees the runner's disk first,
 // on github.com and a GitHub-hosted runner only, before any image build.
 func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
@@ -224,10 +224,10 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	for _, id := range jobIDs(t, ci) {
 		got := jobRunsOn.FindAllStringSubmatch(job(t, ci, id), -1)
 		if id == "preflight" && len(got) == 1 && isPreflightTemplateRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
-			continue // v1.65: v1.63's placement under CI_RUNNER_POOL=balanced, else ubuntu-latest on every event
+			continue // v1.66: its placement under CI_RUNNER_POOL=balanced, else ubuntu-latest on every event
 		}
 		if len(got) != 1 || got[0][1] != selectRunsOn(id)+selectRunsOnNote {
-			t.Errorf("job %s runs on %v, want %s (ci-template v1.65)", id, got, selectRunsOn(id)+selectRunsOnNote)
+			t.Errorf("job %s runs on %v, want %s (ci-template v1.66)", id, got, selectRunsOn(id)+selectRunsOnNote)
 		}
 	}
 	for _, id := range toolchainJobs {
@@ -282,7 +282,7 @@ func TestNoRetiredRunnerLabel(t *testing.T) {
 // `balanced`, ubuntu-latest. Every other job reads v1.54's selection forms.
 func isPreflightTemplateRunsOn(t *testing.T, path, workflow, value string) bool {
 	t.Helper()
-	if path != ".github/workflows/ci.yml" || value != preflightRunsOnV165 {
+	if path != ".github/workflows/ci.yml" || value != preflightRunsOnV166 {
 		return false
 	}
 	line := "    runs-on: " + value + "\n"
