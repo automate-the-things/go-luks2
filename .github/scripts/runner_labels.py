@@ -583,16 +583,19 @@ RO_ALLOW = {
     "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) "
     "&& fromJSON(vars.CI_PREFLIGHT_RUNS_ON || "
     "'[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]') || 'ubuntu-latest'": "ci.yml: preflight",
-    # ci-template v1.65: under CI_RUNNER_POOL=balanced, v1.63's form (the
-    # main-only label on a push to main, else the form above); without it
-    # ubuntu-latest on every event.
+    # ci-template v1.66: under CI_RUNNER_POOL=balanced, ubuntu-latest on a
+    # push to main with the main-only labels set (v1.65 took the main-only
+    # label there), else the form above with merge_group added to the events
+    # that read the variable (a fork's head still gets ubuntu-latest); without
+    # the pool ubuntu-latest on every event.
     "vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && "
     "github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && "
-    "fromJSON(format('[\"self-hosted\",\"linux\",\"x64\",\"{0}\"]', vars.CI_MAIN_RUNNER_LABEL)) || "
+    "'ubuntu-latest' || "
     "github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || "
-    "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) "
+    "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || "
+    "github.event_name == 'merge_group') "
     "&& fromJSON(vars.CI_PREFLIGHT_RUNS_ON || "
-    "'[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]') || 'ubuntu-latest') || 'ubuntu-latest'": "ci.yml: preflight (v1.65)",
+    "'[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]') || 'ubuntu-latest') || 'ubuntu-latest'": "ci.yml: preflight (v1.66)",
     "github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk'": "code-review.yml: scope, gate",
     # ci-template v1.54: every other ci.yml job reads the pool that
     # preflight's Balanced runner pool step picks.

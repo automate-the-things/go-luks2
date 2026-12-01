@@ -195,8 +195,9 @@ func TestRunnerLabelsManifest(t *testing.T) {
 		{"reject-preflight-without-fromjson.yml", "ci.yml", "preflight", "${{ vars.CI_PREFLIGHT_RUNS_ON || 'ubuntu-latest' }}"},
 		{"reject-preflight-other-variable.yml", "ci.yml", "preflight", strings.Replace(preflightRunsOn, "CI_PREFLIGHT_RUNS_ON", "CI_PREFLIGHT_RUNS_ON_X", 1)},
 		{"reject-preflight-off-github-label.yml", "ci.yml", "preflight", strings.Replace(preflightRunsOn, "|| 'ubuntu-latest' }}", "|| 'bigdisk' }}", 1)},
-		// ci-template v1.65 part L.
-		{"accept-preflight-v165-balanced.yml", "ci.yml", "preflight", preflightRunsOnV165},
+		// ci-template v1.65 part L; v1.66 replaced its accepted form.
+		{"accept-preflight-v166-balanced.yml", "ci.yml", "preflight", preflightRunsOnV166},
+		{"reject-preflight-v166-form-other-job.yml", "ci.yml", "lint", preflightRunsOnV166Expr},
 		{"reject-preflight-v165-pool-unset.yml", "ci.yml", "preflight", strings.Replace(preflightRunsOnV165Expr, "vars.CI_RUNNER_POOL == 'balanced'", "vars.CI_RUNNER_POOL != 'balanced'", 1)},
 		{"reject-preflight-v165-fork-pr.yml", "ci.yml", "preflight", strings.Replace(preflightRunsOnV165Expr,
 			"(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)", "github.event_name == 'pull_request'", 1)},

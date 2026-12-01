@@ -74,11 +74,15 @@ accept|ci.yml|accept-preflight-v164-hosted.yml|OK:
 # Each state is checked with the pool unset and balanced. L2, L3 and L5 (the
 # self-hosted placement with the pool unset, a balanced placement reaching a
 # fork's pull request, the pool read without CI_PREFLIGHT_RUNS_ON) are refused
-# here before (c): their expressions are not in RO_ALLOW. L4 reaches (c).
-accept|ci.yml|accept-preflight-v165-balanced.yml|OK:
+# here before (c): their expressions are not in RO_ALLOW. ci-template v1.66
+# replaced v1.65's form in RO_ALLOW (a push to main with the main-only labels
+# set takes ubuntu-latest; merge_group reads CI_PREFLIGHT_RUNS_ON too), so
+# v1.65's L4 is now refused as (a) and v1.66's form on another job reaches (c).
+accept|ci.yml|accept-preflight-v166-balanced.yml|OK:
 reject|ci.yml|reject-preflight-v165-pool-unset.yml|ci.yml:preflight: (a) its runs-on expression is not allow-listed
 reject|ci.yml|reject-preflight-v165-fork-pr.yml|ci.yml:preflight: (a) its runs-on expression is not allow-listed
-reject|ci.yml|reject-preflight-v165-form-other-job.yml|ci.yml:lint: (c) reads CI_RUNNER_POOL in its runs-on; v1.65 allows that only in preflight's runs-on
+reject|ci.yml|reject-preflight-v165-form-other-job.yml|ci.yml:lint: (a) its runs-on expression is not allow-listed
+reject|ci.yml|reject-preflight-v166-form-other-job.yml|ci.yml:lint: (c) reads CI_RUNNER_POOL in its runs-on; v1.65 allows that only in preflight's runs-on
 reject|ci.yml|reject-preflight-v165-pool-without-variable.yml|ci.yml:preflight: (a) its runs-on expression is not allow-listed
 # Resume 23 (ci-template v1.51, v1.52): the form with the fork clause is read
 # under pull_request_target too; v1.49's form without it is no longer allowed.
