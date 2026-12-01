@@ -132,7 +132,12 @@ func onBlock(t *testing.T, body string) []string {
 // types: [checks_requested], and neither has a schedule trigger (#341).
 func TestMergeGroupTrigger(t *testing.T) {
 	for _, f := range []string{".github/workflows/ci.yml", ".github/workflows/code-review.yml"} {
-		lines := onBlock(t, readFile(t, f))
+		// The published tree strips code-review.yml (export-ignore); ci.yml is always checked.
+		text, ok := readUnlessStripped(t, f)
+		if !ok {
+			continue
+		}
+		lines := onBlock(t, text)
 		var mg []string
 		for i, line := range lines {
 			if strings.HasPrefix(line, "  schedule:") {
