@@ -1,0 +1,11 @@
+name: t
+on:
+  push:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+jobs:
+  preflight:
+    runs-on: ubuntu-latest   # v1.64
+    steps:
+      - run: true

@@ -535,6 +535,17 @@ OVERFLOW = [["self-hosted", "linux", "x64", v] for v in SEL_OUT.values()]
 PRE_JOB = "preflight"
 PRE_VAR = "vars.ci_preflight_runs_on"
 PRE_READ = re.compile(r"(?<![\w.])vars\.CI_PREFLIGHT_RUNS_ON(?![\w-])", re.I)
+# v1.63 (Tenant Agent order): ci.yml's preflight alone may also read
+# vars.CI_MAIN_RUNNER_LABEL and vars.CI_MAIN_RUNNER_LABEL_DOCKER. Its runs-on
+# is then checked in two more states, both set (to MAIN_SET's values) with
+# CI_PREFLIGHT_RUNS_ON unset (main) and set (main-set); in the v1.49 states
+# both are unset. Exactly [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>]
+# passes there on a push to refs/heads/main only: under a pull request, or
+# any other event, the main label is (c). Another job reads an unknown.
+MAIN_SET = {"vars.ci_main_runner_label": "main-label", "vars.ci_main_runner_label_docker": "main-label-docker"}
+MAIN_READ = re.compile(r"(?<![\w.])vars\.CI_MAIN_RUNNER_LABEL(_DOCKER)?(?![\w-])", re.I)
+MAIN_ONLY = ["self-hosted", "linux", "x64", MAIN_SET["vars.ci_main_runner_label"]]
+PRE_SELS = ("unset", "set", "main", "main-set")
 HOSTED_CTX = [  # (event, ref, head repo) on github.com; o/r is this repository
     ("push", "refs/heads/main", None), ("push", "refs/heads/feature", None),
     ("pull_request", "refs/pull/1/merge", "o/r"), ("pull_request", "refs/pull/1/merge", "fork/r"),
@@ -595,8 +606,10 @@ def hosted_get(ev, ref, head, sel=None, hr="feature", br="main"):
             # so both are modelled here (the template models pull_request).
             fork_pr = ev in ("pull_request", "pull_request_target") and head == "fork/r"
             return json.dumps("ubuntu-latest" if sel == "default" or fork_pr else ["self-hosted", "linux", "x64", SEL_OUT[p]])
-        if sel in ("unset", "set") and p == PRE_VAR:  # v1.49: unset, or the fallback switch
-            return None if sel == "unset" else json.dumps("ubuntu-latest")
+        if sel in PRE_SELS and p == PRE_VAR:  # v1.49: unset, or the fallback switch
+            return None if sel in ("unset", "main") else json.dumps("ubuntu-latest")
+        if sel in PRE_SELS and p in MAIN_SET:  # v1.63: both set, or both unset
+            return MAIN_SET[p] if sel.startswith("main") else None
         if p == "github.server_url":
             return GH
         if p == "github.repository":
@@ -1120,6 +1133,8 @@ def check(path):
                     sels = ("default", "overflow") if path.replace("\\", "/").rsplit("/", 1)[-1] in SEL_FILES else (None,)
                     if sels[0] is not None and job == PRE_JOB and PRE_READ.search(ro):
                         sels = ("unset", "set")  # v1.49: its own two states, no selection output
+                        if MAIN_READ.search(ro):
+                            sels += ("main", "main-set")  # v1.63: the main-only labels set
                     for ev, ref, head, hr, br in hosted_cands(ro):
                         for sel in sels:
                             try:
@@ -1145,13 +1160,17 @@ def check(path):
                             fork = head == "fork/r"
                             if got is not None and sel == "overflow" and got in OVERFLOW and not fork:
                                 continue
-                            if sel == "unset" and got == OVERFLOW[0] and not fork:
+                            if sel in ("main", "main-set") and got == MAIN_ONLY and (ev, ref) == ("push", "refs/heads/main"):
+                                continue  # v1.63: a push to main alone takes the main-only label
+                            if sel in ("unset", "main") and got == OVERFLOW[0] and not fork:
                                 continue
                             if got is None or len(got) != 1 or not STANDARD.fullmatch(got[0]):
                                 what = "an unknown label" if got is None else ", ".join(got)
                                 note = ", runner selection overflow" if sel == "overflow" else ""
-                                if sel in ("unset", "set"):
-                                    note = ", CI_PREFLIGHT_RUNS_ON " + ("unset" if sel == "unset" else 'set to "ubuntu-latest"')
+                                if sel in PRE_SELS:
+                                    note = ", CI_PREFLIGHT_RUNS_ON " + ("unset" if sel in ("unset", "main") else 'set to "ubuntu-latest"')
+                                    if sel.startswith("main"):
+                                        note = ", CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER set" + note
                                 off.append(f"{ev} ({ref}{', fork' if head == 'fork/r' else ''}{note}): {what}")
                     if off and BARE.search(ro_line):
                         bad.append(f"{where}: (e) its `# self-hosted:` reason names no category; ruling 999 allows a self-hosted job "

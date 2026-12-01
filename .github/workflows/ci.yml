@@ -1,5 +1,5 @@
-# ci-template: v1.61 (customized)
-# go-luks2 keeps these deviations from v1.61, each marked
+# ci-template: v1.64 (customized)
+# go-luks2 keeps these deviations from v1.64, each marked
 # `# CUSTOMIZE (go-luks2):` where it lives: the merge-check, test-race and
 # fips jobs and their CI Gate lines; no schedule trigger (#341,
 # TestNoScheduleTrigger); no shell scripts (#211), so each template script is
@@ -11,17 +11,67 @@
 # `runner_docker` output (CI Gate its `runner` output), as the template has
 # them; the merge-check, test-race and fips jobs build or run images, so
 # they read `runner_docker` too.
-# v1.49 (2026-11-20): preflight runs on github.com on
-# `fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]')`,
-# the repository variable (runs-on JSON, `"ubuntu-latest"` with its quotes)
-# being the fallback switch while that pool is down; off github.com it keeps
-# `ubuntu-latest`. The schedule guard's AGENT_TOKEN is passed off github.com
-# only, where it is read. The Runner labels step checks every runs-on,
-# preflight's with the variable unset (exactly
-# [self-hosted, linux, x64, bigdisk] passes too) and set to the fallback.
+# v1.64: preflight runs on ubuntu-latest on every event, and
+# CI_PREFLIGHT_RUNS_ON is no longer read; the repository variable
+# CI_RUNNER_POOL=balanced keeps the v1.63 runner selection. The schedule
+# guard's AGENT_TOKEN is passed off github.com only, where it is read. The
+# Runner labels step checks every runs-on.
 # The runner-label checker is .github/scripts/runner_labels.py: one file
 # the step and its self-test both run, so no run block holds a 54 KB
 # script. v1.51, v1.52 and v1.54's checker changes are in that file.
+# v1.64 (2026-12-01, owner direction relayed by the Tenant Agent: merge
+# queues, and every CI job on GitHub-hosted runners): (a) a `merge_group`
+# trigger (types: checks_requested), so the ruleset rule "Require merge
+# queue" can be switched on. A merge_group run is the full pull request gate
+# set on the queue ref (refs/heads/gh-readonly-queue/main/...): CI_FULL_TIER
+# is true, docs_only is false (no pull_request diff), Row skips as `pull`
+# and CI Gate reports on the queue commit. Its concurrency group is that
+# ref, unique per queue entry, so one queue run never cancels another; CI
+# Gate runs on always() under merge_group as under pull_request, so a
+# cancelled queue run posts a failing gate, never a skip the queue could
+# read as passed. A merge_group run is never a fork head: the runner
+# selection takes the hosted default for it. (b) Hosted by default: on
+# github.com preflight runs on ubuntu-latest, and `Balanced runner pool
+# (ruling 1137)` outputs the hosted default for every event with a
+# ::notice, unless the repository variable CI_RUNNER_POOL is `balanced`,
+# which restores the v1.63 selection (the self-hosted balance and the
+# main-only labels) unchanged. CI_PREFLIGHT_RUNS_ON is no longer read. A job
+# that needs AMD SEV or board, debugger or other hardware keeps its own
+# runs-on with `# self-hosted: hardware: <reason>` (ruling 999). The release
+# job is unchanged. testdata/merge-queue-tests.py holds the cases.
+# v1.63 (2026-11-28, the Tenant Agent's order at 02:48Z): a push to main no
+# longer queues behind pull request runs on the self-hosted pools. Two
+# repository variables name main-only runner labels:
+# CI_MAIN_RUNNER_LABEL (the non-docker class) and
+# CI_MAIN_RUNNER_LABEL_DOCKER (the docker class). The Infra Department sets
+# both and registers the runner units that carry them. When both are set
+# and match ^[a-z0-9][a-z0-9-]{0,38}$, a push to refs/heads/main on
+# github.com runs preflight on [self-hosted, linux, x64,
+# CI_MAIN_RUNNER_LABEL], and `Balanced runner pool (ruling 1137)` makes no
+# API call and outputs that list as `runner` and the CI_MAIN_RUNNER_LABEL_DOCKER
+# list as `runner_docker`, with a ::notice. Either unset or empty gives the
+# v1.62 behaviour; an invalid non-empty value gives the v1.62 behaviour and a
+# ::warning naming it. Preflight's runs-on expression cannot check the
+# pattern, so it tests only that both are non-empty. Pull requests, other
+# events and the release job do not change. A runner unit that carries a
+# main label must not also carry bigdisk or bigdisk-docker, or pull request
+# jobs can take it. `Runner labels (ruling 633)` accepts the main label in
+# ci.yml's preflight on a push to main only. testdata/runner-select-tests.py
+# part F and testdata/runner-labels-tests.py part K hold the cases. Adopt as
+# a ci.yml-only bump that keeps the CUSTOMIZE blocks.
+# v1.62 (2026-11-27, Tenant Agent ruling at 13:41Z, pool overflow under
+# ruling 1137): in `Balanced runner pool (ruling 1137)`, when this
+# repository's oldest queued self-hosted job of either label (bigdisk,
+# bigdisk-docker) has waited more than WAIT_LIMIT (600 s) and the hosted
+# pool has a free slot (H < CI_HOSTED_SHARE), the run goes hosted with a
+# ::notice naming the label and the wait. Public repositories only
+# (github.event.repository.private is false), so it adds no hosted spend;
+# a private repository keeps the v1.60 choice. A wait at the limit is a
+# tie and stays self-hosted, as does a full hosted pool. The units are
+# shared across repositories, so a repository whose own counts sit under
+# its limits can still queue behind the others: 39 bigdisk-docker jobs
+# waited at 12:58Z while hosted ran 8 of 40. testdata/runner-select-tests.py
+# part O holds the cases.
 # v1.54 (2026-11-22, Tenant Agent ruling 1137, owner order: the Dells and
 # the AMD SEV host are always used for CI, and nothing sits idle): the
 # preflight step `Balanced runner pool (ruling 1137)` replaces the hosted
@@ -633,6 +683,12 @@ on:
     # ready with no new push needs its own run, or its head keeps the draft's
     # failed gate until the next push.
     types: [opened, synchronize, reopened, ready_for_review]
+  # v1.64: the merge queue. GitHub creates a run for each queue entry on its
+  # gh-readonly-queue/main/* ref; CI Gate on that commit is what the queue
+  # waits for. merge_group takes no branch filter here: the ruleset that
+  # requires the queue is on main only.
+  merge_group:
+    types: [checks_requested]
   # Lets a run be repeated without inventing a commit, which matters when a
   # failure is the runner's rather than the code's.
   workflow_dispatch:
@@ -657,6 +713,9 @@ on:
 # released a main run queued behind one that set it to an expression.
 # v1.29.3: a schedule run's group is `schedule-{repository}`, with no sha, so a
 # repository has one schedule run at a time (none is scheduled here).
+# v1.64: a merge_group run falls to the last branch, github.ref, which is its
+# queue ref (gh-readonly-queue/main/pr-<n>-<sha>): one group per queue entry,
+# so no queue run cancels another; the queue itself removes entries.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha) || github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}
   cancel-in-progress: true
@@ -744,7 +803,16 @@ jobs:
     # v1.52 (Tenant Agent order): a pull request from a fork (its head
     # repository is not this one) takes ubuntu-latest whatever the variable
     # holds; a fork never reaches a self-hosted runner.
-    runs-on: ${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}   # v1.52
+    # v1.63 (Tenant Agent order): on github.com a push to refs/heads/main
+    # takes [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] when both
+    # CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER are non-empty; an
+    # expression cannot test the label pattern, so only non-empty is tested
+    # here (the selection step warns on an invalid value). Otherwise, and on
+    # every other event, the v1.52 result.
+    # v1.64 (owner direction 12-01): ubuntu-latest on every event; the
+    # v1.49, v1.52 and v1.63 self-hosted placements and CI_PREFLIGHT_RUNS_ON
+    # are withdrawn. Off github.com it was already the ubuntu-latest label.
+    runs-on: ubuntu-latest   # v1.64
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
@@ -928,6 +996,12 @@ jobs:
       # it makes no call and outputs the hosted default with a ::notice: a
       # fork never reaches a self-hosted runner. Its tests:
       # testdata/runner-select-tests.py.
+      # v1.63 (Tenant Agent order, 2026-11-28 02:48Z): on a push to
+      # refs/heads/main with CI_MAIN_RUNNER_LABEL and
+      # CI_MAIN_RUNNER_LABEL_DOCKER both set and valid, it makes no call and
+      # outputs [self-hosted, linux, x64, <each label>] with a ::notice.
+      # Unset or empty is v1.62; an invalid value is v1.62 with a ::warning.
+      # Every other event is unchanged. Tests: runner-select-tests.py part F.
       - name: Balanced runner pool (ruling 1137)
         id: runner
         env:
@@ -940,8 +1014,13 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           JOB_TOKEN: ${{ github.token }}
           HS: ${{ vars.CI_HOSTED_SHARE }}
+          PRIVATE: ${{ github.event.repository.private }}
+          WAIT_LIMIT: 600
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
+          POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
+          ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
+          MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
@@ -958,6 +1037,13 @@ jobs:
           }
           if [ "$SERVER" != https://github.com ]; then
             echo "not github.com: each job keeps its forge label (bigdisk, ci-gate); no selection"
+            emit "$HOSTED" "$HOSTED"
+            exit 0
+          fi
+          # v1.64 (owner direction 12-01): hosted unless CI_RUNNER_POOL is
+          # `balanced`; then the v1.63 selection below, unchanged.
+          if [ "${POOL:-}" != balanced ]; then
+            echo "::notice::runner selection: every job of this run takes the GitHub-hosted default, ubuntu-latest (ci-template v1.64; CI_RUNNER_POOL=balanced restores the self-hosted balance)"
             emit "$HOSTED" "$HOSTED"
             exit 0
           fi
@@ -978,6 +1064,29 @@ jobs:
               emit "$HOSTED" "$HOSTED"
               exit 0 ;;
           esac
+          # v1.63: a push to main takes the main-only runner units when both
+          # CI_MAIN_RUNNER_LABEL (ML) and CI_MAIN_RUNNER_LABEL_DOCKER (MLD)
+          # are set and valid: no count and no API call. Either unset or
+          # empty: the v1.62 balance below, silently; an invalid value: the
+          # same, with a ::warning naming it. No other event reads them.
+          if [ "$EVENT:$REF" = push:refs/heads/main ]; then
+            mainok=1
+            for v in "CI_MAIN_RUNNER_LABEL=$ML" "CI_MAIN_RUNNER_LABEL_DOCKER=$MLD"; do
+              val=${v#*=}
+              if [ -z "$val" ]; then
+                mainok=0
+              elif ! [[ "$val" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
+                mainok=0
+                shown=$(printf '%s' "$val" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+                echo "::warning::runner selection: ${v%%=*}='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); this push to main does not use the main-only runners and balances as in v1.62 (ci-template v1.63)"
+              fi
+            done
+            if [ "$mainok" = 1 ]; then
+              echo "::notice::runner selection: a push to main with CI_MAIN_RUNNER_LABEL=$ML and CI_MAIN_RUNNER_LABEL_DOCKER=$MLD set; this run's jobs run on the main-only runners, which no pull request job can take, and no count is made (ci-template v1.63)"
+              emit "$(selfhosted "$ML")" "$(selfhosted "$MLD")"
+              exit 0
+            fi
+          fi
           # whole <value>: a whole number above 0, at most 6 digits.
           whole() { [[ "$1" =~ ^[0-9]{1,6}$ ]] && [ "$((10#$1))" -gt 0 ]; }
           whole "$C1" || hosted "CI_SELF_HOSTED_BIGDISK='$C1' is unset, 0 or not a whole number, so no bigdisk job can be placed (the Infra Department sets it)"
@@ -1028,11 +1137,15 @@ jobs:
           done
           # H, S1, S2: hosted, bigdisk (not bigdisk-docker) and bigdisk-docker
           # jobs in progress plus queued; HQ, SQ: the queued hosted and
-          # self-hosted (both kinds) ones. A job of this run is not counted.
-          read -r H S1 S2 HQ SQ < <(jq -rs --argjson run "$RUN_ID" '
+          # self-hosted (both kinds) ones; W1, W2: the seconds the oldest
+          # queued bigdisk and bigdisk-docker job has waited (0 for none,
+          # v1.62). A job of this run is not counted.
+          read -r H S1 S2 HQ SQ W1 W2 < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
                    | {q: (.status == "queued"),
+                      w: ((try (.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) catch $now) as $c
+                          | if $now > $c then ($now - $c | floor) else 0 end),
                       p: (if ($l | any(. == "self-hosted")) then
                             (if ($l | any(. == "bigdisk-docker")) then "s2"
                              elif ($l | any(. == "bigdisk")) then "s1" else "x" end)
@@ -1040,10 +1153,12 @@ jobs:
                           else "x" end)}] as $j
               | def n(f): $j | map(select(f)) | length;
               [n(.p == "h"), n(.p == "s1"), n(.p == "s2"), n(.p == "h" and .q),
-               n((.p == "s1" or .p == "s2") and .q)]
+               n((.p == "s1" or .p == "s2") and .q),
+               ([$j[] | select(.p == "s1" and .q) | .w] | max // 0),
+               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
-          [ -n "${SQ:-}" ] || hosted "the job list could not be counted"
-          echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued)"
+          [ -n "${W2:-}" ] || hosted "the job list could not be counted"
+          echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
           pick=hosted hfull=0 sfull=0
           [ "$H" -lt "$HS" ] || hfull=1
           { [ "$S1" -lt "$C1" ] && [ "$S2" -lt "$C2" ]; } || sfull=1
@@ -1054,6 +1169,10 @@ jobs:
             pick=self; why="the hosted pool is full ($H of $HS)"
           elif [ "$sfull" = 1 ]; then
             why="the self-hosted pool is full (bigdisk $S1 of $C1, bigdisk-docker $S2 of $C2)"
+          elif [ "${PRIVATE:-}" = false ] && { [ "$W1" -gt "$WAIT_LIMIT" ] || [ "$W2" -gt "$WAIT_LIMIT" ]; }; then
+            # v1.62 overflow: a self-hosted wait past WAIT_LIMIT with a free
+            # hosted slot goes hosted (public repositories, no spend).
+            why="overflow: the oldest queued self-hosted job waited past ${WAIT_LIMIT}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and hosted has a free slot ($H of $HS) (ci-template v1.62)"
           else
             # self-hosted use, max(S1/C1, S2/C2), at or below hosted use H/HS.
             [ $((S1 * HS)) -le $((H * C1)) ] && [ $((S2 * HS)) -le $((H * C2)) ] && pick=self
@@ -1160,6 +1279,10 @@ jobs:
       # v1.52: a fork's head under pull_request, as under pull_request_target,
       # gets no unset-variable exemption: preflight's runs-on must carry the
       # head-repository clause before the variable.
+      # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
+      # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
+      # set; [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] passes there on
+      # a push to refs/heads/main alone, never under a pull request.
       # Its tests: the fixtures test/ci/workflows/testdata/runnerlabels/manifest.txt
       # lists, which the step `Runner labels self-test` above runs.
       - name: Runner labels (ruling 633)
@@ -2600,6 +2723,8 @@ jobs:
   ci-gate:
     name: CI Gate
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
+    # v1.64: a merge_group run keeps always() as a pull request does: the
+    # queue must read a failing gate, never a skip, from a cancelled run.
     if: ${{ always() && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a

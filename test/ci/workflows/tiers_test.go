@@ -101,6 +101,59 @@ func TestOnlyNightlyIsScheduled(t *testing.T) {
 	}
 }
 
+// onBlock returns the lines of a workflow's top-level `on:` mapping, without
+// comments and blank lines.
+func onBlock(t *testing.T, body string) []string {
+	t.Helper()
+	var out []string
+	in := false
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !in {
+			in = line == "on:"
+			continue
+		}
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if !strings.HasPrefix(line, " ") {
+			break
+		}
+		out = append(out, line)
+	}
+	if !in {
+		t.Fatalf("no top-level on: mapping")
+	}
+	return out
+}
+
+// ci-template v1.64 and code-review template v5.14.0 (#528): the merge queue.
+// ci.yml and code-review.yml take merge_group with exactly
+// types: [checks_requested], and neither has a schedule trigger (#341).
+func TestMergeGroupTrigger(t *testing.T) {
+	for _, f := range []string{".github/workflows/ci.yml", ".github/workflows/code-review.yml"} {
+		lines := onBlock(t, readFile(t, f))
+		var mg []string
+		for i, line := range lines {
+			if strings.HasPrefix(line, "  schedule:") {
+				t.Errorf("%s: on: has a schedule trigger, want none (#341)", f)
+			}
+			if line != "  merge_group:" {
+				continue
+			}
+			for _, sub := range lines[i+1:] {
+				if !strings.HasPrefix(sub, "    ") {
+					break
+				}
+				mg = append(mg, strings.TrimSpace(sub))
+			}
+		}
+		if len(mg) != 1 || mg[0] != "types: [checks_requested]" {
+			t.Errorf("%s: merge_group trigger %q, want [\"types: [checks_requested]\"]", f, mg)
+		}
+	}
+}
+
 // TestMainRunsCancelPerEvent: a push to main is grouped by its own sha, other main runs one group per event, elsewhere one per ref; cancel-in-progress is literal true.
 func TestMainRunsCancelPerEvent(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
