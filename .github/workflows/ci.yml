@@ -1345,6 +1345,22 @@ jobs:
       # An incomplete review is not a finding (code-review v5.12.15).
       - name: Code review incomplete-review tests
         run: python3 -I test/ci/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
+      # A review needs no hosted slot: the codex job folds the hosted steps (code-review v5.13.0).
+      - name: Code review codex-fold tests
+        run: python3 -I test/ci/workflows/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
+      # The merge queue (code-review v5.14.0). The suite reads code-review.yml
+      # one directory above its own, the template's layout, so it runs from a copy.
+      - name: Code review merge-queue tests
+        run: |
+          set -euo pipefail
+          t=$(mktemp -d "$RUNNER_TEMP/cr-v5140.XXXXXX")
+          mkdir "$t/testdata"
+          cp test/ci/workflows/testdata/code-review-v5140-tests.py "$t/testdata/"
+          cp .github/workflows/code-review.yml "$t/"
+          python3 -I "$t/testdata/code-review-v5140-tests.py"
+      # Re-arm auto-merge with and without a merge queue (code-review v5.14.1).
+      - name: Code review re-arm tests
+        run: python3 -I test/ci/workflows/testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
 
       - name: Is every changed file docs or markdown?
         id: diff
