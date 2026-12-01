@@ -471,7 +471,7 @@ func carryChain(root, mid, head string) string {
 func TestGateRefusesAfterAFailedReviewAttempt(t *testing.T) {
 	// v5.14.2: the gate reads every run of the PR on the head through
 	// CODEX_ATTEMPT_JQ. A review (either job name; in the folded job the
-	// review steps, never the gate steps) that failed or was cancelled at or
+	// review steps, never the gate steps) that failed or was canceled at or
 	// after the standing approval voids it; one before it, or a red gate-only
 	// job, does not.
 	head := strings.Repeat("a", 40)
