@@ -113,11 +113,14 @@ def equal(a, b):
 
 
 class Expr:
-    def __init__(self, text, ctx, status):
+    def __init__(self, text, ctx, status, cancelled=False):
         self.t = tokenize(text)
         self.i = 0
         self.ctx = ctx
         self.status = status
+        # The simulated workflow run was cancelled: success() is false,
+        # cancelled() true, always() still true.
+        self.cancelled = cancelled
         self.used_status = False
 
     def peek(self):
@@ -198,7 +201,10 @@ class Expr:
             return True
         if n == "success":
             self.used_status = True
-            return self.status
+            return self.status and not self.cancelled
+        if n == "cancelled":
+            self.used_status = True
+            return self.cancelled
         if n == "contains":
             hay, needle = args
             if isinstance(hay, list):
@@ -209,10 +215,10 @@ class Expr:
         raise ValueError(f"no function {name}")
 
 
-def evaluate(text, ctx, status=True):
+def evaluate(text, ctx, status=True, cancelled=False):
     text = text.strip()
     m = re.fullmatch(r"\$\{\{(.*)\}\}", text, re.S)
-    e = Expr(m.group(1) if m else text, ctx, status)
+    e = Expr(m.group(1) if m else text, ctx, status, cancelled)
     return e.run(), e.used_status
 
 
@@ -244,15 +250,22 @@ def jobs_of(src):
     return out
 
 
-def simulate(jobs, ctx):
+def simulate(jobs, ctx, cancelled=False):
+    """Which jobs run. The run is not cancelled unless a case says so; with
+    no status function in its `if:` a job gets GitHub's implicit success(),
+    false when a needed job did not run or the run was cancelled. Each job's
+    result goes into needs.<job>.result (success when it ran, else skipped)."""
+    ctx = dict(ctx)
+    ctx["needs"] = {k: dict(v) for k, v in ctx.get("needs", {}).items()}
     ran = {}
     for jid, cond, needs in jobs:
-        ok_needs = all(ran.get(n, False) for n in needs)
+        ok = all(ran.get(n, False) for n in needs) and not cancelled
         if cond is None:
-            ran[jid] = ok_needs
-            continue
-        v, used = evaluate(cond, ctx, status=ok_needs)
-        ran[jid] = truthy(v) and (used or ok_needs)
+            ran[jid] = ok
+        else:
+            v, used = evaluate(cond, ctx, status=ok, cancelled=cancelled)
+            ran[jid] = truthy(v) and (used or ok)
+        ctx["needs"].setdefault(jid, {})["result"] = "success" if ran[jid] else "skipped"
     return ran
 
 
