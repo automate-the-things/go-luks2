@@ -302,18 +302,22 @@ const balancedPoolStep = "Balanced runner pool (ruling 1137)"
 // made with this pin.
 const balancedPoolSHA256 = "b6025d6856d9ae3c7093a1d9bf49652e6d5012d2235cde2c4725c8f2b415273c"
 
-// runnerSelectTests is ci-template v1.54's testdata/runner-select-tests.py,
-// carried verbatim but for its #! line, runnerSelectShebang, and the step env
-// v1.63 and v1.64 added: POOL=balanced, as the repository variable
-// CI_RUNNER_POOL is set, so the v1.64 step keeps the v1.63 selection its cases
-// test (unset, the step takes ubuntu-latest for every job), and ML and MLD
-// empty, as Actions passes the unset main-only runner label variables. runnerSelectTestsSHA256 pins the whole
-// file. It reads the step out of the ci.yml in its parent directory and runs
-// it against a fake Actions API.
+// runnerSelectTests is ci-template v1.54's testdata/runner-select-tests.py
+// (less its #! line, runnerSelectShebang) plus this repository's v1.63-v1.65
+// step inputs and cases: run() passes POOL, ML, MLD, PRIVATE and WAIT_LIMIT
+// per case (defaults POOL=balanced, as the repository variable CI_RUNNER_POOL
+// is set, ML and MLD empty, PRIVATE and WAIT_LIMIT unset, so parts A-G keep
+// the template's expectations), a fake `date` pins the step's clock, and
+// parts H-L cover the v1.64 hosted default, the v1.63 main-only runners and
+// their invalid-label fallback, the v1.62 public-repository wait overflow at
+// and past WAIT_LIMIT, and merge_group staying hosted. It is no longer the
+// template file verbatim. runnerSelectTestsSHA256 pins the whole file. It
+// reads the step out of the ci.yml in its parent directory and runs it
+// against a fake Actions API.
 const (
 	runnerSelectTests       = "test/ci/workflows/testdata/runner-select-tests.py"
 	runnerSelectShebang     = "#!/usr/bin/env python3\n"
-	runnerSelectTestsSHA256 = "e485f1e8b8908fa8bea1eb2e3f7ca227988e2190a977e833516bc69e890bf5d8"
+	runnerSelectTestsSHA256 = "ff6b5b123edd8b3441f7a72b9f34aff4c2f1a61ac313fe5b61e2af45ced7747f"
 )
 
 func sha256Hex(s string) string {
@@ -358,10 +362,10 @@ func TestBalancedRunnerPoolStepIsTheTemplates(t *testing.T) {
 func TestRunnerSelectTestsPassOnTheStep(t *testing.T) {
 	// The repository ships no file that opens with #!, so the template's
 	// first line is carried here and the rest in testdata; together they
-	// are the template file byte for byte.
+	// are the file runnerSelectTestsSHA256 pins.
 	data := runnerSelectShebang + readFile(t, runnerSelectTests)
 	if got := sha256Hex(data); got != runnerSelectTestsSHA256 {
-		t.Fatalf("%s is not ci-template v1.54's runner-select-tests.py with the v1.63/v1.64 step env: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
+		t.Fatalf("%s is not ci-template v1.54's runner-select-tests.py with this repository's v1.63-v1.65 step inputs and parts H-L: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {

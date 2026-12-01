@@ -31,6 +31,29 @@ also fails a case whose curl command line carries the token.
      this repository (a fork, or one since deleted) gets the hosted default
      with a ::notice and no call, even when self-hosted would win; a
      same-repository pull request and a push still balance.
+  G. An event the self-hosted runners refuse (anything but a push to main
+     and a pull request): hosted with a ::notice and no call.
+
+Parts H-L are this repository's (ci-template v1.62-v1.65 step inputs; the
+harness passes POOL, ML, MLD, PRIVATE and WAIT_LIMIT per case, and a fake
+`date` pins the step's `now` so a job's wait is exact):
+
+  H. v1.64 hosted default: CI_RUNNER_POOL not exactly `balanced` gives
+     ubuntu-latest with a ::notice and no call, ahead of every later rule
+     (main labels, the C1/C2 checks, a same-repository pull request); off
+     github.com still says "not github.com".
+  I. v1.63 main-only runners: a push to main with CI_MAIN_RUNNER_LABEL and
+     CI_MAIN_RUNNER_LABEL_DOCKER both set and valid takes them, with a
+     ::notice and no call; a pull request ignores them; one alone balances
+     silently.
+  J. An invalid main label gives a ::warning naming the variable, then the
+     balance the pool decides; a 39-character label is valid, 40 is not.
+  K. v1.62 overflow: PRIVATE=false and the oldest queued bigdisk or
+     bigdisk-docker job waiting strictly past WAIT_LIMIT (600) sends the run
+     hosted where self-hosted would win; at the limit, private, PRIVATE
+     unset, an in-progress job or a full pool: no overflow.
+  L. merge_group: refused by the self-hosted runners, hosted with a ::notice
+     and no call, whatever the pool, the main labels or the waits.
 
 Run: python3 -I software/templates/github-actions/testdata/runner-select-tests.py
 """
@@ -101,8 +124,26 @@ sys.stdout.write("404")
 '''
 
 
+# The step reads `now` from `date -u +%s`; a fake `date` first on PATH prints
+# NOW for exactly those arguments (and runs the real date otherwise), and every
+# created_at is NOW minus its age, so a job's wait is exact to the second
+# (part K tests a wait at WAIT_LIMIT and one second past it).
+NOW = int(time.time())
+FAKE_DATE = r'''#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = -u ] && [ "$2" = +%s ] && [ -n "${FAKE_NOW:-}" ]; then
+  echo "$FAKE_NOW"
+  exit 0
+fi
+for d in /usr/bin/date /bin/date; do
+  [ -x "$d" ] && exec "$d" "$@"
+done
+echo "fake date: no real date found" >&2
+exit 127
+'''
+
+
 def iso(age):
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - age))
 
 
 def jobj(run, status, labels, age=5):
@@ -117,13 +158,17 @@ def jobs(*js, total=None):
     return json.dumps({"total_count": len(js) if total is None else total, "jobs": list(js)})
 
 
-def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="push", head="", ref="refs/heads/main"):
+def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="push", head="", ref="refs/heads/main",
+        pool="balanced", ml="", mld="", private=None, wait_limit=None):
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
         (d / "bin").mkdir()
         curl = d / "bin" / "curl"
         curl.write_text(FAKE_CURL)
         curl.chmod(0o755)
+        date = d / "bin" / "date"
+        date.write_text(FAKE_DATE)
+        date.chmod(0o755)
         (d / "resp.json").write_text(json.dumps(resp))
         (d / "out").write_text("")
         (d / "log").write_text("")
@@ -136,12 +181,22 @@ def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="pus
             "SERVER": server, "API": "https://api.github.com/repos/o/r/actions", "RUN_ID": "100",
             "JOB_TOKEN": TOKEN, "HS": hs, "C1": c1, "C2": c2,
             "EVENT": event, "HEAD_REPO": head, "REPO": "o/r", "REF": ref,
+            "FAKE_NOW": str(NOW),
             # ci-template v1.64: the step takes the GitHub-hosted default unless
-            # POOL (vars.CI_RUNNER_POOL) is `balanced`, as the repository sets it.
-            # v1.63: ML and MLD (vars.CI_MAIN_RUNNER_LABEL and _DOCKER) unset
-            # reach the step empty, which keeps the v1.62 balance these cases test.
-            "POOL": "balanced", "ML": "", "MLD": "",
+            # POOL (vars.CI_RUNNER_POOL) is `balanced`; the default, `balanced`,
+            # is how the repository sets it (part H passes other values).
+            # v1.63: ML and MLD (vars.CI_MAIN_RUNNER_LABEL and _DOCKER) reach the
+            # step empty when unset, which keeps the v1.62 balance parts A-G
+            # test (parts I and J set them).
+            "POOL": pool, "ML": ml, "MLD": mld,
         }
+        # v1.62: PRIVATE (github.event.repository.private) and WAIT_LIMIT
+        # (600 in ci.yml) gate the overflow; None leaves the variable out of
+        # the env, as parts A-J run (part K sets them).
+        if private is not None:
+            env["PRIVATE"] = private
+        if wait_limit is not None:
+            env["WAIT_LIMIT"] = wait_limit
         p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(d / "step.sh")],
                            env=env, capture_output=True, text=True, timeout=60)
         outs = dict(l.split("=", 1) for l in (d / "out").read_text().splitlines() if "=" in l)
@@ -312,6 +367,128 @@ for label, event, ref in (("a schedule", "schedule", "refs/heads/main"),
 case("G2 a quiet schedule run (a tie at 0) stays hosted", pool(), HOSTED, HOSTED,
      ["self-hosted runners refuse"], calls=0, event="schedule")
 case("G3 a push to main still balances", WIN, SELF, SELF_D, ["run on the Dells"], ref="refs/heads/main")
+
+# H. ci-template v1.64 hosted default: POOL (vars.CI_RUNNER_POOL) not exactly
+# `balanced` takes ubuntu-latest for every job, with a ::notice and no call,
+# ahead of every later rule.
+V164 = "ci-template v1.64; CI_RUNNER_POOL=balanced restores the self-hosted balance"
+MAIN_NOTICE = "this run's jobs run on the main-only runners"
+for label, p in (("unset", ""), ("Balanced", "Balanced"), ("hosted", "hosted"), ("'balanced '", "balanced ")):
+    case(f"H1 CI_RUNNER_POOL {label}, self-hosted would win: hosted, no call", WIN, HOSTED, HOSTED,
+         ["::notice::", "every job of this run takes the GitHub-hosted default", V164], ["::warning::", "run on the Dells"],
+         calls=0, pool=p)
+case("H2 CI_RUNNER_POOL unset on a push to main with valid main labels: hosted, no call", WIN, HOSTED, HOSTED,
+     [V164], [MAIN_NOTICE, "::warning::"], calls=0, pool="", ml="main-a", mld="main-a-docker")
+case("H3 CI_RUNNER_POOL unset on a same-repository pull request: hosted, no call", WIN, HOSTED, HOSTED,
+     [V164], ["run on the Dells"], calls=0, pool="", event="pull_request", head="o/r", ref="refs/pull/1/merge")
+case("H4 CI_RUNNER_POOL unset with CI_SELF_HOSTED_BIGDISK unset: hosted, no warning", WIN, HOSTED, HOSTED,
+     [V164], ["::warning::"], calls=0, pool="", c1="")
+case("H5 CI_RUNNER_POOL unset off github.com: not github.com, no v1.64 notice", [], HOSTED, HOSTED,
+     ["not github.com"], [V164], calls=0, pool="", server="https://forge.example")
+
+# I. ci-template v1.63 main-only runners: a push to main with both
+# CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER set and valid takes
+# them, with a ::notice and no call; no other event reads them, and one of the
+# two unset balances silently.
+MAIN_A = '["self-hosted","linux","x64","main-a"]'
+MAIN_A_D = '["self-hosted","linux","x64","main-a-docker"]'
+case("I1 a push to main with both main labels: the main-only runners, no call", WIN, MAIN_A, MAIN_A_D,
+     ["::notice::", "CI_MAIN_RUNNER_LABEL=main-a and CI_MAIN_RUNNER_LABEL_DOCKER=main-a-docker set", MAIN_NOTICE],
+     ["::warning::", "run on the Dells"], calls=0, ml="main-a", mld="main-a-docker")
+case("I2 the main labels win where hosted would: the main-only runners, no call", pool(s1=9), MAIN_A, MAIN_A_D,
+     [MAIN_NOTICE], ["GitHub-hosted"], calls=0, ml="main-a", mld="main-a-docker")
+case("I3 the main labels need no count: CI_SELF_HOSTED_BIGDISK unset, no warning", WIN, MAIN_A, MAIN_A_D,
+     [MAIN_NOTICE], ["::warning::"], calls=0, ml="main-a", mld="main-a-docker", c1="")
+case("I4 a same-repository pull request ignores the main labels: the balance", WIN, SELF, SELF_D,
+     ["run on the Dells"], [MAIN_NOTICE, "CI_MAIN_RUNNER_LABEL"], calls=3,
+     ml="main-a", mld="main-a-docker", event="pull_request", head="o/r", ref="refs/pull/1/merge")
+case("I5 a same-repository pull request with the main labels, hosted wins: hosted", pool(s1=9), HOSTED, HOSTED,
+     ["take the GitHub-hosted default"], [MAIN_NOTICE], calls=3,
+     ml="main-a", mld="main-a-docker", event="pull_request", head="o/r", ref="refs/pull/1/merge")
+case("I6 only CI_MAIN_RUNNER_LABEL set: the balance, silently", WIN, SELF, SELF_D,
+     ["run on the Dells"], [MAIN_NOTICE, "::warning::"], calls=3, ml="main-a")
+case("I7 only CI_MAIN_RUNNER_LABEL_DOCKER set: the balance, silently", WIN, SELF, SELF_D,
+     ["run on the Dells"], [MAIN_NOTICE, "::warning::"], calls=3, mld="main-a-docker")
+case("I8 only CI_MAIN_RUNNER_LABEL set, hosted wins: hosted, silently", pool(s1=9), HOSTED, HOSTED,
+     ["take the GitHub-hosted default"], [MAIN_NOTICE, "::warning::"], calls=3, ml="main-a")
+
+# J. an invalid main label (not ^[a-z0-9][a-z0-9-]{0,38}$): a ::warning naming
+# the variable, then the balance the pool decides, never the main labels.
+L39, L40 = "m" + "a" * 38, "m" + "a" * 39
+for label, bad, shown in (("upper case and _", "Main_A", "Main_A"), ("a leading -", "-lead", "-lead"),
+                          ("40 characters", L40, L40), ("a space", "main a", "main?a")):
+    for var, kw, other in (("CI_MAIN_RUNNER_LABEL", "ml", "mld"), ("CI_MAIN_RUNNER_LABEL_DOCKER", "mld", "ml")):
+        lab = {kw: bad, other: "main-b"}
+        case(f"J1 {var} with {label}, self-hosted wins: a warning, the balance", WIN, SELF, SELF_D,
+             ["::warning::", f"{var}='{shown}' is not a runner label", "run on the Dells"], [MAIN_NOTICE, "main-b\""],
+             calls=3, **lab)
+        case(f"J2 {var} with {label}, hosted wins: a warning, hosted", pool(s1=9), HOSTED, HOSTED,
+             ["::warning::", f"{var}='{shown}' is not a runner label", "take the GitHub-hosted default"], [MAIN_NOTICE],
+             calls=3, **lab)
+case("J3 both main labels invalid: a warning for each, the balance", WIN, SELF, SELF_D,
+     ["CI_MAIN_RUNNER_LABEL='Main_A' is not", "CI_MAIN_RUNNER_LABEL_DOCKER='MAIN' is not"], [MAIN_NOTICE],
+     calls=3, ml="Main_A", mld="MAIN")
+case("J4 39-character main labels are valid: the main-only runners", WIN,
+     f'["self-hosted","linux","x64","{L39}"]', '["self-hosted","linux","x64","0' + "d" * 38 + '"]',
+     [MAIN_NOTICE], ["::warning::"], calls=0, ml=L39, mld="0" + "d" * 38)
+
+# K. ci-template v1.62 overflow: in a public repository (PRIVATE=false) the
+# oldest queued bigdisk or bigdisk-docker job waiting strictly past WAIT_LIMIT,
+# with neither pool full, sends the run hosted where self-hosted would win.
+PUB = {"private": "false", "wait_limit": "600"}
+
+
+def aged(labels, age, status="queued", **kw):
+    """WIN (hosted 9 of 10) plus one bigdisk(-docker) job of run 101 created
+    age seconds before NOW; neither pool is full."""
+    return pool(h=9, extra=[jobj(101, status, labels, age=age)], **kw)
+
+
+for kind, labels, w in (("bigdisk", B1, "bigdisk 601s, bigdisk-docker 0s"),
+                        ("bigdisk-docker", SH, "bigdisk 0s, bigdisk-docker 601s")):
+    case(f"K1 public, a {kind} job queued 601s (past 600): hosted, overflow", aged(labels, 601), HOSTED, HOSTED,
+         ["::notice::", "overflow: the oldest queued self-hosted job waited past 600s", f"({w})",
+          "hosted has a free slot (9 of 10)"], ["run on the Dells"], **PUB)
+    case(f"K2 public, a {kind} job queued 600s (at the limit): self-hosted, no overflow", aged(labels, 600),
+         SELF, SELF_D, ["run on the Dells"], ["overflow"], **PUB)
+case("K3 public, a long wait well past the limit: hosted, overflow", aged(B1, 3600), HOSTED, HOSTED,
+     ["overflow:", "bigdisk 3600s"], **PUB)
+case("K4 private (PRIVATE=true), a job queued 601s: self-hosted, no overflow", aged(B1, 601), SELF, SELF_D,
+     ["run on the Dells", "oldest queued bigdisk 601s"], ["overflow"], private="true", wait_limit="600")
+case("K5 PRIVATE unset, a job queued 601s: self-hosted, no overflow", aged(B1, 601), SELF, SELF_D,
+     ["run on the Dells", "oldest queued bigdisk 601s"], ["overflow"], wait_limit="600")
+case("K6 public, a job in progress for 601s is not a wait: self-hosted", aged(B1, 601, status="in_progress"),
+     SELF, SELF_D, ["run on the Dells", "oldest queued bigdisk 0s"], ["overflow"], **PUB)
+case("K7 public, hosted pool full and a job queued 601s: self-hosted, no overflow",
+     pool(h=10, extra=[jobj(101, "queued", B1, age=601)]), SELF, SELF_D,
+     ["the hosted pool is full (10 of 10)"], ["overflow"], **PUB)
+case("K8 public, self-hosted pool full and a job queued 601s: hosted, no overflow",
+     pool(h=1, s1=9, extra=[jobj(101, "queued", B1, age=601)]), HOSTED, HOSTED,
+     ["the self-hosted pool is full (bigdisk 10 of 10"], ["overflow"], **PUB)
+case("K9 public, both pools full and a job queued 601s: the queues decide, no overflow",
+     pool(h=10, s1=9, extra=[jobj(101, "queued", B1, age=601)]), HOSTED, HOSTED,
+     ["both pools full: hosted 0 queued, self-hosted 1 queued"], ["overflow"], **PUB)
+case("K9b public, both pools full, equal queues and a job queued 601s: self-hosted, no overflow",
+     pool(h=10, hq=1, s1=9, extra=[jobj(101, "queued", B1, age=601)]), SELF, SELF_D,
+     ["both pools full: hosted 1 queued, self-hosted 1 queued"], ["overflow"], **PUB)
+case("K10 public, a limit of 3600 and a job queued 601s: self-hosted, no overflow", aged(B1, 601), SELF, SELF_D,
+     ["run on the Dells"], ["overflow"], private="false", wait_limit="3600")
+
+# L. a merge_group run: refused by the self-hosted runners, so hosted with a
+# ::notice and no call, whatever the pool, the main labels or the waits.
+MQ_REF = "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567"
+MQ = {"event": "merge_group", "ref": MQ_REF, "head": ""}
+MQ_WANT = ["::notice::", f"event merge_group on {MQ_REF}", "which the self-hosted runners refuse"]
+case("L1 merge_group where self-hosted would win: hosted, no call", WIN, HOSTED, HOSTED,
+     MQ_WANT, ["::warning::", "run on the Dells"], calls=0, **MQ)
+case("L2 merge_group with valid main labels: hosted, no call", WIN, HOSTED, HOSTED,
+     MQ_WANT, [MAIN_NOTICE, "::warning::"], calls=0, ml="main-a", mld="main-a-docker", **MQ)
+case("L3 merge_group, public, a job queued past the limit: hosted, no call, no overflow", aged(B1, 601),
+     HOSTED, HOSTED, MQ_WANT, ["overflow"], calls=0, **MQ, **PUB)
+case("L4 merge_group with the hosted pool full: hosted, no call", pool(h=10, s1=1), HOSTED, HOSTED,
+     MQ_WANT, ["pool is full"], calls=0, **MQ)
+case("L5 merge_group with CI_RUNNER_POOL unset: the v1.64 default first", WIN, HOSTED, HOSTED,
+     [V164], ["self-hosted runners refuse"], calls=0, pool="", **MQ)
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)
