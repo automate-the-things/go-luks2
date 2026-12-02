@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff coverage-gate coverage-combined changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability integration-test-cli docker-build-integration docker-prune-itest print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history
+.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability integration-test-cli docker-build-integration docker-prune-itest print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history
 
 # Default target
 .DEFAULT_GOAL := help
@@ -30,8 +30,19 @@ COVERAGE_UNIT_LEGS=$(COVERAGE_LEG_PKG) $(COVERAGE_LEG_REST)
 # Combined tier, measured inside the devcontainer: unit plus integration profiles for kernel-only code.
 COVERAGE_COMBINED_PKGS=./pkg/luks2 ./pkg/dmcrypt ./pkg/loop ./pkg/filesystem ./test/internal/harness ./internal/dm ./internal/keyring
 COVERAGE_COMBINED_COVERPKG=./pkg/luks2,./pkg/dmcrypt,./pkg/loop,./pkg/filesystem,./test/internal/harness,./internal/dm,./internal/keyring
-COVERAGE_COMBINED_UNIT=coverage-combined-unit.out
 COVERAGE_INTEGRATION=coverage-integration.out
+# The integration packages, in three shards CI runs as parallel jobs (SHARD=1, 2 or 3);
+# every package is in exactly one shard, and no SHARD runs all of them (soak, local runs).
+COVERAGE_INTEGRATION_SHARD1=./test/internal/harness ./test/integration/luks2/... ./test/integration/keyring/... \
+	./test/integration/header/... ./test/integration/kdf/...
+COVERAGE_INTEGRATION_SHARD2=./test/integration/cli/... ./test/integration/interop/... \
+	./test/integration/device/... ./test/integration/filesystem/...
+COVERAGE_INTEGRATION_SHARD3=./pkg/luks2 ./test/integration/wipe/... ./test/integration/loop/... \
+	./test/integration/dmcrypt/...
+COVERAGE_INTEGRATION_PKGS=$(if $(SHARD),$(COVERAGE_INTEGRATION_SHARD$(SHARD)),$(COVERAGE_INTEGRATION_SHARD1) $(COVERAGE_INTEGRATION_SHARD2) $(COVERAGE_INTEGRATION_SHARD3))
+# The profiles coverage-combined-gate merges: test-unit's merged profile (it covers every package of
+# COVERAGE_COMBINED_PKGS) plus the integration profile, or CI's three shard profiles.
+COVERAGE_COMBINED_PROFILES ?= $(COVERAGE_FILE) $(COVERAGE_INTEGRATION)
 
 # UNIT_TEST_TIMEOUT is the go test ceiling; UNIT_TEST_TARGET is the reported budget for ./pkg/luks2 under -race.
 UNIT_TEST_TIMEOUT ?= 10m
@@ -382,7 +393,7 @@ integration-test: ## Run all integration tests in the devcontainer's integration
 	fi; \
 	export GO_LUKS2_DM_MAJOR GO_LUKS2_TEST_STATE_DIR; \
 	rc=0; \
-	docker compose -f $(DEVCONTAINER_COMPOSE) -p $(IT_PROJECT) run --name $(ITEST_CONTAINER) integration || rc=$$?; \
+	docker compose -f $(DEVCONTAINER_COMPOSE) -p $(IT_PROJECT) run $(if $(SHARD),-e SHARD=$(SHARD)) --name $(ITEST_CONTAINER) integration || rc=$$?; \
 	if [ "$$rc" -eq 0 ]; then \
 		if ! docker cp $(ITEST_CONTAINER):/app/$(COVERAGE_INTEGRATION) $(COVERAGE_INTEGRATION) || \
 		   ! test -s $(COVERAGE_INTEGRATION); then \
@@ -423,21 +434,22 @@ coverage-report: ## Print the func summary and write the HTML report from the al
 	@$(GO) tool cover -func=$(COVERAGE_FILE) | tail -1
 	@echo "$(COLOR_GREEN)✓ Coverage report: $(COVERAGE_HTML)$(COLOR_RESET)"
 
-# Combined tier, inside the devcontainer: unit plus integration profiles of the same tree, integration with -coverpkg and -p 1.
-coverage-combined: ## (devcontainer only) Run the integration suite and gate unit+integration coverage
-	@rm -f $(COVERAGE_INTEGRATION) $(COVERAGE_COMBINED_UNIT)
-	@echo "$(COLOR_BOLD)Integration suite, instrumenting $(COVERAGE_COMBINED_COVERPKG)...$(COLOR_RESET)"
+# Combined tier, inside the devcontainer: the integration suite with -coverpkg and -p 1, one shard with
+# SHARD=1/2/3 or every package without. It no longer gates: coverage-combined-gate merges the unit
+# profile with the integration profiles and gates them (CI's integration-coverage job, ci-full).
+coverage-combined: ## (devcontainer only) Run the integration suite (SHARD=1/2/3 for one shard) and write its profile
+	@rm -f $(COVERAGE_INTEGRATION)
+	@test -n "$(strip $(COVERAGE_INTEGRATION_PKGS))" || { echo "$(COLOR_RED)SHARD=$(SHARD) names no integration shard (1, 2 or 3)$(COLOR_RESET)"; exit 1; }
+	@echo "$(COLOR_BOLD)Integration suite$(if $(SHARD), shard $(SHARD)), instrumenting $(COVERAGE_COMBINED_COVERPKG)...$(COLOR_RESET)"
 	@$(GO) test -v -count=1 -p 1 -tags=integration -timeout 30m -covermode=atomic \
 		-coverpkg=$(COVERAGE_COMBINED_COVERPKG) -coverprofile=$(COVERAGE_INTEGRATION) \
-		./test/internal/harness ./test/integration/cli/... \
-		./test/integration/luks2/... ./test/integration/loop/... ./test/integration/wipe/... \
-		./test/integration/dmcrypt/... ./test/integration/keyring/... ./test/integration/header/... \
-		./test/integration/kdf/... ./test/integration/device/... ./test/integration/filesystem/... \
-		./test/integration/interop/... ./pkg/luks2
-	@echo "$(COLOR_BOLD)Unit suite for the combined packages...$(COLOR_RESET)"
-	@$(GO) test -count=1 -timeout $(UNIT_TEST_TIMEOUT) -covermode=atomic \
-		-coverprofile=$(COVERAGE_COMBINED_UNIT) $(COVERAGE_COMBINED_PKGS)
-	@$(COVERAGE_GATE) -tier combined -profile $(COVERAGE_COMBINED_UNIT) -profile $(COVERAGE_INTEGRATION) $$($(GO) list ./...)
+		$(COVERAGE_INTEGRATION_PKGS)
+
+coverage-combined-gate: ## Gate the combined tier over COVERAGE_COMBINED_PROFILES (unit plus integration profiles)
+	@for p in $(COVERAGE_COMBINED_PROFILES); do \
+		test -s "$$p" || { echo "$(COLOR_RED)$$p is missing or empty$(COLOR_RESET)"; exit 1; }; \
+	done
+	@$(COVERAGE_GATE) -tier combined $(foreach p,$(COVERAGE_COMBINED_PROFILES),-profile $(p)) $$($(GO) list ./...)
 
 docker-integration-test: docker-run-bin ## Run integration tests in Docker (isolated, recommended)
 	@echo "$(COLOR_BOLD)Building Docker image for integration tests...$(COLOR_RESET)"
@@ -454,8 +466,9 @@ docker-integration-test: docker-run-bin ## Run integration tests in Docker (isol
 	@# of ours to clear, and a delete by any broader name is the race itself.
 	@#
 	@# The container's default command is `make coverage-combined`, so its exit
-	@# status already carries the combined coverage gate. The profile is copied
-	@# out for the report, and a container that PASSED without leaving one --
+	@# status carries the integration suite; ci-full gates the combined tier
+	@# after it (coverage-combined-gate). The profile is copied out for that
+	@# gate and the report, and a container that PASSED without leaving one --
 	@# or that can no longer be reached to copy it from -- is a failure (#141):
 	@# it used to be a yellow line and a green run. A container that FAILED has
 	@# already failed this target; its profile is copied only for diagnosis.
@@ -872,6 +885,7 @@ ci-full: ## Run the full CI pipeline, including the devcontainer integration sui
 	@echo ""
 	@$(MAKE) --no-print-directory ci
 	@$(MAKE) --no-print-directory docker-integration-test
+	@$(MAKE) --no-print-directory coverage-combined-gate
 	@echo ""
 	@echo "$(COLOR_GREEN)✓ Unit tier, integration suite and combined coverage gate passed$(COLOR_RESET)"
 	@echo ""
@@ -889,7 +903,7 @@ clean: ## Clean build artifacts and test files
 	@rm -f *.log *.test
 	@rm -f $(BINARY_NAME)
 	@rm -f $(COVERAGE_FILE) $(COVERAGE_HTML)
-	@rm -f coverage-docker.out coverage-docker.html $(COVERAGE_INTEGRATION) $(COVERAGE_COMBINED_UNIT) coverage-integration.html $(COVERAGE_UNIT_LEGS)
+	@rm -f coverage-docker.out coverage-docker.html $(COVERAGE_INTEGRATION) coverage-combined-unit.out coverage-integration.html $(COVERAGE_UNIT_LEGS)
 	@rm -f coverage-cli.out coverage-unit.out coverage-integration.out
 	@rm -f gosec-report.json
 	@rm -f *.test
