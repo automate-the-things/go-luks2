@@ -507,7 +507,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		}
 		want := "pr"
 		switch cond := jobIfOf(t, text); cond {
-		case fullJobIf:
+		case fullJobIf, integrationJobIf:
 			want = "full"
 			full = append(full, id)
 		case nightlyJobIf:

@@ -93,13 +93,17 @@ func runGateDraft(t *testing.T, script, fullTier, nightly, draft string) (int, s
 // gateEnvDefaults are the preflight values an ordinary run hands CI Gate
 // (ci-template v1.29.3, v1.30): not a schedule run, the guard's `run`, no
 // proof, not a docs-only PR and lint-gates selected. Since v1.70 the step
-// reads neither PULL nor HOLD_REASON.
+// reads no HOLD_REASON; v1.76 reads PULL (a pull_request run) and
+// INTEGRATION_SEL (preflight's integration_paths), here not a pull request
+// and integration selected.
 var gateEnvDefaults = map[string]string{
-	"SCHEDULE":       "false",
-	"SCHEDULE_GUARD": "run",
-	"PROOF":          "",
-	"DOCS_ONLY":      "false",
-	"LINT_GATES_SEL": "true",
+	"SCHEDULE":        "false",
+	"SCHEDULE_GUARD":  "run",
+	"PROOF":           "",
+	"DOCS_ONLY":       "false",
+	"LINT_GATES_SEL":  "true",
+	"PULL":            "false",
+	"INTEGRATION_SEL": "true",
 }
 
 // runGateEnv executes the gate script the way the runner does (bash -e with

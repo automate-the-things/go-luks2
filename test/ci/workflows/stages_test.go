@@ -223,9 +223,11 @@ func stripComments(s string) string {
 }
 
 // TestApkIndexSumBeforeTheImageName: jobs naming the integration image first read APK_INDEX_SUM and APT_INDEX_SUM in the step before.
+// lint-gates builds the toolchain image alone (ci-template v1.30, v1.77) and
+// names no integration image.
 func TestApkIndexSumBeforeTheImageName(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	for _, name := range []string{"image", "lint-gates", "integration", "soak"} {
+	for _, name := range []string{"image", "integration", "soak"} {
 		j := job(t, ci, name)
 		var names []string
 		for _, m := range regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, -1) {
@@ -547,8 +549,8 @@ const cacheClass = `CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.e
 // same way -- names the cache class the recipe mounts its volumes under.
 func TestToolchainStagesCacheByTrustClass(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if !strings.HasPrefix(ci, "# ci-template: v1.70 (customized)\n") {
-		t.Errorf("ci.yml does not declare ci-template v1.70: %.60q", ci)
+	if !strings.HasPrefix(ci, "# ci-template: v1.77 (customized)\n") {
+		t.Errorf("ci.yml does not declare ci-template v1.77: %.60q", ci)
 	}
 	for _, name := range []string{"lint", "image", "lint-gates", "merge-check", "test-race", "fips"} {
 		j := job(t, ci, name)
@@ -637,7 +639,7 @@ var runnerJobs = []string{"ci-gate"}
 var runnerTargets = []string{
 	"ci-toolchain-run", "ci-reap-stacks", "ci-trim-caches", "docker-build", "docker-build-toolchain",
 	"docker-build-integration", "toolchain-image", "it-image", "apk-index-sum", "apt-index-sum", "integration-test",
-	"ci-mask-lan", "ci-image-history",
+	"ci-mask-lan", "ci-image-history", "ci-image-cache-pull",
 }
 
 var (

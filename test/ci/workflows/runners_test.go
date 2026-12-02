@@ -94,14 +94,14 @@ func selectRunsOn(jobID string) string {
 
 // TestCIJobsRunOnTheV166Selection: every ci.yml job runs on exactly the
 // ci-template v1.65 runs-on line for its kind, trailing comment included:
-// preflight on v1.65's CI_RUNNER_POOL-guarded form, CI Gate on the `runner` output and
+// preflight on v1.76's ubuntu-latest, CI Gate on the `runner` output and
 // every other job on the `runner_docker` output.
 func TestCIJobsRunOnTheV166Selection(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	for _, id := range jobIDs(t, ci) {
 		want := selectRunsOn(id) + selectRunsOnNote
 		if id == "preflight" {
-			want = preflightRunsOnV166
+			want = preflightRunsOnV176
 		}
 		got := jobRunsOn.FindAllStringSubmatch(job(t, ci, id), -1)
 		if len(got) != 1 || got[0][1] != want {
