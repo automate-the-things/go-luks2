@@ -5,9 +5,11 @@ import (
 	"testing"
 )
 
-// draftIf is the preflight job's condition (ci-template v1.26, v1.34): a
-// draft pull request runs no CI.
-const draftIf = "${{ !github.event.pull_request.draft }}"
+// preflightIf is the preflight job's condition: none (ci-template v1.67). A
+// draft's run reaches preflight's hold step, which holds it (verdict `held`),
+// so every other job skips and CI Gate reports it held; v1.26-v1.66 skipped
+// preflight itself on a draft.
+const preflightIf = ""
 
 // guardRun is the schedule guard's `run` verdict (ci-template v1.29.3,
 // v1.30): every job but preflight and CI Gate runs only on it, so a refused
@@ -16,24 +18,32 @@ const draftIf = "${{ !github.event.pull_request.draft }}"
 const guardRun = "needs.preflight.outputs.verdict == 'run'"
 
 // The `if:` conditions each tier's jobs carry: PR tier, image, lint-gates, full tier and nightly.
+// ci-template v1.67 (the Tenant Agent's order 2026-12-01 18:17Z, replacing
+// ruling 742 (2)): a pull_request run is the fast tier unless labelled
+// ci:full, so integration and FIPS, which carry CI_FULL_TIER's expression, are
+// the full tier (`full` in CI Gate) and run in the merge queue.
 const (
 	prJobIf      = "${{ !github.event.pull_request.draft && " + guardRun + " }}"
 	codeJobIf    = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
 	scopedJobIf  = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.lint_gates != 'false' }}"
-	fullJobIf    = "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && " + guardRun + " }}"
+	fullJobIf    = "${{ " + fullTierCond + " && !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
 	nightlyJobIf = "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && " + guardRun + " }}"
-	// fullTierCond is CI_FULL_TIER's condition (every PR); codeFullJobIf adds no draft, the guard and no docs-only PR.
-	fullTierCond  = "github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump'"
-	codeFullJobIf = "${{ (" + fullTierCond + ") && !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
-	// gateIf is CI Gate's: it always runs, but a schedule run whose guard
-	// reads main as busy skips it (no workflow here is scheduled).
-	gateIf = "${{ always() && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+	// fullTierCond is CI_FULL_TIER's condition (v1.67: a pull_request only
+	// when labelled ci:full); fullJobIf adds no draft, the guard and no
+	// docs-only PR.
+	fullTierCond = "(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))"
+	// gateIf is CI Gate's (ci-template v1.67): always() on a merge_group run
+	// and on a pull request unless CI_MERGE_QUEUE is `true`, !cancelled()
+	// otherwise; a schedule run whose guard reads main as busy skips it (no
+	// workflow here is scheduled).
+	gateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
 )
 
-// TestDraftPullRequestSkipsEveryJobButTheGate: every job but CI Gate skips on
-// a draft, so a draft head posts no green status of its own. Every job but
-// preflight needs preflight and runs only on its guard's `run`; the image job
-// carries no draft rule of its own and skips with preflight on a draft.
+// TestDraftPullRequestSkipsEveryJobButTheGate: every job but preflight and
+// CI Gate skips on a draft, so a draft head posts no green status of its own.
+// Preflight has no job-level `if:` (v1.67): its hold step holds a draft, and
+// every other job needs preflight and runs only on its guard's `run`; the
+// image job carries no draft rule of its own and skips on `held`.
 func TestDraftPullRequestSkipsEveryJobButTheGate(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	for _, id := range jobIDs(t, ci) {
@@ -45,14 +55,12 @@ func TestDraftPullRequestSkipsEveryJobButTheGate(t *testing.T) {
 		want := prJobIf
 		switch {
 		case id == "preflight":
-			want = draftIf
+			want = preflightIf
 		case contains(nightlyTier, id):
 			// Soak runs on dispatch only: no pull request, so no draft.
 			want = nightlyJobIf
 		case contains(fullTier, id):
 			want = fullJobIf
-		case contains(codeFullTier, id):
-			want = codeFullJobIf
 		case contains(codeTier, id):
 			want = codeJobIf
 		case contains(scopedTier, id):
@@ -67,9 +75,10 @@ func TestDraftPullRequestSkipsEveryJobButTheGate(t *testing.T) {
 	}
 }
 
-// TestCIGateFailsOnADraft: CI Gate is the one job that runs on a draft, and it
-// fails without reading a single result, so no draft head carries a green or
-// skipped gate into its merge.
+// TestCIGateFailsOnADraft: a draft that preflight did not hold (v1.67 holds a
+// draft first, TestCIGatePassesAHeldRun) still fails CI Gate without reading a
+// single result, so no draft head carries a green or skipped gate into its
+// merge.
 func TestCIGateFailsOnADraft(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	gate := job(t, ci, "ci-gate")
@@ -156,7 +165,7 @@ func TestLintGatesJob(t *testing.T) {
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.66 (customized)" {
-		t.Errorf("ci.yml's first line is %q, want the v1.66 header", first)
+	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.67 (customized)" {
+		t.Errorf("ci.yml's first line is %q, want the v1.67 header", first)
 	}
 }

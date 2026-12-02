@@ -89,14 +89,17 @@ func runGateDraft(t *testing.T, script, fullTier, nightly, draft string) (int, s
 }
 
 // gateEnvDefaults are the preflight values an ordinary run hands CI Gate
-// (ci-template v1.29.3, v1.30): not a schedule run, the guard's `run`, no
-// proof, not a docs-only PR, and lint-gates selected.
+// (ci-template v1.29.3, v1.30, v1.67): not a schedule run, the guard's `run`,
+// no proof, not a docs-only PR, lint-gates selected, a pull_request run and
+// no hold reason.
 var gateEnvDefaults = map[string]string{
 	"SCHEDULE":       "false",
 	"SCHEDULE_GUARD": "run",
 	"PROOF":          "",
 	"DOCS_ONLY":      "false",
 	"LINT_GATES_SEL": "true",
+	"PULL":           "true",
+	"HOLD_REASON":    "",
 }
 
 // runGateEnv executes the gate script the way the runner does (bash -e with
@@ -153,13 +156,15 @@ func TestCIGateScriptDecides(t *testing.T) {
 		cases = append(cases, gateCase{name: "all success/FULL_TIER=" + ft, fullTier: ft, wantLine: "CI gate passed."})
 	}
 	cases = append(cases, gateCase{name: "all success/NIGHTLY=true", fullTier: "true", nightly: "true", wantLine: "CI gate passed."})
-	// Integration and FIPS run on every code PR; only a docs-only PR excuses their skip.
+	// A docs-only PR excuses the image job's skip; integration and FIPS are the
+	// full tier (v1.67), which a docs-only PR never selects (ci:full turns the
+	// docs-only scope off).
 	allCodeSkipped := map[string]string{}
 	for _, j := range append(append(append([]string{}, fullTier...), codeTier...), nightlyTier...) {
 		allCodeSkipped[j] = "skipped"
 	}
 	cases = append(cases,
-		gateCase{name: "code tier skipped/docs-only", fullTier: "true", results: allCodeSkipped, env: map[string]string{"DOCS_ONLY": "true"}, wantLine: "CI gate passed."},
+		gateCase{name: "code tier skipped/docs-only", fullTier: "false", results: allCodeSkipped, env: map[string]string{"DOCS_ONLY": "true"}, wantLine: "CI gate passed."},
 		gateCase{name: "code tier skipped/FULL_TIER=false", fullTier: "false", results: allCodeSkipped, wantExit: 1, wantLine: "FAIL " + codeTier[0] + " (skipped)"},
 		gateCase{name: "code tier skipped/FULL_TIER=true", fullTier: "true", results: allCodeSkipped, wantExit: 1, wantLine: "FAIL " + codeTier[0] + " (skipped)"},
 	)
@@ -249,6 +254,41 @@ func TestCIGateScriptDecides(t *testing.T) {
 				t.Errorf("output lacks the line %q:\n%s", c.wantLine, out)
 			}
 		})
+	}
+}
+
+// TestCIGatePassesAHeldRun (ci-template v1.67): a pull_request run that
+// preflight held (verdict `held`: a draft, a conflict with the base or a hold
+// label) passes CI Gate with a HELD line and reads no other job, a draft
+// included; a held verdict off a pull request, or with preflight not
+// successful, is no hold and fails.
+func TestCIGatePassesAHeldRun(t *testing.T) {
+	skipped := map[string]string{}
+	for _, j := range allJobs() {
+		skipped[j] = "skipped"
+	}
+	skipped["preflight"] = "success"
+	held := map[string]string{"SCHEDULE_GUARD": "held", "HOLD_REASON": "label needs-owner"}
+	for _, draft := range []string{"false", "true"} {
+		code, out := runGateEnv(t, gateScript(t, skipped), "false", "false", draft, held)
+		if code != 0 || !strings.HasPrefix(strings.TrimSpace(out), "HELD label needs-owner:") {
+			t.Errorf("a held pull request run (draft %s): exit %d, output %q; want exit 0 and a HELD line", draft, code, out)
+		}
+		if strings.Contains(out, "OK ") || strings.Contains(out, "FAIL ") {
+			t.Errorf("a held pull request run (draft %s) read the results: %q", draft, out)
+		}
+	}
+	notPull := map[string]string{"SCHEDULE_GUARD": "held", "PULL": "false"}
+	if code, out := runGateEnv(t, gateScript(t, skipped), "true", "false", "false", notPull); code == 0 || strings.Contains(out, "HELD") {
+		t.Errorf("a held verdict off a pull request: exit %d, output %q; want a failure and no HELD line", code, out)
+	}
+	failed := map[string]string{}
+	for j, r := range skipped {
+		failed[j] = r
+	}
+	failed["preflight"] = "failure"
+	if code, out := runGateEnv(t, gateScript(t, failed), "false", "false", "false", held); code == 0 || strings.Contains(out, "HELD") {
+		t.Errorf("a held verdict with preflight failed: exit %d, output %q; want a failure and no HELD line", code, out)
 	}
 }
 

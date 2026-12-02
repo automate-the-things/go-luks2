@@ -21,12 +21,13 @@ import (
 // Tests for ci.yml's tiers, including the `code` (skipped on docs-only PRs) and `scoped` (lint-gates, skipped outside LINT_GATES_PATTERN) PR-tier tags.
 var (
 	prTier     = []string{"preflight", "lint", "merge-check", "test-race"}
-	codeTier   = []string{"image", "fips", "integration"}
+	codeTier   = []string{"image"}
 	scopedTier = []string{"lint-gates"}
-	fullTier   = []string{}
-	// codeFullTier is the part of codeTier whose `if:` carries CI_FULL_TIER's condition (codeFullJobIf): integration and FIPS on every PR.
-	codeFullTier = []string{"fips", "integration"}
-	nightlyTier  = []string{"soak"}
+	// fullTier carries CI_FULL_TIER's condition (fullJobIf): since ci-template
+	// v1.67 a pull_request runs it only when labelled ci:full, and the merge
+	// queue's merge_group run always does.
+	fullTier    = []string{"fips", "integration"}
+	nightlyTier = []string{"soak"}
 )
 
 var (
@@ -435,8 +436,10 @@ const (
 )
 
 var (
-	jobKey    = regexp.MustCompile(`^  ([A-Za-z0-9_-]+):$`)
-	gateCheck = regexp.MustCompile(`(?m)^\s*check ([A-Za-z0-9_-]+)\s+"\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\}" (\S+)$`)
+	jobKey = regexp.MustCompile(`^  ([A-Za-z0-9_-]+):$`)
+	// gateCheck matches a CI Gate check line; a trailing YAML comment after
+	// the tag (ci-template v1.67's `# v1.67: the full tier`) is allowed.
+	gateCheck = regexp.MustCompile(`(?m)^\s*check ([A-Za-z0-9_-]+)\s+"\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\}" (\S+)(?:\s+#.*)?$`)
 )
 
 // jobIDs lists the keys under ci.yml's `jobs:`.
@@ -508,13 +511,13 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		case nightlyJobIf:
 			want = "nightly"
 			nightly = append(nightly, id)
-		case codeJobIf, codeFullJobIf:
+		case codeJobIf:
 			want = "code"
 			code = append(code, id)
 		case scopedJobIf:
 			want = "scoped"
 			scoped = append(scoped, id)
-		case draftIf, prJobIf:
+		case preflightIf, prJobIf:
 			pr = append(pr, id)
 		default:
 			t.Errorf("job %s has if %q; a job carries the PR-tier, code, scoped, full-tier or nightly condition", id, cond)
