@@ -2510,14 +2510,18 @@ jobs:
   # image job's coverage-unit and gates the combined tier. CI Gate reads the
   # matrix's one result: a skipped, failed or cancelled shard fails it as the
   # single job did.
+  # CUSTOMIZE: on the self-hosted forge, where artifacts cannot travel, the
+  # matrix is one unsharded leg (shard 0, SHARD empty): its container runs
+  # every integration package and the unit suite for the combined packages
+  # and gates the combined tier where the profiles are (coverage-combined).
   integration:
     # CUSTOMIZE: a literal name (CI Gate's contexts); GitHub suffixes each
-    # leg with its shard, "(1)" to "(3)".
+    # leg with its shard, "(1)" to "(3)", or "(0)" on the forge.
     name: Integration [integration image]
-    strategy:   # CUSTOMIZE: sharded
+    strategy:   # CUSTOMIZE: sharded on github.com, one leg on the forge
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: ${{ fromJSON(github.server_url == 'https://github.com' && '[1, 2, 3]' || '[0]') }}
     # v1.26: never on a draft PR, ci:full or not. v1.30: only on the guard's
     # `run` (a dispatch off main is refused).
     needs: preflight   # v1.34
@@ -2535,7 +2539,9 @@ jobs:
       # three shards on one host never share a stack.
       IT_PROJECT: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-s${{ matrix.shard }}
       ITEST_CONTAINER: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-s${{ matrix.shard }}-itest
-      SHARD: ${{ matrix.shard }}   # CUSTOMIZE: coverage-combined's shard
+      # CUSTOMIZE: coverage-combined's shard; empty for the forge's shard 0,
+      # so coverage-combined runs every package and gates locally.
+      SHARD: ${{ matrix.shard != 0 && matrix.shard || '' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -2680,7 +2686,8 @@ jobs:
       # exit status carries the shard's suite; the target copies the profile
       # out and fails a container that passed without leaving one.
       # CUSTOMIZE: SHARD reaches the container's make through compose run -e;
-      # integration-coverage gates the combined tier.
+      # integration-coverage gates the combined tier on github.com. On the
+      # forge SHARD is empty and the container gates it itself.
       - name: make integration-test (integration image)
         run: |
           . "$RUNNER_TEMP/image-lock.sh"
@@ -2717,6 +2724,10 @@ jobs:
   # profiles and gates them against coverage-floors.txt's combined floors in
   # the toolchain image. The full tier, as integration; CI Gate reads it
   # `full`, so a skip fails the gate where a skipped integration does.
+  # CUSTOMIZE: the artifacts travel only on github.com (upload-artifact v4+
+  # refuses any other server). On the forge the build, download and gate
+  # steps are skipped: the one unsharded integration leg gated the combined
+  # tier in its container, and this job passes only when that leg succeeded.
   integration-coverage:
     name: Integration coverage [toolchain image]
     needs: [preflight, image, integration]
@@ -2767,19 +2778,36 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
 
       - name: Download the unit profile
+        if: github.server_url == 'https://github.com'   # CUSTOMIZE: artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: coverage-unit
           path: profiles/unit
 
       - name: Download the shard profiles
+        if: github.server_url == 'https://github.com'   # CUSTOMIZE: artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: coverage-integration-*
           path: profiles
 
       - name: Combined coverage gate, unit and three shards (toolchain image)
+        if: github.server_url == 'https://github.com'   # CUSTOMIZE: the shards' gate
         run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/unit/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"
+
+      # CUSTOMIZE: no artifacts on the forge; its one unsharded integration
+      # leg ran coverage-combined without SHARD, which gates unit plus
+      # integration coverage in the container.
+      - name: Combined coverage gate ran in the integration container (forge)
+        if: github.server_url != 'https://github.com'
+        env:
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+        run: |
+          echo "The forge's unsharded integration leg gated the combined tier in its container (coverage-combined without SHARD)."
+          if [ "$INTEGRATION_RESULT" != success ]; then
+            echo "::error::integration is '$INTEGRATION_RESULT', not success: the combined coverage gate did not pass"
+            exit 1
+          fi
 
       - name: Tear down
         if: always()

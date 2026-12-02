@@ -440,8 +440,8 @@ func TestIntegrationJobRunsUnderCompose(t *testing.T) {
 	for _, want := range []string{
 		"IT_PROJECT: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-s${{ matrix.shard }}\n",
 		"ITEST_CONTAINER: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-s${{ matrix.shard }}-itest\n",
-		"      SHARD: ${{ matrix.shard }}",
-		"    strategy:   # CUSTOMIZE: sharded\n      fail-fast: false\n      matrix:\n        shard: [1, 2, 3]\n",
+		"      SHARD: ${{ matrix.shard != 0 && matrix.shard || '' }}\n",
+		"    strategy:   # CUSTOMIZE: sharded on github.com, one leg on the forge\n      fail-fast: false\n      matrix:\n        shard: ${{ fromJSON(github.server_url == 'https://github.com' && '[1, 2, 3]' || '[0]') }}\n",
 		"name: coverage-integration-${{ matrix.shard }}",
 	} {
 		if !strings.Contains(it, want) {
