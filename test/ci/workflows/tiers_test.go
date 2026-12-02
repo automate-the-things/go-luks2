@@ -25,8 +25,10 @@ var (
 	scopedTier = []string{"lint-gates"}
 	// fullTier carries CI_FULL_TIER's condition (fullJobIf): since ci-template
 	// v1.67 a pull_request runs it only when it carries ci:full, and the merge
-	// queue's merge_group run always does.
-	fullTier    = []string{"fips", "integration"}
+	// queue's merge_group run always does. integration is the three-shard
+	// matrix (one result); integration-coverage gates the shards' combined
+	// coverage and carries integration's tier.
+	fullTier    = []string{"fips", "integration", "integration-coverage"}
 	nightlyTier = []string{"soak"}
 )
 
