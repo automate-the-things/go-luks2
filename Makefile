@@ -43,6 +43,11 @@ COVERAGE_INTEGRATION_PKGS=$(if $(SHARD),$(COVERAGE_INTEGRATION_SHARD$(SHARD)),$(
 # The profiles coverage-combined-gate merges: test-unit's merged profile (it covers every package of
 # COVERAGE_COMBINED_PKGS) plus the integration profile, or CI's three shard profiles.
 COVERAGE_COMBINED_PROFILES ?= $(COVERAGE_FILE) $(COVERAGE_INTEGRATION)
+# coverage-combined with no SHARD runs every integration package, so it also gates the combined tier
+# where the profiles are: a unit profile over COVERAGE_COMBINED_PKGS plus the integration profile. A
+# shard writes its profile only; CI's integration-coverage job gates the shards' profiles together.
+COVERAGE_COMBINED_LOCAL ?= $(if $(SHARD),,1)
+COVERAGE_COMBINED_UNIT=coverage-combined-unit.out
 
 # UNIT_TEST_TIMEOUT is the go test ceiling; UNIT_TEST_TARGET is the reported budget for ./pkg/luks2 under -race.
 UNIT_TEST_TIMEOUT ?= 10m
@@ -435,15 +440,23 @@ coverage-report: ## Print the func summary and write the HTML report from the al
 	@echo "$(COLOR_GREEN)✓ Coverage report: $(COVERAGE_HTML)$(COLOR_RESET)"
 
 # Combined tier, inside the devcontainer: the integration suite with -coverpkg and -p 1, one shard with
-# SHARD=1/2/3 or every package without. It no longer gates: coverage-combined-gate merges the unit
-# profile with the integration profiles and gates them (CI's integration-coverage job, ci-full).
-coverage-combined: ## (devcontainer only) Run the integration suite (SHARD=1/2/3 for one shard) and write its profile
-	@rm -f $(COVERAGE_INTEGRATION)
+# SHARD=1/2/3 or every package without. A shard only writes its profile (CI's integration-coverage job
+# gates the shards with the unit profile). Without SHARD (COVERAGE_COMBINED_LOCAL=1) it also runs the
+# unit suite for COVERAGE_COMBINED_PKGS and gates both profiles here, through coverage-combined-gate.
+coverage-combined: ## (devcontainer only) Run the integration suite (SHARD=1/2/3 for one shard); without SHARD gate unit+integration
+	@rm -f $(COVERAGE_INTEGRATION) $(COVERAGE_COMBINED_UNIT)
 	@test -n "$(strip $(COVERAGE_INTEGRATION_PKGS))" || { echo "$(COLOR_RED)SHARD=$(SHARD) names no integration shard (1, 2 or 3)$(COLOR_RESET)"; exit 1; }
 	@echo "$(COLOR_BOLD)Integration suite$(if $(SHARD), shard $(SHARD)), instrumenting $(COVERAGE_COMBINED_COVERPKG)...$(COLOR_RESET)"
 	@$(GO) test -v -count=1 -p 1 -tags=integration -timeout 30m -covermode=atomic \
 		-coverpkg=$(COVERAGE_COMBINED_COVERPKG) -coverprofile=$(COVERAGE_INTEGRATION) \
 		$(COVERAGE_INTEGRATION_PKGS)
+ifeq ($(COVERAGE_COMBINED_LOCAL),1)
+	@echo "$(COLOR_BOLD)Unit suite for the combined packages...$(COLOR_RESET)"
+	@$(GO) test -count=1 -timeout $(UNIT_TEST_TIMEOUT) -covermode=atomic \
+		-coverprofile=$(COVERAGE_COMBINED_UNIT) $(COVERAGE_COMBINED_PKGS)
+	@$(MAKE) --no-print-directory coverage-combined-gate \
+		COVERAGE_COMBINED_PROFILES="$(COVERAGE_COMBINED_UNIT) $(COVERAGE_INTEGRATION)"
+endif
 
 coverage-combined-gate: ## Gate the combined tier over COVERAGE_COMBINED_PROFILES (unit plus integration profiles)
 	@for p in $(COVERAGE_COMBINED_PROFILES); do \
