@@ -19,7 +19,7 @@ const guardRun = "needs.preflight.outputs.verdict == 'run'"
 
 // The `if:` conditions each tier's jobs carry: PR tier, image, lint-gates, full tier and nightly.
 // ci-template v1.67 (the Tenant Agent's order 2026-12-01 18:17Z, replacing
-// ruling 742 (2)): a pull_request run is the fast tier unless labelled
+// ruling 742 (2)): a pull_request run is the fast tier unless it carries
 // ci:full, so integration and FIPS, which carry CI_FULL_TIER's expression, are
 // the full tier (`full` in CI Gate) and run in the merge queue.
 const (
@@ -29,14 +29,14 @@ const (
 	fullJobIf    = "${{ " + fullTierCond + " && !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
 	nightlyJobIf = "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && " + guardRun + " }}"
 	// fullTierCond is CI_FULL_TIER's condition (v1.67: a pull_request only
-	// when labelled ci:full); fullJobIf adds no draft, the guard and no
+	// when it carries ci:full); fullJobIf adds no draft, the guard and no
 	// docs-only PR.
 	fullTierCond = "(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))"
 	// gateIf is CI Gate's (ci-template v1.67): always() on a merge_group run
-	// and on a pull request unless CI_MERGE_QUEUE is `true`, !cancelled()
-	// otherwise; a schedule run whose guard reads main as busy skips it (no
+	// and on a pull request unless CI_MERGE_QUEUE is `true`, the
+	// negated cancel check otherwise; a schedule run whose guard reads main as busy skips it (no
 	// workflow here is scheduled).
-	gateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+	gateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}" //nolint:misspell // the expression function's spelling, not prose
 )
 
 // TestDraftPullRequestSkipsEveryJobButTheGate: every job but preflight and

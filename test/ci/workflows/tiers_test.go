@@ -24,7 +24,7 @@ var (
 	codeTier   = []string{"image"}
 	scopedTier = []string{"lint-gates"}
 	// fullTier carries CI_FULL_TIER's condition (fullJobIf): since ci-template
-	// v1.67 a pull_request runs it only when labelled ci:full, and the merge
+	// v1.67 a pull_request runs it only when it carries ci:full, and the merge
 	// queue's merge_group run always does.
 	fullTier    = []string{"fips", "integration"}
 	nightlyTier = []string{"soak"}
