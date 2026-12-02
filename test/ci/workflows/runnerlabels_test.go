@@ -305,26 +305,27 @@ func TestPreflightRunsOnTemplateForm(t *testing.T) {
 // its outputs `runner` and `runner_docker` are every other job's runs-on.
 const balancedPoolStep = "Balanced runner pool (ruling 1137)"
 
-// balancedPoolSHA256 is the SHA-256 of the v1.67 template's step body (the
+// balancedPoolSHA256 is the SHA-256 of the v1.70 template's step body (the
 // text after its `- name:` line up to the next step), byte for byte, v1.59's
 // short listing included: a listing short of its total_count is a lower
 // bound, named in SHORT with a notice, and the choice still uses it. v1.67
-// adds the held run's `if:` and CI_QUEUE_RUNNER_LABEL on a merge_group run
-// or a push to main. A change to the step is a template bump, made with this
+// adds the held run's `if:`; v1.68 makes CI_QUEUE_RUNNER_LABEL replace each
+// self-hosted list on a merge_group run only (v1.69 and v1.70 leave the step
+// as v1.68 has it). A change to the step is a template bump, made with this
 // pin.
-const balancedPoolSHA256 = "824cb41a9a10ee6f0eb5bbcd966ec16c26a715da30579d43282b091bcb248285"
+const balancedPoolSHA256 = "36505e7310c7cee50568677b4ae4dc65db885d9e00c734879407d934788f6072"
 
-// runnerSelectTests is ci-template v1.67's testdata/runner-select-tests.py,
+// runnerSelectTests is ci-template v1.70's testdata/runner-select-tests.py,
 // the template file verbatim (shipped with no #! line since v1.66); its parts
 // cover the balance, the main-only runners, the public-repository wait
-// overflow, the v1.66 merge_group placement and the v1.67 queue runner label
+// overflow, the v1.66 merge_group placement and the v1.68 queue runner label
 // (part Q). runnerSelectTestsSHA256 pins
 // the whole file. It
 // reads the step out of the ci.yml in its parent directory and runs it
 // against a fake Actions API.
 const (
 	runnerSelectTests       = "test/ci/workflows/testdata/runner-select-tests.py"
-	runnerSelectTestsSHA256 = "6b694f157e41623dad1bd1ea639a7d17363492c56095b691f4f6917eddd524fc"
+	runnerSelectTestsSHA256 = "bef29d75d309b57de2dec0ed33374a36e6c099ffb64959b5bee50bf6973e902d"
 )
 
 func sha256Hex(s string) string {
@@ -334,7 +335,7 @@ func sha256Hex(s string) string {
 
 // TestBalancedRunnerPoolStepIsTheTemplates: preflight holds v1.64's
 // `Balanced runner pool` step once, its body the template's byte for byte
-// (v1.67, balancedPoolSHA256),
+// (v1.70, balancedPoolSHA256),
 // and outputs what it picks as `runner` and `runner_docker`; v1.48's
 // overflow step and its env limits are gone.
 func TestBalancedRunnerPoolStepIsTheTemplates(t *testing.T) {
@@ -344,7 +345,7 @@ func TestBalancedRunnerPoolStepIsTheTemplates(t *testing.T) {
 	}
 	body := stepBody(t, balancedPoolStep)
 	if got := sha256Hex(body); got != balancedPoolSHA256 {
-		t.Errorf("the %q step body drifted from ci-template v1.67: sha256 %s, want %s", balancedPoolStep, got, balancedPoolSHA256)
+		t.Errorf("the %q step body drifted from ci-template v1.70: sha256 %s, want %s", balancedPoolStep, got, balancedPoolSHA256)
 	}
 	if !strings.HasPrefix(body, "        id: runner\n") {
 		t.Errorf("the %q step's id is not `runner`", balancedPoolStep)
@@ -371,7 +372,7 @@ func TestRunnerSelectTestsPassOnTheStep(t *testing.T) {
 	// it verbatim and runnerSelectTestsSHA256 pins it.
 	data := readFile(t, runnerSelectTests)
 	if got := sha256Hex(data); got != runnerSelectTestsSHA256 {
-		t.Fatalf("%s is not ci-template v1.67's runner-select-tests.py: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
+		t.Fatalf("%s is not ci-template v1.70's runner-select-tests.py: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {

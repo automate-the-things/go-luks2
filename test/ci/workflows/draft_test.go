@@ -7,7 +7,8 @@ import (
 
 // preflightIf is the preflight job's condition: none (ci-template v1.67). A
 // draft's run reaches preflight's hold step, which holds it (verdict `held`),
-// so every other job skips and CI Gate reports it held; v1.26-v1.66 skipped
+// so every other job skips and CI Gate reports it held (v1.70: passing only
+// under the merge queue); v1.26-v1.66 skipped
 // preflight itself on a draft.
 const preflightIf = ""
 
@@ -76,7 +77,7 @@ func TestDraftPullRequestSkipsEveryJobButTheGate(t *testing.T) {
 }
 
 // TestCIGateFailsOnADraft: a draft that preflight did not hold (v1.67 holds a
-// draft first, TestCIGatePassesAHeldRun) still fails CI Gate without reading a
+// draft first, TestCIGateReportsAHeldRun) still fails CI Gate without reading a
 // single result, so no draft head carries a green or skipped gate into its
 // merge.
 func TestCIGateFailsOnADraft(t *testing.T) {
@@ -165,7 +166,7 @@ func TestLintGatesJob(t *testing.T) {
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.67 (customized)" {
-		t.Errorf("ci.yml's first line is %q, want the v1.67 header", first)
+	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.70 (customized)" {
+		t.Errorf("ci.yml's first line is %q, want the v1.70 header", first)
 	}
 }

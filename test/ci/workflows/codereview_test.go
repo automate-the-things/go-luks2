@@ -711,8 +711,8 @@ func reviewRuns(fix map[string]string, head string, runs [][3]string) {
 // is 10 minutes, since no wait is left to budget for.
 func TestGateNeverWaitsForATwinReview(t *testing.T) {
 	cr := codeReview(t)
-	if !strings.Contains(cr, "# code-review-template: v5.14.4 ") {
-		t.Errorf("%s: not template v5.14.4", codeReviewWorkflow)
+	if !strings.Contains(cr, "# code-review-template: v5.14.5 ") {
+		t.Errorf("%s: not template v5.14.5", codeReviewWorkflow)
 	}
 	gate := regexp.MustCompile(`(?ms)^  gate:\n.*?(?:^  [a-z]|\z)`).FindString(cr)
 	if gate == "" {
@@ -1091,9 +1091,10 @@ func TestRearmJoinsTheMergeQueue(t *testing.T) {
 }
 
 // TestFreshOwnerResumeResetsAnExhaustedCount: a fresh owner-resume restarts
-// an exhausted count (v5.12.1), with needs-coordinator still on from before
-// v5.14.4 (which sets that label nowhere); the posting step takes both labels
-// off later.
+// an exhausted count (v5.12.1) at the five-round limit (v5.14.5), with
+// needs-coordinator still on from before v5.14.4, which since v5.14.5 neither
+// raises the limit nor is taken off; the posting step takes owner-resume off
+// later.
 func TestFreshOwnerResumeResetsAnExhaustedCount(t *testing.T) {
 	cr := codeReview(t)
 	i := strings.Index(cr, "          # v5.10.7: THE OWNER RESUMES.")
