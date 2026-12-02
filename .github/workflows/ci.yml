@@ -2511,7 +2511,9 @@ jobs:
   # matrix's one result: a skipped, failed or cancelled shard fails it as the
   # single job did.
   integration:
-    name: Integration [integration image] (shard ${{ matrix.shard }})   # CUSTOMIZE: sharded
+    # CUSTOMIZE: a literal name (CI Gate's contexts); GitHub suffixes each
+    # leg with its shard, "(1)" to "(3)".
+    name: Integration [integration image]
     strategy:   # CUSTOMIZE: sharded
       fail-fast: false
       matrix:

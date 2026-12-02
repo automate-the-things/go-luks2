@@ -53,8 +53,9 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 	for stage, where := range map[string]struct{ job, network string }{
 		"make lint":  {"lint", ""},
 		"make build": {"image", ""},
-		"make test":  {"image", ""},
 	} {
+		// No "make test" stage: it re-ran the default-tag unit suite the
+		// unit legs run (TestImageJobRunsNoSeparateMakeTest).
 		network := where.network
 		name := stage + " (toolchain image)"
 		jobText, jobSteps := image, steps
@@ -109,6 +110,19 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 	}
 	// The trivy image scan is in scans.yml; the job still names and leases the image.
 	itImageNamedAndLeased(t, "image", image, false)
+}
+
+// TestImageJobRunsNoSeparateMakeTest: the image job runs the default-tag unit
+// suite once, in the unit legs that write coverage-unit; a separate
+// `make test` step ran the same suite again and is gone.
+func TestImageJobRunsNoSeparateMakeTest(t *testing.T) {
+	image := job(t, readFile(t, ".github/workflows/ci.yml"), "image")
+	if _, ok := stepRun(t, image)["make test (toolchain image)"]; ok {
+		t.Error(`the image job still runs "make test (toolchain image)" besides the unit legs`)
+	}
+	if !strings.Contains(image, `CMD="make test-unit-norace UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out`) {
+		t.Error("the image job does not run the unit legs that write coverage-unit")
+	}
 }
 
 // TestCIGateIsHermetic: no ci.yml step runs a tree-independent check; scans.yml runs those, never on a PR or push. gosec runs in the lint job.
@@ -419,9 +433,16 @@ func TestIntegrationJobRunsUnderCompose(t *testing.T) {
 	if tagAt := strings.Index(run, `docker tag "$IT_LEASE_ID" "$IT_IMAGE"`); runAt < 0 || tagAt < 0 || tagAt > runAt {
 		t.Error("the integration job does not run make integration-test with the job's project and image")
 	}
+	if line, _, _ := strings.Cut(strings.TrimLeft(run[max(runAt, 0):], "\n "), "\n"); line != `make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" SHARD="$SHARD"` {
+		t.Error("the integration job does not pass its shard to make integration-test")
+	}
+	// Three shards, a matrix on SHARD, each in its own stack and artifact.
 	for _, want := range []string{
-		"IT_PROJECT: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}",
-		"ITEST_CONTAINER: go-luks2-ci-",
+		"IT_PROJECT: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-s${{ matrix.shard }}\n",
+		"ITEST_CONTAINER: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-s${{ matrix.shard }}-itest\n",
+		"      SHARD: ${{ matrix.shard }}",
+		"    strategy:   # CUSTOMIZE: sharded\n      fail-fast: false\n      matrix:\n        shard: [1, 2, 3]\n",
+		"name: coverage-integration-${{ matrix.shard }}",
 	} {
 		if !strings.Contains(it, want) {
 			t.Errorf("the integration job lacks %q", want)
@@ -432,6 +453,27 @@ func TestIntegrationJobRunsUnderCompose(t *testing.T) {
 	if !strings.Contains(teardown, "if: always()") ||
 		!strings.Contains(teardown, `-p "$IT_PROJECT" down --volumes`) {
 		t.Error("the integration job's teardown does not take the compose project down under always()")
+	}
+}
+
+// TestIntegrationCoverageGatesUnitAndEveryShard: the combined tier is gated
+// once, after the shards, over coverage-unit and all three shard profiles, in
+// the toolchain image.
+func TestIntegrationCoverageGatesUnitAndEveryShard(t *testing.T) {
+	cov := job(t, readFile(t, ".github/workflows/ci.yml"), "integration-coverage")
+	for _, need := range []string{"preflight", "image", "integration"} {
+		if !contains(needs(t, cov), need) {
+			t.Errorf("integration-coverage does not need %s", need)
+		}
+	}
+	for _, want := range []string{
+		"          name: coverage-unit\n",
+		"          pattern: coverage-integration-*\n",
+		`run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/unit/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"` + "\n",
+	} {
+		if !strings.Contains(cov, want) {
+			t.Errorf("integration-coverage lacks %q", want)
+		}
 	}
 }
 
