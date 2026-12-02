@@ -2188,10 +2188,8 @@ jobs:
           name: binaries
           path: luks-linux-*
 
-      - name: make test (toolchain image)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
-        run: make ci-toolchain-run CMD="make test"
-
+      # CUSTOMIZE (go-luks2, CI speed): no `make test` step; it ran the same
+      # default-tag unit suite the legs below run, a second time.
       # CUSTOMIZE, in place of the template's `make coverage`: the unit legs
       # run uninstrumented here and their per-package gate reads
       # coverage-floors.txt, because the raced run, with its pkg/luks2 budget,
@@ -2505,8 +2503,25 @@ jobs:
   # (TEST_STATE_DIR) is bind-mounted from the runner host and deliberately
   # persists between jobs.
   # v1.23: full tier only (CI_FULL_TIER's expression). v1.41: every PR.
+  # CUSTOMIZE (go-luks2, CI speed): three shards, a matrix on SHARD, each
+  # running one third of coverage-combined's packages (Makefile
+  # COVERAGE_INTEGRATION_SHARD1..3; every package in exactly one) and
+  # uploading its own profile. integration-coverage merges them with the
+  # image job's coverage-unit and gates the combined tier. CI Gate reads the
+  # matrix's one result: a skipped, failed or cancelled shard fails it as the
+  # single job did.
+  # CUSTOMIZE: on the self-hosted forge, where artifacts cannot travel, the
+  # matrix is one unsharded leg (shard 0, SHARD empty): its container runs
+  # every integration package and the unit suite for the combined packages
+  # and gates the combined tier where the profiles are (coverage-combined).
   integration:
+    # CUSTOMIZE: a literal name (CI Gate's contexts); GitHub suffixes each
+    # leg with its shard, "(1)" to "(3)", or "(0)" on the forge.
     name: Integration [integration image]
+    strategy:   # CUSTOMIZE: sharded on github.com, one leg on the forge
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(github.server_url == 'https://github.com' && '[1, 2, 3]' || '[0]') }}
     # v1.26: never on a draft PR, ci:full or not. v1.30: only on the guard's
     # `run` (a dispatch off main is refused).
     needs: preflight   # v1.34
@@ -2520,8 +2535,13 @@ jobs:
     timeout-minutes: 120
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      IT_PROJECT: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}
-      ITEST_CONTAINER: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-itest
+      # CUSTOMIZE: the shard in every project and container name, so the
+      # three shards on one host never share a stack.
+      IT_PROJECT: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-s${{ matrix.shard }}
+      ITEST_CONTAINER: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-s${{ matrix.shard }}-itest
+      # CUSTOMIZE: coverage-combined's shard; empty for the forge's shard 0,
+      # so coverage-combined runs every package and gates locally.
+      SHARD: ${{ matrix.shard != 0 && matrix.shard || '' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -2663,8 +2683,11 @@ jobs:
           done
 
       # The container's default command is `make coverage-combined`, so its
-      # exit status carries the combined coverage gate; the target copies the
-      # profile out and fails a container that passed without leaving one.
+      # exit status carries the shard's suite; the target copies the profile
+      # out and fails a container that passed without leaving one.
+      # CUSTOMIZE: SHARD reaches the container's make through compose run -e;
+      # integration-coverage gates the combined tier on github.com. On the
+      # forge SHARD is empty and the container gates it itself.
       - name: make integration-test (integration image)
         run: |
           . "$RUNNER_TEMP/image-lock.sh"
@@ -2672,7 +2695,7 @@ jobs:
           image_lock || exit 1
           docker tag "$IT_LEASE_ID" "$IT_IMAGE"
           image_unlock
-          make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
+          make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" SHARD="$SHARD"
 
       # compose interpolates the whole file even to take it down, and its
       # required values are set only inside the make recipe; placeholders
@@ -2690,9 +2713,105 @@ jobs:
         if: always() && github.server_url == 'https://github.com'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: coverage-integration
+          name: coverage-integration-${{ matrix.shard }}   # CUSTOMIZE: one artifact per shard
           path: coverage-integration.out
           if-no-files-found: error
+
+  # CUSTOMIZE (go-luks2, CI speed): the combined coverage gate, out of the
+  # integration container. It merges the image job's coverage-unit (the
+  # uninstrumented unit legs over every package, -covermode=atomic, so every
+  # package of COVERAGE_COMBINED_PKGS) with the three shards' integration
+  # profiles and gates them against coverage-floors.txt's combined floors in
+  # the toolchain image. The full tier, as integration; CI Gate reads it
+  # `full`, so a skip fails the gate where a skipped integration does.
+  # CUSTOMIZE: the artifacts travel only on github.com (upload-artifact v4+
+  # refuses any other server). On the forge the build, download and gate
+  # steps are skipped: the one unsharded integration leg gated the combined
+  # tier in its container, and this job passes only when that leg succeeded.
+  integration-coverage:
+    name: Integration coverage [toolchain image]
+    needs: [preflight, image, integration]
+    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    timeout-minutes: 30
+    env:
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887: the LAN addresses this runner's environment names, masked
+      # before any step that builds can print one.
+      - name: Mask the LAN addresses
+        run: make ci-mask-lan
+
+      - name: Reap stale CI stacks
+        run: make ci-reap-stacks
+
+      - name: Free runner disk
+        if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          docker image prune --all --force >/dev/null || true
+          df -h /
+
+      - name: Build the toolchain image
+        run: |
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+            done )
+          bp=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Download the unit profile
+        if: github.server_url == 'https://github.com'   # CUSTOMIZE: artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-unit
+          path: profiles/unit
+
+      - name: Download the shard profiles
+        if: github.server_url == 'https://github.com'   # CUSTOMIZE: artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: coverage-integration-*
+          path: profiles
+
+      - name: Combined coverage gate, unit and three shards (toolchain image)
+        if: github.server_url == 'https://github.com'   # CUSTOMIZE: the shards' gate
+        run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/unit/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"
+
+      # CUSTOMIZE: no artifacts on the forge; its one unsharded integration
+      # leg ran coverage-combined without SHARD, which gates unit plus
+      # integration coverage in the container.
+      - name: Combined coverage gate ran in the integration container (forge)
+        if: github.server_url != 'https://github.com'
+        env:
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+        run: |
+          echo "The forge's unsharded integration leg gated the combined tier in its container (coverage-combined without SHARD)."
+          if [ "$INTEGRATION_RESULT" != success ]; then
+            echo "::error::integration is '$INTEGRATION_RESULT', not success: the combined coverage gate did not pass"
+            exit 1
+          fi
+
+      - name: Tear down
+        if: always()
+        run: rm -f "$RUNNER_TEMP/gomodauth.env"
 
   # Soak (v1.23): the integration suite looped in the integration image until
   # SOAK_MINUTES have passed, each iteration its own compose stack, torn down
@@ -3100,7 +3219,9 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, lint, image, lint-gates, merge-check, test-race, integration, fips, soak]   # v1.34; v1.35.2 signatures.yml
+    # CUSTOMIZE (go-luks2, CI speed): integration is the three-shard matrix
+    # (one result for all three), integration-coverage its combined gate.
+    needs: [preflight, lint, image, lint-gates, merge-check, test-race, integration, integration-coverage, fips, soak]   # v1.34; v1.35.2 signatures.yml
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -3195,7 +3316,8 @@ jobs:
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           check merge-check "${{ needs.merge-check.result }}" pr
           check test-race   "${{ needs.test-race.result }}" pr
-          check integration "${{ needs.integration.result }}" full   # v1.67: the full tier
+          check integration "${{ needs.integration.result }}" full   # v1.67: the full tier; CUSTOMIZE: the three shards
+          check integration-coverage "${{ needs.integration-coverage.result }}" full   # CUSTOMIZE (go-luks2): the shards' combined gate, as integration
           check fips        "${{ needs.fips.result }}" full   # CUSTOMIZE (go-luks2): v1.67, the full tier
           check soak        "${{ needs.soak.result }}" nightly
           if [ "$BAD" -ne 0 ]; then
