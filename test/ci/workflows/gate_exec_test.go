@@ -17,19 +17,21 @@ import (
 
 var needsResult = regexp.MustCompile(`\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\}`)
 
-// gateScript returns the CI Gate's run script as written in ci.yml, with each
-// `${{ needs.<job>.result }}` replaced by results[job]. It fails the test when
+// gateScript returns the run script of CI Gate's `Fail closed on any
+// non-success` step as written in ci.yml (ci-template v1.70: the gate's
+// other step, `Report a held run (v1.70)`, is TestCIGateReportsAHeldRun's),
+// with each `${{ needs.<job>.result }}` replaced by results[job]. It fails the test when
 // the script is missing, names a job results lacks, leaves a job of results
 // unread, or keeps any other `${{ … }}` expression: a gate the test cannot run
 // in full is a gate the test cannot fail.
 func gateScript(t *testing.T, results map[string]string) string {
 	t.Helper()
-	lines := strings.Split(job(t, readFile(t, ".github/workflows/ci.yml"), "ci-gate"), "\n")
+	lines := strings.Split(stepBlock(t, job(t, readFile(t, ".github/workflows/ci.yml"), "ci-gate"), gateFailClosedStep), "\n")
 	start, indent := -1, 0
 	for i, l := range lines {
 		if strings.TrimSpace(l) == "run: |" {
 			if start >= 0 {
-				t.Fatal("CI Gate has more than one run block")
+				t.Fatal("CI Gate's fail-closed step has more than one run block")
 			}
 			start, indent = i+1, len(l)-len(strings.TrimLeft(l, " "))
 		}
@@ -90,7 +92,8 @@ func runGateDraft(t *testing.T, script, fullTier, nightly, draft string) (int, s
 
 // gateEnvDefaults are the preflight values an ordinary run hands CI Gate
 // (ci-template v1.29.3, v1.30): not a schedule run, the guard's `run`, no
-// proof, not a docs-only PR, and lint-gates selected.
+// proof, not a docs-only PR and lint-gates selected. Since v1.70 the step
+// reads neither PULL nor HOLD_REASON.
 var gateEnvDefaults = map[string]string{
 	"SCHEDULE":       "false",
 	"SCHEDULE_GUARD": "run",
@@ -104,22 +107,31 @@ var gateEnvDefaults = map[string]string{
 // returns its exit status and output.
 func runGateEnv(t *testing.T, script, fullTier, nightly, draft string, env map[string]string) (int, string) {
 	t.Helper()
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatalf("bash is required to run the CI Gate: %v", err)
-	}
-	path := filepath.Join(t.TempDir(), "gate.sh")
-	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(bash, "--noprofile", "--norc", "-eo", "pipefail", path) // #nosec G204 -- bash from PATH on a script this test wrote
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "FULL_TIER=" + fullTier, "NIGHTLY=" + nightly, "DRAFT=" + draft}
+	vars := []string{"FULL_TIER=" + fullTier, "NIGHTLY=" + nightly, "DRAFT=" + draft}
 	for k, v := range gateEnvDefaults {
 		if o, ok := env[k]; ok {
 			v = o
 		}
-		cmd.Env = append(cmd.Env, k+"="+v)
+		vars = append(vars, k+"="+v)
 	}
+	return runStepScript(t, script, vars)
+}
+
+// runStepScript executes a step's script the way the runner does (bash -e
+// with pipefail), with PATH and vars as its only environment, and returns its
+// exit status and output.
+func runStepScript(t *testing.T, script string, vars []string) (int, string) {
+	t.Helper()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is required to run a step script: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "step.sh")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bash, "--noprofile", "--norc", "-eo", "pipefail", path) // #nosec G204 -- bash from PATH on a script this test wrote
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, vars...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err = cmd.Run()
@@ -130,7 +142,7 @@ func runGateEnv(t *testing.T, script, fullTier, nightly, draft string, env map[s
 	case errors.As(err, &exit):
 		return exit.ExitCode(), out.String()
 	default:
-		t.Fatalf("running the CI Gate: %v", err)
+		t.Fatalf("running a step script: %v", err)
 		return -1, ""
 	}
 }
@@ -153,13 +165,15 @@ func TestCIGateScriptDecides(t *testing.T) {
 		cases = append(cases, gateCase{name: "all success/FULL_TIER=" + ft, fullTier: ft, wantLine: "CI gate passed."})
 	}
 	cases = append(cases, gateCase{name: "all success/NIGHTLY=true", fullTier: "true", nightly: "true", wantLine: "CI gate passed."})
-	// Integration and FIPS run on every code PR; only a docs-only PR excuses their skip.
+	// A docs-only PR excuses the image job's skip; integration and FIPS are the
+	// full tier (v1.67), which a docs-only PR never selects (ci:full turns the
+	// docs-only scope off).
 	allCodeSkipped := map[string]string{}
 	for _, j := range append(append(append([]string{}, fullTier...), codeTier...), nightlyTier...) {
 		allCodeSkipped[j] = "skipped"
 	}
 	cases = append(cases,
-		gateCase{name: "code tier skipped/docs-only", fullTier: "true", results: allCodeSkipped, env: map[string]string{"DOCS_ONLY": "true"}, wantLine: "CI gate passed."},
+		gateCase{name: "code tier skipped/docs-only", fullTier: "false", results: allCodeSkipped, env: map[string]string{"DOCS_ONLY": "true"}, wantLine: "CI gate passed."},
 		gateCase{name: "code tier skipped/FULL_TIER=false", fullTier: "false", results: allCodeSkipped, wantExit: 1, wantLine: "FAIL " + codeTier[0] + " (skipped)"},
 		gateCase{name: "code tier skipped/FULL_TIER=true", fullTier: "true", results: allCodeSkipped, wantExit: 1, wantLine: "FAIL " + codeTier[0] + " (skipped)"},
 	)
@@ -250,6 +264,85 @@ func TestCIGateScriptDecides(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The two steps of CI Gate (ci-template v1.70) and their conditions.
+const (
+	gateHeldStep       = "Report a held run (v1.70)"
+	gateHeldIf         = "${{ github.event_name == 'pull_request' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' }}"
+	gateFailClosedStep = "Fail closed on any non-success"
+	gateFailClosedIf   = "${{ steps.held.outcome == 'skipped' }}"
+)
+
+// TestCIGateReportsAHeldRun (ci-template v1.70): CI Gate's first step,
+// `Report a held run (v1.70)`, runs only on a pull_request run whose
+// preflight succeeded with verdict `held` (a draft, a conflict with the base
+// or the needs-owner label). It prints the HELD reason and passes only when
+// CI_MERGE_QUEUE is `true`, the merge queue's run guarding main; otherwise it
+// fails, so an approved PR with a hold never merges with no job run. The
+// fail-closed step runs only when the held step skipped and has no held
+// branch: a `held` verdict reaching it fails on its skipped jobs.
+func TestCIGateReportsAHeldRun(t *testing.T) {
+	gate := job(t, readFile(t, ".github/workflows/ci.yml"), "ci-gate")
+	held := stepBlock(t, gate, gateHeldStep)
+	if !strings.Contains(held, "\n        id: held\n") {
+		t.Errorf("%q has no `id: held`, which the fail-closed step's if reads", gateHeldStep)
+	}
+	if !strings.Contains(held, "\n        if: "+gateHeldIf+"\n") {
+		t.Errorf("%q does not run on exactly if %s", gateHeldStep, gateHeldIf)
+	}
+	for _, env := range []string{"HOLD_REASON: ${{ needs.preflight.outputs.hold }}", "MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}"} {
+		if !strings.Contains(held, "\n          "+env+"\n") {
+			t.Errorf("%q lacks env %s", gateHeldStep, env)
+		}
+	}
+	if !strings.Contains(stepBlock(t, gate, gateFailClosedStep), "\n        if: "+gateFailClosedIf+"   # v1.70\n") {
+		t.Errorf("%q does not run on exactly if %s", gateFailClosedStep, gateFailClosedIf)
+	}
+	if strings.Index(gate, "- name: "+gateHeldStep) > strings.Index(gate, "- name: "+gateFailClosedStep) {
+		t.Errorf("%q is not CI Gate's step before %q", gateHeldStep, gateFailClosedStep)
+	}
+
+	script := runScript(t, held)
+	for _, c := range []struct {
+		queue    string
+		wantExit int
+		want     string
+	}{
+		{"true", 0, "the merge queue's run builds this PR"},
+		{"", 1, "CI Gate is not success"},
+		{"false", 1, "CI Gate is not success"},
+	} {
+		code, out := runHeldStep(t, script, map[string]string{"HOLD_REASON": "label needs-owner", "MERGE_QUEUE": c.queue})
+		if code != c.wantExit || !strings.HasPrefix(strings.TrimSpace(out), "HELD label needs-owner:") || !strings.Contains(out, c.want) {
+			t.Errorf("a held run with CI_MERGE_QUEUE %q: exit %d, output %q; want exit %d, a HELD line naming the hold and %q", c.queue, code, out, c.wantExit, c.want)
+		}
+	}
+	if code, out := runHeldStep(t, script, map[string]string{"MERGE_QUEUE": "true"}); code != 0 || !strings.HasPrefix(strings.TrimSpace(out), "HELD held by preflight:") {
+		t.Errorf("a held run with no reason: exit %d, output %q; want exit 0 and `HELD held by preflight:`", code, out)
+	}
+
+	skipped := map[string]string{}
+	for _, j := range allJobs() {
+		skipped[j] = "skipped"
+	}
+	skipped["preflight"] = "success"
+	for _, draft := range []string{"false", "true"} {
+		code, out := runGateEnv(t, gateScript(t, skipped), "false", "false", draft, map[string]string{"SCHEDULE_GUARD": "held"})
+		if code == 0 || strings.Contains(out, "HELD") {
+			t.Errorf("a held verdict reaching the fail-closed step (draft %s): exit %d, output %q; want a failure and no HELD line", draft, code, out)
+		}
+	}
+}
+
+// runHeldStep runs the held step's script with env as its environment.
+func runHeldStep(t *testing.T, script string, env map[string]string) (int, string) {
+	t.Helper()
+	var vars []string
+	for k, v := range env {
+		vars = append(vars, k+"="+v)
+	}
+	return runStepScript(t, script, vars)
 }
 
 // allJobs is every job CI Gate needs, over every tier.

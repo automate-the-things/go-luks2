@@ -305,23 +305,27 @@ func TestPreflightRunsOnTemplateForm(t *testing.T) {
 // its outputs `runner` and `runner_docker` are every other job's runs-on.
 const balancedPoolStep = "Balanced runner pool (ruling 1137)"
 
-// balancedPoolSHA256 is the SHA-256 of the v1.66 template's step body (the
+// balancedPoolSHA256 is the SHA-256 of the v1.70 template's step body (the
 // text after its `- name:` line up to the next step), byte for byte, v1.59's
 // short listing included: a listing short of its total_count is a lower
-// bound, named in SHORT with a notice, and the choice still uses it. A change
-// to the step is a template bump, made with this pin.
-const balancedPoolSHA256 = "435358d02db0841e6a6632f0dc0638915378ed7e57ff50c502afa14f08f3b3cf"
+// bound, named in SHORT with a notice, and the choice still uses it. v1.67
+// adds the held run's `if:`; v1.68 makes CI_QUEUE_RUNNER_LABEL replace each
+// self-hosted list on a merge_group run only (v1.69 and v1.70 leave the step
+// as v1.68 has it). A change to the step is a template bump, made with this
+// pin.
+const balancedPoolSHA256 = "36505e7310c7cee50568677b4ae4dc65db885d9e00c734879407d934788f6072"
 
-// runnerSelectTests is ci-template v1.66's testdata/runner-select-tests.py,
-// the template file verbatim (v1.66 ships it with no #! line); its parts
+// runnerSelectTests is ci-template v1.70's testdata/runner-select-tests.py,
+// the template file verbatim (shipped with no #! line since v1.66); its parts
 // cover the balance, the main-only runners, the public-repository wait
-// overflow and the v1.66 merge_group placement. runnerSelectTestsSHA256 pins
+// overflow, the v1.66 merge_group placement and the v1.68 queue runner label
+// (part Q). runnerSelectTestsSHA256 pins
 // the whole file. It
 // reads the step out of the ci.yml in its parent directory and runs it
 // against a fake Actions API.
 const (
 	runnerSelectTests       = "test/ci/workflows/testdata/runner-select-tests.py"
-	runnerSelectTestsSHA256 = "42b71c1313ec96bdc6bad23d1a96dc8ad9fde4a2ea3cd2c4878c3fdf81455e12"
+	runnerSelectTestsSHA256 = "bef29d75d309b57de2dec0ed33374a36e6c099ffb64959b5bee50bf6973e902d"
 )
 
 func sha256Hex(s string) string {
@@ -331,7 +335,7 @@ func sha256Hex(s string) string {
 
 // TestBalancedRunnerPoolStepIsTheTemplates: preflight holds v1.64's
 // `Balanced runner pool` step once, its body the template's byte for byte
-// (v1.66, balancedPoolSHA256),
+// (v1.70, balancedPoolSHA256),
 // and outputs what it picks as `runner` and `runner_docker`; v1.48's
 // overflow step and its env limits are gone.
 func TestBalancedRunnerPoolStepIsTheTemplates(t *testing.T) {
@@ -341,7 +345,7 @@ func TestBalancedRunnerPoolStepIsTheTemplates(t *testing.T) {
 	}
 	body := stepBody(t, balancedPoolStep)
 	if got := sha256Hex(body); got != balancedPoolSHA256 {
-		t.Errorf("the %q step body drifted from ci-template v1.66: sha256 %s, want %s", balancedPoolStep, got, balancedPoolSHA256)
+		t.Errorf("the %q step body drifted from ci-template v1.70: sha256 %s, want %s", balancedPoolStep, got, balancedPoolSHA256)
 	}
 	if !strings.HasPrefix(body, "        id: runner\n") {
 		t.Errorf("the %q step's id is not `runner`", balancedPoolStep)
@@ -364,11 +368,11 @@ func TestBalancedRunnerPoolStepIsTheTemplates(t *testing.T) {
 
 // TestRunnerSelectTestsPassOnTheStep runs the template test data against ci.yml's step; it skips without python3 and bash.
 func TestRunnerSelectTestsPassOnTheStep(t *testing.T) {
-	// The template ships the file with no #! line (v1.66), so testdata holds
+	// The template ships the file with no #! line (since v1.66), so testdata holds
 	// it verbatim and runnerSelectTestsSHA256 pins it.
 	data := readFile(t, runnerSelectTests)
 	if got := sha256Hex(data); got != runnerSelectTestsSHA256 {
-		t.Fatalf("%s is not ci-template v1.66's runner-select-tests.py: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
+		t.Fatalf("%s is not ci-template v1.70's runner-select-tests.py: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {

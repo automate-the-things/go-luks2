@@ -711,8 +711,8 @@ func reviewRuns(fix map[string]string, head string, runs [][3]string) {
 // is 10 minutes, since no wait is left to budget for.
 func TestGateNeverWaitsForATwinReview(t *testing.T) {
 	cr := codeReview(t)
-	if !strings.Contains(cr, "# code-review-template: v5.14.3 ") {
-		t.Errorf("%s: not template v5.14.3", codeReviewWorkflow)
+	if !strings.Contains(cr, "# code-review-template: v5.14.5 ") {
+		t.Errorf("%s: not template v5.14.5", codeReviewWorkflow)
 	}
 	gate := regexp.MustCompile(`(?ms)^  gate:\n.*?(?:^  [a-z]|\z)`).FindString(cr)
 	if gate == "" {
@@ -1025,33 +1025,39 @@ func runRearmQueue(t *testing.T, labels, base, queue string) (int, string, []str
 
 // A go-luks2 local fix pending upstream (template v5.12.18): a PR retargeted
 // after its review is neither armed nor merged.
-// TestRearmNeverArmsAHeldPullRequest: a PR carrying a hold label
-// (do-not-finish, needs-owner, needs-coordinator) is neither armed nor
-// merged, and the step ends green (v5.12.16); with no hold it goes on (here
-// GitHub reads it clean, so it squash-merges at the approved head). A
-// retargeted PR is refused by the gate (TestGateRefusesARetargetedPullRequest).
+// TestRearmNeverArmsAHeldPullRequest: a PR carrying the hold label
+// needs-owner is neither armed nor merged, and the step ends green (v5.12.16;
+// since v5.14.4 needs-owner is the only hold); with no hold, and with
+// do-not-finish or needs-coordinator, which hold nothing since v5.14.4, it
+// goes on (here GitHub reads it clean, so it squash-merges at the approved
+// head). A retargeted PR is refused by the gate
+// (TestGateRefusesARetargetedPullRequest).
 func TestRearmNeverArmsAHeldPullRequest(t *testing.T) {
-	for _, hold := range []string{"do-not-finish", "needs-owner", "needs-coordinator"} {
-		code, out, calls := runRearm(t, `[{"name":"code-review"},{"name":"`+hold+`"}]`)
-		for _, c := range calls {
-			if !strings.HasPrefix(c, "GET_") {
-				t.Errorf("%s: the step made a write call %s\n%s", hold, c, out)
-			}
-		}
-		if code != 0 || !strings.Contains(out, "auto-merge is not armed") {
-			t.Errorf("%s: want a green step that leaves the PR unarmed, got exit %d:\n%s", hold, code, out)
+	code, out, calls := runRearm(t, `[{"name":"code-review"},{"name":"needs-owner"}]`)
+	for _, c := range calls {
+		if !strings.HasPrefix(c, "GET_") {
+			t.Errorf("needs-owner: the step made a write call %s\n%s", c, out)
 		}
 	}
+	if code != 0 || !strings.Contains(out, "auto-merge is not armed") {
+		t.Errorf("needs-owner: want a green step that leaves the PR unarmed, got exit %d:\n%s", code, out)
+	}
 
-	code, out, calls := runRearm(t, `[{"name":"code-review"}]`)
 	want := []string{
 		"GET_https://api.example/repos/o/r/pulls/7",
 		"POST_https://api.example/graphql",
 		"POST_https://api.example/graphql", // v5.14.1: the base branch's merge queue, none here
 		"PUT_https://api.example/repos/o/r/pulls/7/merge",
 	}
-	if code != 0 || strings.Join(calls, " ") != strings.Join(want, " ") || !strings.Contains(out, "squash-merged") {
-		t.Errorf("no hold: want exit 0, calls %v and a squash merge; got exit %d, calls %v:\n%s", want, code, calls, out)
+	for _, labels := range []string{
+		`[{"name":"code-review"}]`,
+		`[{"name":"code-review"},{"name":"do-not-finish"}]`,
+		`[{"name":"code-review"},{"name":"needs-coordinator"}]`,
+	} {
+		code, out, calls := runRearm(t, labels)
+		if code != 0 || strings.Join(calls, " ") != strings.Join(want, " ") || !strings.Contains(out, "squash-merged") {
+			t.Errorf("labels %s: want exit 0, calls %v and a squash merge; got exit %d, calls %v:\n%s", labels, want, code, calls, out)
+		}
 	}
 }
 
@@ -1084,9 +1090,11 @@ func TestRearmJoinsTheMergeQueue(t *testing.T) {
 	}
 }
 
-// TestFreshOwnerResumeResetsAnExhaustedCount: an exhausted review keeps
-// needs-coordinator, so a fresh owner-resume restarts the count with that
-// label still on (v5.12.1); the posting step takes both labels off later.
+// TestFreshOwnerResumeResetsAnExhaustedCount: a fresh owner-resume restarts
+// an exhausted count (v5.12.1) at the five-round limit (v5.14.5), with
+// needs-coordinator still on from before v5.14.4, which since v5.14.5 neither
+// raises the limit nor is taken off; the posting step takes owner-resume off
+// later.
 func TestFreshOwnerResumeResetsAnExhaustedCount(t *testing.T) {
 	cr := codeReview(t)
 	i := strings.Index(cr, "          # v5.10.7: THE OWNER RESUMES.")
