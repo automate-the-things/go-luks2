@@ -28,7 +28,10 @@ const (
 	// pullJobIf is a pull-request-only job's (go-luks2 CI speed: Merged
 	// Tree): prJobIf on a pull_request event, skipped on push, merge_group,
 	// schedule and workflow_dispatch; CI Gate reads it `pull`.
-	pullJobIf   = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && " + guardRun + " }}"
+	pullJobIf = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && " + guardRun + " }}"
+	// diffJobIf is a diff job's (ci-template v1.80 gitleaks): pull_request
+	// and merge_group only, never on a draft.
+	diffJobIf   = "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && " + guardRun + " }}"
 	codeJobIf   = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
 	scopedJobIf = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.lint_gates != 'false' }}"
 	fullJobIf   = "${{ " + fullJobCond + " }}"
@@ -63,10 +66,16 @@ func TestDraftPullRequestSkipsEveryJobButTheGate(t *testing.T) {
 		}
 		text := job(t, ci, id)
 		cond := jobIfOf(t, text)
+		if contains(mqProofJobs, id) {
+			// v1.80: the merge queue proof term; TestCIGateTiersMatchTheJobs pins it.
+			cond = strings.Replace(cond, mqSkipTerm(id), "", 1)
+		}
 		want := prJobIf
 		switch {
 		case id == "preflight":
 			want = preflightIf
+		case contains(diffTier, id):
+			want = diffJobIf
 		case contains(nightlyTier, id):
 			// Soak runs on dispatch only: no pull request, so no draft.
 			want = nightlyJobIf
@@ -197,7 +206,7 @@ func TestLintGatesJob(t *testing.T) {
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.79 (customized)" {
-		t.Errorf("ci.yml's first line is %q, want the v1.79 header", first)
+	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.80 (customized)" {
+		t.Errorf("ci.yml's first line is %q, want the v1.80 header", first)
 	}
 }

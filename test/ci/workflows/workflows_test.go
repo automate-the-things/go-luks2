@@ -37,6 +37,7 @@ func readFile(t *testing.T, rel string) string {
 	return string(b)
 }
 
+// fileExists reports whether rel names a regular file in this repository.
 // workflowFiles lists every workflow present in the tree. A list without every
 // published workflow fails, so it is never empty: a check over no files passes
 // for nothing.
@@ -67,7 +68,9 @@ var (
 	usesLine = regexp.MustCompile(`^\s*(?:-\s+)?uses:\s*(.*)$`)
 	// owner/repo[/path]@<40 hex> # <tag>. The tag in the comment is what a
 	// reader and an updater need; the SHA is what the runner fetches.
-	pinnedUses = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}\s+#\s+v\d[\w.-]*$`)
+	// localWorkflowUses is a call of a reusable workflow in this repository.
+	localWorkflowUses = regexp.MustCompile(`^\./\.github/workflows/([A-Za-z0-9_-]+\.ya?ml)$`)
+	pinnedUses        = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}\s+#\s+v\d[\w.-]*$`)
 )
 
 // TestEveryActionIsPinnedToACommit: a tag or branch can move; a commit id cannot.
@@ -80,6 +83,15 @@ func TestEveryActionIsPinnedToACommit(t *testing.T) {
 				continue
 			}
 			seen++
+			if local := localWorkflowUses.FindStringSubmatch(strings.TrimSpace(m[1])); local != nil {
+				// v1.80 (nightly v1.13): a reusable workflow of this repository is
+				// pinned by the commit that calls it; it must be in this tree,
+				// unless a strip-at-publish rule removes it (readUnlessStripped).
+				if _, present := readUnlessStripped(t, ".github/workflows/"+local[1]); !present {
+					t.Logf("%s:%d: %s is stripped at publish", filepath.Base(path), i+1, m[1])
+				}
+				continue
+			}
 			if !pinnedUses.MatchString(strings.TrimSpace(m[1])) {
 				t.Errorf("%s:%d: %q is not pinned as owner/repo@<full commit sha> # <tag>",
 					filepath.Base(path), i+1, strings.TrimSpace(m[1]))

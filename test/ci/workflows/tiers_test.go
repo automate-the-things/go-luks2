@@ -33,7 +33,24 @@ var (
 	// coverage and carries integration's tier.
 	fullTier    = []string{"fips", "integration", "integration-coverage"}
 	nightlyTier = []string{"soak"}
+	// diffTier runs on pull_request and merge_group only (diffJobIf,
+	// ci-template v1.80's gitleaks); a skip on any other event passes CI
+	// Gate (`diff`).
+	diffTier = []string{"gitleaks"}
+	// mqProofJobs are the jobs a merge_group run skips when a green
+	// pull_request run of the same tree proved them (ci-template v1.80): each
+	// carries mqSkipTerm with its own id, and preflight's MQ_PROOF_JOBS names
+	// each once. go-luks2 has no lint-gates job (Lint Gates are steps of
+	// lint) and adds integration-coverage, which needs the integration
+	// shards; test-race, fips and merge-check are never proven.
+	mqProofJobs = []string{"lint", "image", "template-harness", "integration", "integration-coverage", "gitleaks"}
 )
+
+// mqSkipTerm is the `if:` term by which a merge_group run skips job id on
+// a green pull_request run of the same tree (ci-template v1.80).
+func mqSkipTerm(id string) string {
+	return " && !contains(needs.preflight.outputs.mq_skip, '," + id + ",')"
+}
 
 var (
 	jobIf = regexp.MustCompile(`(?m)^    if: (.*)$`)
@@ -232,7 +249,7 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 		if id == "preflight" && len(got) == 1 && isPreflightTemplateRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
 			continue // v1.76: ubuntu-latest on every event
 		}
-		if id == "template-harness" && len(got) == 1 && isTemplateHarnessRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
+		if (id == "template-harness" || id == "gitleaks") && len(got) == 1 && isTemplateHarnessRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
 			continue // v1.78: ubuntu-latest (python3) on every event
 		}
 		if len(got) != 1 || got[0][1] != selectRunsOn(id)+selectRunsOnNote {
@@ -330,15 +347,20 @@ func isPreflightTemplateRunsOn(t *testing.T, path, workflow, value string) bool 
 }
 
 // isTemplateHarnessRunsOn reports whether value is ci-template v1.78's
-// template-harness runs-on, held once in ci.yml and by that job: its
+// template-harness runs-on or v1.80's gitleaks one (the same expression),
+// each held once in ci.yml and by its own job: its
 // off-github.com arm names `batch`, which a job on github.com never takes.
 func isTemplateHarnessRunsOn(t *testing.T, path, workflow, value string) bool {
 	t.Helper()
-	if path != ".github/workflows/ci.yml" || value != templateHarnessRunsOnV178 {
+	if path != ".github/workflows/ci.yml" {
+		return false
+	}
+	id := map[string]string{templateHarnessRunsOnV178: "template-harness", gitleaksRunsOnV180: "gitleaks"}[value]
+	if id == "" {
 		return false
 	}
 	line := "    runs-on: " + value + "\n"
-	return strings.Count(workflow, line) == 1 && strings.Contains(job(t, workflow, "template-harness"), line)
+	return strings.Count(workflow, line) == 1 && strings.Contains(job(t, workflow, id), line)
 }
 
 // serverURLArms matches a runs-on value choosing its label by forge: github.com first, Gitea second.
@@ -545,7 +567,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	}
 	gateNeeds := needs(t, gate)
 
-	var pr, pull, code, scoped, full, nightly []string
+	var pr, pull, code, scoped, full, nightly, diff, proven []string
 	for _, id := range jobIDs(t, ci) {
 		text := job(t, ci, id)
 		if id == "ci-gate" {
@@ -555,7 +577,16 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 			t.Errorf("job %s is named %q; CI Gate is the only gate", id, m[1])
 		}
 		want := "pr"
-		switch cond := jobIfOf(t, text); cond {
+		cond := jobIfOf(t, text)
+		if strings.Contains(cond, "mq_skip") {
+			// v1.80: the merge queue proof term, once and with the job's own id.
+			if strings.Count(cond, "mq_skip") != 1 || !strings.Contains(cond, mqSkipTerm(id)) {
+				t.Errorf("job %s reads mq_skip other than by %q", id, mqSkipTerm(id))
+			}
+			proven = append(proven, id)
+			cond = strings.Replace(cond, mqSkipTerm(id), "", 1)
+		}
+		switch cond {
 		case fullJobIf, integrationJobIf:
 			want = "full"
 			full = append(full, id)
@@ -571,6 +602,9 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		case pullJobIf:
 			want = "pull"
 			pull = append(pull, id)
+		case diffJobIf:
+			want = "diff"
+			diff = append(diff, id)
 		case preflightIf, prJobIf:
 			pr = append(pr, id)
 		default:
@@ -613,6 +647,26 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	}
 	if !sameSet(nightly, nightlyTier) {
 		t.Errorf("the nightly tier is %v, want %v", nightly, nightlyTier)
+	}
+	if !sameSet(diff, diffTier) {
+		t.Errorf("the diff tier is %v, want %v", diff, diffTier)
+	}
+	if m := regexp.MustCompile(`(?m)^          DIFF_EVENT: (.*)$`).FindStringSubmatch(gate); m == nil || m[1] != "${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}" {
+		t.Error("CI Gate's DIFF_EVENT is not pull_request or merge_group: a diff job's skip would pass where it must run")
+	}
+	if !sameSet(proven, mqProofJobs) {
+		t.Errorf("the jobs a merge queue proof skips are %v, want %v", proven, mqProofJobs)
+	}
+	pre := job(t, ci, "preflight")
+	for _, id := range mqProofJobs {
+		if n := len(regexp.MustCompile(`(?m)^            `+regexp.QuoteMeta(id)+`=\S`).FindAllString(pre, -1)); n != 1 {
+			t.Errorf("preflight's MQ_PROOF_JOBS names %s %d times, want 1", id, n)
+		}
+	}
+	for _, id := range []string{"test-race", "fips", "merge-check"} {
+		if strings.Contains(pre, "            "+id+"=") {
+			t.Errorf("MQ_PROOF_JOBS names %s, which the merge queue must always run", id)
+		}
 	}
 	// A full-tier job may need a PR-tier job; never the other way round.
 	for _, j := range append(append(append(append([]string{}, prTier...), pullTier...), codeTier...), scopedTier...) {
