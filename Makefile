@@ -771,7 +771,7 @@ gosec: ## Run gosec security scanner
 		echo "$(COLOR_YELLOW)⚠ gosec not installed, skipping...$(COLOR_RESET)"; \
 		echo "  Install, the way the devcontainer image builds it:"; \
 		echo "    d=\$$(mktemp -d) && cd \"\$$d\" && go mod init gosec-build &&"; \
-		echo "    go get github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) golang.org/x/tools@$(XTOOLS_VERSION) &&"; \
+		echo "    go get github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) golang.org/x/tools@$(XTOOLS_VERSION) golang.org/x/net@$(GOSEC_XNET_VERSION) &&"; \
 		echo "    go install -ldflags \"-X main.Version=$(GOSEC_VERSION)\" github.com/securego/gosec/v2/cmd/gosec"; \
 		echo "  (a throwaway module, because the x/tools gosec's go.mod names cannot"; \
 		echo "   read the export data this Go writes; and the -ldflags are REQUIRED:"; \
