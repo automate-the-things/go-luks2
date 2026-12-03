@@ -80,7 +80,7 @@ Status is one of shipped, in progress, planned or future.
 | wipe | shipped | Crypto-erase destroys the header copies and keyslots; full-device sanitization overwrites the device. They are two separate calls, not one call with a mode flag. See [architecture](wipe/architecture.md). | [docs/wipe/](wipe/) |
 | fips | shipped | Run under the Go Cryptographic Module in FIPS 140-3 mode; refuse Argon2 and SHA-1 keyslots in FIPS mode and never write SHA-1; import an existing volume onto approved KDFs with `MigrateToFIPS`. See [architecture](fips/architecture.md). | [docs/fips/](fips/) |
 | cryptsetup-interop | shipped | The format is cryptsetup's, and interop runs both ways; a stricter check never stops a cryptsetup-written volume from opening; the measured two-way interop matrix. See [architecture](cryptsetup-interop/architecture.md). | [docs/cryptsetup-interop/](cryptsetup-interop/) |
-| release | in progress | Publish the project to its public mirror as the archive export of a signed, annotated release tag; the published tree carries no fleet value and no internal-only file; versions follow the [versioning policy](README.md#versioning-policy). See [Release criteria](#release-criteria). Row issue #533. | [docs/release/](release/) |
+| release | in progress | Publish the project to its public mirror as the archive export of a signed, annotated release tag; the published tree carries no fleet value and no internal-only file; versions follow the [versioning policy](README.md#versioning-policy). The public release is a release candidate, published to the public mirror only (owner decision on #533). See [Release criteria](#release-criteria). Row issue #533. | [docs/release/](release/) |
 | maintenance | standing | Dependency updates (Dependabot and manual) and CI-configuration changes (`ci.yml` template adoptions, workflow fixes) are worked on `row/503-maintenance` and land as pull requests from that branch, so no such change sits on a branch outside a row. The row stays open and carries no dev-complete milestone, so it never gates a release. [#503](../../issues/503). | none |
 
 ## Interfaces
@@ -100,8 +100,10 @@ The dev-complete milestone (M7) closes when every item in the first list
 below is true. Until go-trusted-platform is dev complete too, only `-alpha`
 tags are cut; an `-rc.N` is cut only if something needs one, and the
 release-candidate tags already cut stay as they are. Release candidates,
-staging and the release come after, in the second list: `v1.0.0` is cut after
-the release candidate, once every item in both lists is true.
+staging and the release come after, in the second list. The public release is
+a release candidate, `v1.0.3-rc.N`, not `v1.0.0`: there is no v1 of go-luks2
+before go-trusted-platform has its v1 (owner decision, recorded on #533). It
+is published once every item in both lists is true.
 
 Dev complete:
 
@@ -140,13 +142,15 @@ Dev complete:
 After dev complete, once go-trusted-platform is dev complete:
 
 - The API is stable: the `pkg/` exports named in the feature folders do not
-  change before `v1.0.0`. Nothing is frozen before the release candidate.
-  Open.
+  change before the published release candidate. Nothing is frozen before
+  the release candidate. Open.
 
 - A release candidate is tagged and checked from a consumer's point of view
   after the tag exists. Open.
-- go-enclave has a final release, pinned here before `v1.0.0`. Open, outside
-  this repository.
-- The joint staging run has passed. Open, run by the owner.
+- go-enclave has a final release, pinned here before the release candidate
+  is published. Open, outside this repository.
+- The joint staging run on the release candidate has passed, and its pass is
+  recorded on #533. Open, run by the owner.
 - The owner has approved the publish to the public mirror and chosen the
-  public version. Open, owner-gated.
+  public version: the release candidate, published only to the public
+  mirror. Done, recorded on #533.
