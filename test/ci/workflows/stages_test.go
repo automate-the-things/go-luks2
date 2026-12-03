@@ -140,7 +140,7 @@ func TestImageJobRunsNoSeparateMakeTest(t *testing.T) {
 	}
 }
 
-// TestCIGateIsHermetic: no ci.yml step runs a tree-independent check; scans.yml runs those, never on a PR or push. gosec runs in the lint job.
+// TestCIGateIsHermetic: no ci.yml step runs a tree-independent check; scans.yml runs those, never on a PR or push. From v1.80 gosec and govulncheck run there too.
 func TestCIGateIsHermetic(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	for _, advisory := range []string{"make deps-check", "make security", "trivy image"} {
@@ -148,9 +148,16 @@ func TestCIGateIsHermetic(t *testing.T) {
 			t.Errorf("ci.yml runs %q; ci-template v1.42 runs it in scans.yml only", advisory)
 		}
 	}
-	gosec := stepBlock(t, job(t, ci, "lint"), "make gosec (toolchain image)")
-	if strings.Contains(gosec, "CI_FULL_TIER") {
-		t.Errorf("the gosec step depends on the tier; v1.42 runs it on every tier:\n%s", gosec)
+	// v1.80: gosec and govulncheck leave the pull request; make security in
+	// scans.yml (called by nightly.yml) runs both on main every night.
+	lintRuns := stripComments(job(t, ci, "lint"))
+	for _, scan := range []string{"make gosec", "make govulncheck", "govulncheck ./"} {
+		if strings.Contains(lintRuns, scan) {
+			t.Errorf("the lint job runs %q; ci-template v1.80 runs it nightly in scans.yml", scan)
+		}
+	}
+	if !strings.Contains(readFile(t, "Makefile"), "security: gosec govulncheck") {
+		t.Error("make security no longer runs gosec and govulncheck; v1.80 relies on it for the nightly scan")
 	}
 	scans := scansWorkflow(t)
 	if regexp.MustCompile(`(?m)^  (pull_request|pull_request_target|push):`).MatchString(scans) {
@@ -387,12 +394,12 @@ func TestImageJobCarriesTheChecksThatLeftTheRunner(t *testing.T) {
 			t.Errorf("ci.yml still carries %q", ban)
 		}
 	}
-	// The pin assertion runs before the lint and gosec it vouches for. From
+	// The pin assertion runs before the lint it vouches for. From
 	// v1.42 make security runs in scans.yml, in a toolchain image built from
 	// the same pin file.
 	pins := strings.Index(lint, "name: Require the analysis tools")
-	if pins < 0 || pins > strings.Index(lint, "name: make lint") || pins > strings.Index(lint, "name: make gosec") {
-		t.Error("the tool pins are not asserted before make lint and make gosec run")
+	if pins < 0 || pins > strings.Index(lint, "name: make lint") {
+		t.Error("the tool pins are not asserted before make lint runs")
 	}
 	mk := readFile(t, "Makefile")
 	for _, want := range []string{"VET_32BIT_ARCHES := 386 arm", "GOOS=linux GOARCH=$$arch $(GO) vet ./...", "LINUX_ARCHES := amd64 arm64"} {
@@ -565,8 +572,8 @@ const cacheClass = `CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.e
 // same way -- names the cache class the recipe mounts its volumes under.
 func TestToolchainStagesCacheByTrustClass(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if !strings.HasPrefix(ci, "# ci-template: v1.79 (customized)\n") {
-		t.Errorf("ci.yml does not declare ci-template v1.79: %.60q", ci)
+	if !strings.HasPrefix(ci, "# ci-template: v1.80 (customized)\n") {
+		t.Errorf("ci.yml does not declare ci-template v1.80: %.60q", ci)
 	}
 	for _, name := range []string{"lint", "image", "merge-check", "test-race", "fips"} {
 		j := job(t, ci, name)
