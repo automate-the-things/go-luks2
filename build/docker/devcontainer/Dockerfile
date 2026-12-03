@@ -62,7 +62,7 @@ RUN --mount=type=secret,id=goproxy \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"; \
     ( d="$(mktemp -d)"; cd "$d"; \
       go mod init gosec-build; \
-      go get "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}"; \
+      go get "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" "google.golang.org/grpc@${GOSEC_GRPC_VERSION}" "golang.org/x/net@${GOSEC_XNET_VERSION}"; \
       go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec; \
       cd /; rm -rf "$d" ); \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
@@ -162,7 +162,12 @@ RUN --mount=type=bind,source=build/docker/devcontainer/tool-pins.env,target=/tmp
     built="$(go version -m "$(command -v gosec)")"; \
     printf '%s\n' "$built" | head -n 1 | grep -qx ".*: $gover" || { echo "gosec was not built by $gover" >&2; exit 1; }; \
     printf '%s\n' "$built" | grep -Eq "^[[:space:]]+dep[[:space:]]+golang\.org/x/tools[[:space:]]+${XTOOLS_VERSION}[[:space:]]" || { echo "gosec is not built against golang.org/x/tools ${XTOOLS_VERSION}" >&2; exit 1; }; \
-    echo "gosec: built by $gover against golang.org/x/tools ${XTOOLS_VERSION}"
+    for dep in "google.golang.org/grpc ${GOSEC_GRPC_VERSION}" "golang.org/x/net ${GOSEC_XNET_VERSION}"; do \
+      printf '%s\n' "$built" | grep -Eq "^[[:space:]]+dep[[:space:]]+${dep% *}[[:space:]]+${dep#* }[[:space:]]" || { echo "gosec is not built against ${dep}" >&2; exit 1; }; \
+    done; \
+    built="$(go version -m "$(command -v trivy)")"; \
+    printf '%s\n' "$built" | grep -Eq "^[[:space:]]+mod[[:space:]]+github\.com/aquasecurity/trivy[[:space:]]+${TRIVY_VERSION}[[:space:]]" || { echo "trivy is not ${TRIVY_VERSION}" >&2; exit 1; }; \
+    echo "gosec: built by $gover against golang.org/x/tools ${XTOOLS_VERSION}, grpc ${GOSEC_GRPC_VERSION}, x/net ${GOSEC_XNET_VERSION}; trivy ${TRIVY_VERSION}"
 USER $USERNAME
 
 # ---- integration ----

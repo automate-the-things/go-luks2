@@ -230,13 +230,18 @@ func TestToolchainBuildsGosecAgainstThePinnedXTools(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^XTOOLS_VERSION=v\d+\.\d+\.\d+$`).Match(pins) {
 		t.Errorf("tool-pins.env carries no XTOOLS_VERSION=vX.Y.Z pin")
 	}
+	for _, key := range []string{"GOSEC_GRPC_VERSION", "GOSEC_XNET_VERSION"} {
+		if !regexp.MustCompile(`(?m)^` + key + `=v\d+\.\d+\.\d+$`).Match(pins) {
+			t.Errorf("tool-pins.env carries no %s=vX.Y.Z pin", key)
+		}
+	}
 	dockerfile, err := os.ReadFile(filepath.Join(root, "build/docker/devcontainer/Dockerfile")) // #nosec G304 -- the repository's own Dockerfile
 	if err != nil {
 		t.Fatalf("reading the devcontainer Dockerfile: %v", err)
 	}
 	for _, want := range []string{
 		`go mod init gosec-build`,
-		`go get "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}"`,
+		`go get "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" "google.golang.org/grpc@${GOSEC_GRPC_VERSION}" "golang.org/x/net@${GOSEC_XNET_VERSION}"`,
 		`go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec;`,
 	} {
 		if !strings.Contains(string(dockerfile), want) {
