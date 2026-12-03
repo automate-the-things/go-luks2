@@ -156,7 +156,7 @@ func ciDockerEnv(t *testing.T, set map[string]string) (env []string, log string)
 	drop := []string{"GOPRIVATE", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
 		"IN_IMAGE_NETWORK", "REAP_MIN_AGE", "REAP_DRY_RUN", "MODULE_ENV_FILE", "CI_OUT", "CI_OUT_DIR",
 		"CI_CACHE", "CI_CACHE_CLASS", "CI_CACHE_MAX_GIB", "REAP_IMAGE_MIN_AGE", "REAP_LOCK_WAIT", "IN_IMAGE_CPUS",
-		"IN_IMAGE_MEMORY", "IN_IMAGE_SCRATCH", "DEVCACHE_GOPROXY"}
+		"IN_IMAGE_MEMORY", "IN_IMAGE_SCRATCH", "DEVCACHE_GOPROXY", "CI_GO_CACHE_DIR"}
 	return environ(drop, all), log
 }
 
@@ -568,6 +568,64 @@ func TestCIToolchainRunCacheOffMountsNone(t *testing.T) {
 	}
 	if mc := envVars(create)["GOMODCACHE"]; mc != "/tmp/gomodcache" {
 		t.Errorf("CI_CACHE=off bridge module cache is %q, want /tmp/gomodcache", mc)
+	}
+}
+
+// TestCIToolchainRunBindMountsTheHostedGoCache pins the v1.78 (pilot) hosted
+// Go cache: CI_GO_CACHE_DIR (runner.temp/go-cache, which actions/cache
+// restores and saves) replaces the named volumes. Its build/ and golangci/
+// always, and its mod/ on bridge, are bind-mounted, after a root helper hands
+// them to the container user.
+func TestCIToolchainRunBindMountsTheHostedGoCache(t *testing.T) {
+	for _, network := range []string{"none", "bridge"} {
+		dir := t.TempDir()
+		env, log := ciDockerEnv(t, map[string]string{"CI_GO_CACHE_DIR": dir})
+		runMake(t, env, "-s", "ci-toolchain-run", "CMD=make test",
+			"TOOLCHAIN_IMAGE=example/toolchain:t", "IN_IMAGE_NETWORK="+network)
+		lines := logLines(t, log)
+		helper, ok := called(lines, "run ")
+		if !ok || !strings.Contains(helper, dir+":/c") || !strings.Contains(helper, "chown -R 10001:10001") {
+			t.Errorf("%s: no chown helper on the cache dir:\n%s", network, strings.Join(lines, "\n"))
+		}
+		create, _ := called(lines, "create ")
+		for _, want := range []string{dir + "/build:/cache/gobuild", dir + "/golangci:/cache/golangci"} {
+			if !strings.Contains(create, want) {
+				t.Errorf("%s: missing bind mount %q:\n%s", network, want, create)
+			}
+		}
+		if strings.Contains(create, "cache-pr-") || strings.Contains(create, "cache-main-") {
+			t.Errorf("%s: a named cache volume is still mounted:\n%s", network, create)
+		}
+		vars := envVars(create)
+		if vars["GOCACHE"] != "/cache/gobuild" || vars["GOLANGCI_LINT_CACHE"] != "/cache/golangci" {
+			t.Errorf("%s: GOCACHE=%q GOLANGCI_LINT_CACHE=%q", network, vars["GOCACHE"], vars["GOLANGCI_LINT_CACHE"])
+		}
+		wantMod, mounted := "/tmp/gomodcache", false
+		if network == "bridge" {
+			wantMod, mounted = "/cache/gomod", true
+		}
+		if strings.Contains(create, dir+"/mod:/cache/gomod") != mounted {
+			t.Errorf("%s: module cache bind mount present=%v, want %v:\n%s", network, !mounted, mounted, create)
+		}
+		if network == "bridge" && vars["GOMODCACHE"] != wantMod {
+			t.Errorf("%s: GOMODCACHE=%q, want %q", network, vars["GOMODCACHE"], wantMod)
+		}
+	}
+}
+
+// TestCIToolchainRunRefusesARelativeGoCacheDir: a relative CI_GO_CACHE_DIR
+// would bind-mount a path docker reads as a volume name.
+func TestCIToolchainRunRefusesARelativeGoCacheDir(t *testing.T) {
+	env, log := ciDockerEnv(t, map[string]string{"CI_GO_CACHE_DIR": "go-cache"})
+	if stdout, stderr, err := runMakeErr(t, env, "-s", "ci-toolchain-run", "CMD=make test",
+		"TOOLCHAIN_IMAGE=example/toolchain:t"); err == nil {
+		t.Errorf("a relative CI_GO_CACHE_DIR was accepted:\n%s%s", stdout, stderr)
+	}
+	lines := logLines(t, log)
+	_, ran := called(lines, "run ")
+	_, created := called(lines, "create ")
+	if ran || created {
+		t.Errorf("a container was started:\n%s", strings.Join(lines, "\n"))
 	}
 }
 
