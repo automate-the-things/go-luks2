@@ -220,6 +220,22 @@ func TestCIGateScriptDecides(t *testing.T) {
 			gateCase{name: j + "=skipped/docs-only", fullTier: "false", results: map[string]string{j: "skipped"}, env: map[string]string{"DOCS_ONLY": "true"}, wantExit: 1, wantLine: "FAIL " + j + " (skipped)"},
 		)
 	}
+	// A pull job (Merged Tree) runs on a pull_request only: its skip passes on
+	// a push, merge_group, schedule or dispatch run (PULL=false) and fails on a
+	// pull request, as does any real failure on either.
+	for _, j := range pullTier {
+		for _, ft := range []string{"true", "false"} {
+			cases = append(cases,
+				gateCase{name: j + "=skipped/push, merge_group/FULL_TIER=" + ft, fullTier: ft, results: map[string]string{j: "skipped"}, wantLine: "SKIP " + j + " (pull request only)"},
+				gateCase{name: j + "=skipped/pull_request/FULL_TIER=" + ft, fullTier: ft, results: map[string]string{j: "skipped"}, env: map[string]string{"PULL": "true"}, wantExit: 1, wantLine: "FAIL " + j + " (skipped)"},
+				gateCase{name: j + "=failure/pull_request/FULL_TIER=" + ft, fullTier: ft, results: map[string]string{j: "failure"}, env: map[string]string{"PULL": "true"}, wantExit: 1, wantLine: "FAIL " + j + " (failure)"},
+			)
+		}
+		cases = append(cases,
+			gateCase{name: j + "=skipped/pull_request docs-only", fullTier: "false", results: map[string]string{j: "skipped"}, env: map[string]string{"PULL": "true", "DOCS_ONLY": "true"}, wantExit: 1, wantLine: "FAIL " + j + " (skipped)"},
+			gateCase{name: j + "=skipped/schedule", fullTier: "true", nightly: "true", results: map[string]string{j: "skipped"}, env: map[string]string{"SCHEDULE": "true"}, wantLine: "SKIP " + j + " (pull request only)"},
+		)
+	}
 	for _, j := range prTier {
 		cases = append(cases, gateCase{name: j + "=skipped/docs-only", fullTier: "false", results: map[string]string{j: "skipped"}, env: map[string]string{"DOCS_ONLY": "true", "LINT_GATES_SEL": "false"}, wantExit: 1, wantLine: "FAIL " + j + " (skipped)"})
 	}
@@ -352,7 +368,7 @@ func runHeldStep(t *testing.T, script string, env map[string]string) (int, strin
 // allJobs is every job CI Gate needs, over every tier.
 func allJobs() []string {
 	var all []string
-	for _, tier := range [][]string{prTier, codeTier, scopedTier, fullTier, nightlyTier} {
+	for _, tier := range [][]string{prTier, pullTier, codeTier, scopedTier, fullTier, nightlyTier} {
 		all = append(all, tier...)
 	}
 	return all
