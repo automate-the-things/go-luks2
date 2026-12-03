@@ -31,6 +31,20 @@ published byte-for-byte. Nothing rewrites a file on the way out, so a fleet
 value has to be scrubbed in the source before tagging. Publishing the tree and
 tagging it on the public mirror are separate steps, each taken by the owner.
 
+The first public release follows the owner's decisions of 2026-12-03,
+recorded on issue #533:
+
+- **The version is a release candidate**, `v1.0.3-rc.N`, with N above every
+  existing `v1.0.3-rc` tag, read from the remote when the tag is cut. It is
+  not `v1.0.0`: there is no v1 of go-luks2 before go-trusted-platform has its
+  v1. The candidate is cut with `make release-candidate`; no `make release`
+  and no further tag follows it, and the public tag on the mirror carries the
+  same version.
+- **The release goes only to the public mirror.** The owner has approved the
+  publish: the archive export of the candidate tag's commit, tagged there.
+- **A joint staging run on the candidate comes first.** The owner runs it on
+  the release candidate, and its pass is recorded on #533 before the publish.
+
 Two further classes of tracked file are refused outright, whatever they
 contain:
 
