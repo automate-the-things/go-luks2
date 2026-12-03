@@ -329,7 +329,8 @@ const balancedPoolStep = "Balanced runner pool (ruling 1137)"
 const balancedPoolSHA256 = "5b7ee07081dbd9b92d8b9aa67d7aab8d0e496e7cd20ccdf5927cc764a4c20509"
 
 // runnerSelectTests is ci-template v1.80's testdata/runner-select-tests.py
-// (byte for byte v1.79's),
+// (byte for byte v1.79's) with the W1 clock-skew fix (W1 accepts
+// `waited 12[0-9]s`, the same change as the template's),
 // the template file verbatim (shipped with no #! line since v1.66); its parts
 // cover the balance, the main-only runners, the public-repository wait
 // overflow, the v1.66 merge_group placement, the v1.68 queue runner label
@@ -338,7 +339,7 @@ const balancedPoolSHA256 = "5b7ee07081dbd9b92d8b9aa67d7aab8d0e496e7cd20ccdf5927c
 // directory and runs it against a fake Actions API.
 const (
 	runnerSelectTests       = "test/ci/workflows/testdata/runner-select-tests.py"
-	runnerSelectTestsSHA256 = "ddb56ae4b4275d0339e596fdd04feade2aca6526b3814c97e2dd81889291a45d"
+	runnerSelectTestsSHA256 = "4bac3895b7f228940fd81cc9a3ed8d0268c0209de1ae409586f1ede84ed986b5"
 )
 
 func sha256Hex(s string) string {
