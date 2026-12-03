@@ -379,6 +379,12 @@ func TestRunnerSelectTestsPassOnTheStep(t *testing.T) {
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
+		// ci-template v1.78 (DS-11247): the template-harness job runs this
+		// wrapper on a hosted runner with CI_REQUIRE_PYTHON3=1, where a
+		// missing python3 fails instead of skipping.
+		if os.Getenv("CI_REQUIRE_PYTHON3") == "1" {
+			t.Fatalf("python3 not found and CI_REQUIRE_PYTHON3=1: %s must run (ci-template v1.78)", runnerSelectTests)
+		}
 		t.Skip("python3 is not installed; the step body is pinned by TestBalancedRunnerPoolStepIsTheTemplates")
 	}
 	if _, err := exec.LookPath("bash"); err != nil {
