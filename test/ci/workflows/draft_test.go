@@ -180,7 +180,7 @@ func TestLintGatesJob(t *testing.T) {
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.77 (customized)" {
-		t.Errorf("ci.yml's first line is %q, want the v1.77 header", first)
+	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.78 (customized)" {
+		t.Errorf("ci.yml's first line is %q, want the v1.78 header", first)
 	}
 }

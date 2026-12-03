@@ -24,7 +24,7 @@ var (
 	// pullTier runs on a pull_request only (pullJobIf); a skip on push,
 	// merge_group, schedule or dispatch passes CI Gate (`pull`).
 	pullTier   = []string{"merge-check"}
-	codeTier   = []string{"image"}
+	codeTier   = []string{"image", "template-harness"}
 	scopedTier = []string{"lint-gates"}
 	// fullTier carries CI_FULL_TIER's condition (fullJobIf): since ci-template
 	// v1.67 a pull_request runs it only when it carries ci:full, and the merge
@@ -232,6 +232,9 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 		if id == "preflight" && len(got) == 1 && isPreflightTemplateRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
 			continue // v1.76: ubuntu-latest on every event
 		}
+		if id == "template-harness" && len(got) == 1 && isTemplateHarnessRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
+			continue // v1.78: ubuntu-latest (python3) on every event
+		}
 		if len(got) != 1 || got[0][1] != selectRunsOn(id)+selectRunsOnNote {
 			t.Errorf("job %s runs on %v, want %s (ci-template v1.66)", id, got, selectRunsOn(id)+selectRunsOnNote)
 		}
@@ -261,7 +264,7 @@ func TestNoRetiredRunnerLabel(t *testing.T) {
 	for _, f := range workflowFiles(t) {
 		text := readFile(t, rel(t, f))
 		for _, m := range jobRunsOn.FindAllStringSubmatch(text, -1) {
-			if isPreflightTemplateRunsOn(t, rel(t, f), text, m[1]) {
+			if isPreflightTemplateRunsOn(t, rel(t, f), text, m[1]) || isTemplateHarnessRunsOn(t, rel(t, f), text, m[1]) {
 				continue
 			}
 			if rel(t, f) == ".github/workflows/ci.yml" && (m[1] == selectRunsOnDocker+selectRunsOnNote || m[1] == selectRunsOnGate+selectRunsOnNote) {
@@ -291,6 +294,18 @@ func isPreflightTemplateRunsOn(t *testing.T, path, workflow, value string) bool 
 	}
 	line := "    runs-on: " + value + "\n"
 	return strings.Count(workflow, line) == 1 && strings.Contains(job(t, workflow, "preflight"), line)
+}
+
+// isTemplateHarnessRunsOn reports whether value is ci-template v1.78's
+// template-harness runs-on, held once in ci.yml and by that job: its
+// off-github.com arm names `batch`, which a job on github.com never takes.
+func isTemplateHarnessRunsOn(t *testing.T, path, workflow, value string) bool {
+	t.Helper()
+	if path != ".github/workflows/ci.yml" || value != templateHarnessRunsOnV178 {
+		return false
+	}
+	line := "    runs-on: " + value + "\n"
+	return strings.Count(workflow, line) == 1 && strings.Contains(job(t, workflow, "template-harness"), line)
 }
 
 // serverURLArms matches a runs-on value choosing its label by forge: github.com first, Gitea second.

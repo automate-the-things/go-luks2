@@ -53,6 +53,11 @@ const preflightRunsOnV166 = preflightRunsOnV166Expr + "   # v1.66"
 // trailing comment: ubuntu-latest on every event (v1.76 (b)).
 const preflightRunsOnV176 = "ubuntu-latest   # v1.76"
 
+// templateHarnessRunsOnV178 is ci-template v1.78's template-harness runs-on
+// value with its trailing comment: ubuntu-latest (python3) on github.com on
+// every event, `batch` only off github.com.
+const templateHarnessRunsOnV178 = "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.78: hosted on every event, python3 on the runner"
+
 // releaseRunsOn is the runs-on line of the release-runner `if:` fixtures.
 const releaseRunsOn = "release  # self-hosted: hardware: the host"
 
@@ -404,6 +409,36 @@ func TestRunnerSelectTestsPassOnTheStep(t *testing.T) {
 	out, err := exec.Command(python, "-I", script).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "ALL PASS") {
 		t.Fatalf("runner-select-tests.py against ci.yml: %v\n%s", err, out)
+	}
+}
+
+// templateHarnessTest is ci.yml's TEMPLATE_HARNESS_TEST (ci-template v1.78):
+// this package and a -run pattern that selects every wrapper of a template
+// testdata/*-tests.py script.
+const templateHarnessTest = `  TEMPLATE_HARNESS_TEST: "./test/ci/workflows -run '^TestRunnerSelectTestsPassOnTheStep$'"` + "\n"
+
+// TestTemplateHarnessRunsTheWrappers: ci.yml sets TEMPLATE_HARNESS_TEST once,
+// to this package and a pattern matching TestRunnerSelectTestsPassOnTheStep,
+// the one wrapper that runs a template script with python3; the
+// template-harness job requires python3 and CI Gate checks it as `code`.
+func TestTemplateHarnessRunsTheWrappers(t *testing.T) {
+	ci := readFile(t, ".github/workflows/ci.yml")
+	if n := strings.Count(ci, templateHarnessTest); n != 1 {
+		t.Errorf("ci.yml sets %q %d times, want 1", strings.TrimSpace(templateHarnessTest), n)
+	}
+	j := job(t, ci, "template-harness")
+	for _, want := range []string{
+		"      CI_REQUIRE_PYTHON3: '1'\n",
+		"    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}\n",
+		`eval "go test -count=1 -v ${TEMPLATE_HARNESS_TEST}"`,
+	} {
+		if !strings.Contains(j, want) {
+			t.Errorf("template-harness lacks %q", want)
+		}
+	}
+	gate := job(t, ci, "ci-gate")
+	if !strings.Contains(gate, `check template-harness "${{ needs.template-harness.result }}" code`) {
+		t.Error("CI Gate does not check template-harness as code")
 	}
 }
 

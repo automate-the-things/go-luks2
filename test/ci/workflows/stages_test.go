@@ -570,8 +570,8 @@ const cacheClass = `CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.e
 // same way -- names the cache class the recipe mounts its volumes under.
 func TestToolchainStagesCacheByTrustClass(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if !strings.HasPrefix(ci, "# ci-template: v1.77 (customized)\n") {
-		t.Errorf("ci.yml does not declare ci-template v1.77: %.60q", ci)
+	if !strings.HasPrefix(ci, "# ci-template: v1.78 (customized)\n") {
+		t.Errorf("ci.yml does not declare ci-template v1.78: %.60q", ci)
 	}
 	for _, name := range []string{"lint", "image", "lint-gates", "merge-check", "test-race", "fips"} {
 		j := job(t, ci, name)
@@ -654,7 +654,9 @@ func TestNoStepPrintsTheCredentials(t *testing.T) {
 // runnerJobs are exempt from the rule below. Since ci-template v1.21 only CI
 // Gate is: it reads `needs` and runs no stage. Lint is an image-job step, and
 // Race, FIPS and Merged Tree run in the toolchain image like the stages.
-var runnerJobs = []string{"ci-gate"}
+// ci-template v1.78's template-harness is the other: it sets up Go on a
+// hosted runner because the toolchain image has no python3.
+var runnerJobs = []string{"ci-gate", "template-harness"}
 
 // runnerTargets are the make targets other jobs may run on the runner directly; everything else is a CMD for ci-toolchain-run, and Soak's $SOAK_TARGET comes from its env.
 var runnerTargets = []string{
