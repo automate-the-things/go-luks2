@@ -49,6 +49,15 @@ const preflightRunsOnV166Expr = `${{ vars.CI_RUNNER_POOL == 'balanced' && (githu
 // comment, the form ci.yml's preflight holds.
 const preflightRunsOnV166 = preflightRunsOnV166Expr + "   # v1.66"
 
+// preflightRunsOnV176 is ci-template v1.76's preflight runs-on value with its
+// trailing comment: ubuntu-latest on every event (v1.76 (b)).
+const preflightRunsOnV176 = "ubuntu-latest   # v1.76"
+
+// templateHarnessRunsOnV178 is ci-template v1.78's template-harness runs-on
+// value with its trailing comment: ubuntu-latest (python3) on github.com on
+// every event, `batch` only off github.com.
+const templateHarnessRunsOnV178 = "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.78: hosted on every event, python3 on the runner"
+
 // releaseRunsOn is the runs-on line of the release-runner `if:` fixtures.
 const releaseRunsOn = "release  # self-hosted: hardware: the host"
 
@@ -259,37 +268,36 @@ func TestRunnerLabelsSelfTestStep(t *testing.T) {
 	}
 }
 
-// TestPreflightRunsOnTemplateForm: ci-template v1.65's preflight runs-on,
-// exactly once and on preflight only, CI_PREFLIGHT_RUNS_ON read in that
-// runs-on alone, CI_RUNNER_POOL in no other runs-on and in no other job, and the
-// schedule guard's AGENT_TOKEN
-// passed off github.com only.
+// TestPreflightRunsOnTemplateForm: ci-template v1.76's preflight runs-on,
+// ubuntu-latest, exactly once and on preflight only (v1.76 (b) withdraws the
+// CI_RUNNER_POOL and CI_PREFLIGHT_RUNS_ON selection from preflight's runs-on),
+// CI_PREFLIGHT_RUNS_ON read nowhere, CI_RUNNER_POOL in no runs-on and in no
+// other job, and the schedule guard's AGENT_TOKEN passed off github.com only.
 func TestPreflightRunsOnTemplateForm(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	pre := job(t, ci, "preflight")
-	line := "    runs-on: " + preflightRunsOnV166 + "\n"
+	line := "    runs-on: " + preflightRunsOnV176 + "\n"
 	if n := strings.Count(ci, line); n != 1 {
-		t.Errorf("ci.yml holds v1.66's preflight runs-on %d times, want 1", n)
+		t.Errorf("ci.yml holds v1.76's preflight runs-on %d times, want 1", n)
 	}
 	if !strings.Contains(pre, line) {
-		t.Error("ci.yml's preflight job does not run on v1.66's preflight runs-on")
+		t.Error("ci.yml's preflight job does not run on v1.76's preflight runs-on")
 	}
-	// v1.65 (and v1.66) reads CI_PREFLIGHT_RUNS_ON again, in preflight's runs-on only
-	// (a comment that names it reads nothing).
+	// v1.76 reads CI_PREFLIGHT_RUNS_ON nowhere (a comment that names it reads nothing).
 	var code strings.Builder
 	for _, l := range strings.SplitAfter(ci, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
 			code.WriteString(l)
 		}
 	}
-	if n := strings.Count(code.String(), "vars.CI_PREFLIGHT_RUNS_ON"); n != 1 || !strings.Contains(line, "vars.CI_PREFLIGHT_RUNS_ON") {
-		t.Errorf("ci.yml reads CI_PREFLIGHT_RUNS_ON %d times, want once, in preflight's runs-on", n)
+	if n := strings.Count(code.String(), "vars.CI_PREFLIGHT_RUNS_ON"); n != 0 {
+		t.Errorf("ci.yml reads CI_PREFLIGHT_RUNS_ON %d times, want 0 (v1.76)", n)
 	}
-	// CI_RUNNER_POOL: no runs-on but preflight's reads it, and nothing
-	// outside preflight (its Balanced runner pool step reads it too).
+	// CI_RUNNER_POOL: no runs-on reads it, and nothing outside preflight
+	// (its Balanced runner pool step reads it).
 	for _, m := range jobRunsOn.FindAllStringSubmatch(ci, -1) {
-		if strings.Contains(m[1], "vars.CI_RUNNER_POOL") && m[1] != preflightRunsOnV166 {
-			t.Errorf("a runs-on other than preflight's reads CI_RUNNER_POOL, which v1.66 allows only there: %.80s", m[1])
+		if strings.Contains(m[1], "vars.CI_RUNNER_POOL") {
+			t.Errorf("a runs-on reads CI_RUNNER_POOL, which v1.76 withdraws: %.80s", m[1])
 		}
 	}
 	if n, in := strings.Count(ci, "vars.CI_RUNNER_POOL"), strings.Count(pre, "vars.CI_RUNNER_POOL"); n != in {
@@ -305,27 +313,26 @@ func TestPreflightRunsOnTemplateForm(t *testing.T) {
 // its outputs `runner` and `runner_docker` are every other job's runs-on.
 const balancedPoolStep = "Balanced runner pool (ruling 1137)"
 
-// balancedPoolSHA256 is the SHA-256 of the v1.70 template's step body (the
+// balancedPoolSHA256 is the SHA-256 of the v1.79 template's step body (the
 // text after its `- name:` line up to the next step), byte for byte, v1.59's
 // short listing included: a listing short of its total_count is a lower
 // bound, named in SHORT with a notice, and the choice still uses it. v1.67
 // adds the held run's `if:`; v1.68 makes CI_QUEUE_RUNNER_LABEL replace each
-// self-hosted list on a merge_group run only (v1.69 and v1.70 leave the step
-// as v1.68 has it). A change to the step is a template bump, made with this
-// pin.
-const balancedPoolSHA256 = "36505e7310c7cee50568677b4ae4dc65db885d9e00c734879407d934788f6072"
+// self-hosted list on a merge_group run only (v1.69 to v1.78 leave the step
+// as v1.68 has it); v1.79 adds the two-way overflow (OW, HW) ahead of every
+// other choice. A change to the step is a template bump, made with this pin.
+const balancedPoolSHA256 = "5b7ee07081dbd9b92d8b9aa67d7aab8d0e496e7cd20ccdf5927cc764a4c20509"
 
-// runnerSelectTests is ci-template v1.70's testdata/runner-select-tests.py,
+// runnerSelectTests is ci-template v1.79's testdata/runner-select-tests.py,
 // the template file verbatim (shipped with no #! line since v1.66); its parts
 // cover the balance, the main-only runners, the public-repository wait
-// overflow, the v1.66 merge_group placement and the v1.68 queue runner label
-// (part Q). runnerSelectTestsSHA256 pins
-// the whole file. It
-// reads the step out of the ci.yml in its parent directory and runs it
-// against a fake Actions API.
+// overflow, the v1.66 merge_group placement, the v1.68 queue runner label
+// (part Q) and the v1.79 two-way overflow (part W). runnerSelectTestsSHA256
+// pins the whole file. It reads the step out of the ci.yml in its parent
+// directory and runs it against a fake Actions API.
 const (
 	runnerSelectTests       = "test/ci/workflows/testdata/runner-select-tests.py"
-	runnerSelectTestsSHA256 = "bef29d75d309b57de2dec0ed33374a36e6c099ffb64959b5bee50bf6973e902d"
+	runnerSelectTestsSHA256 = "ddb56ae4b4275d0339e596fdd04feade2aca6526b3814c97e2dd81889291a45d"
 )
 
 func sha256Hex(s string) string {
@@ -335,7 +342,7 @@ func sha256Hex(s string) string {
 
 // TestBalancedRunnerPoolStepIsTheTemplates: preflight holds v1.64's
 // `Balanced runner pool` step once, its body the template's byte for byte
-// (v1.70, balancedPoolSHA256),
+// (v1.79, balancedPoolSHA256),
 // and outputs what it picks as `runner` and `runner_docker`; v1.48's
 // overflow step and its env limits are gone.
 func TestBalancedRunnerPoolStepIsTheTemplates(t *testing.T) {
@@ -345,7 +352,7 @@ func TestBalancedRunnerPoolStepIsTheTemplates(t *testing.T) {
 	}
 	body := stepBody(t, balancedPoolStep)
 	if got := sha256Hex(body); got != balancedPoolSHA256 {
-		t.Errorf("the %q step body drifted from ci-template v1.70: sha256 %s, want %s", balancedPoolStep, got, balancedPoolSHA256)
+		t.Errorf("the %q step body drifted from ci-template v1.79: sha256 %s, want %s", balancedPoolStep, got, balancedPoolSHA256)
 	}
 	if !strings.HasPrefix(body, "        id: runner\n") {
 		t.Errorf("the %q step's id is not `runner`", balancedPoolStep)
@@ -372,10 +379,16 @@ func TestRunnerSelectTestsPassOnTheStep(t *testing.T) {
 	// it verbatim and runnerSelectTestsSHA256 pins it.
 	data := readFile(t, runnerSelectTests)
 	if got := sha256Hex(data); got != runnerSelectTestsSHA256 {
-		t.Fatalf("%s is not ci-template v1.70's runner-select-tests.py: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
+		t.Fatalf("%s is not ci-template v1.79's runner-select-tests.py: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
+		// ci-template v1.78 (DS-11247): the template-harness job runs this
+		// wrapper on a hosted runner with CI_REQUIRE_PYTHON3=1, where a
+		// missing python3 fails instead of skipping.
+		if os.Getenv("CI_REQUIRE_PYTHON3") == "1" {
+			t.Fatalf("python3 not found and CI_REQUIRE_PYTHON3=1: %s must run (ci-template v1.78)", runnerSelectTests)
+		}
 		t.Skip("python3 is not installed; the step body is pinned by TestBalancedRunnerPoolStepIsTheTemplates")
 	}
 	if _, err := exec.LookPath("bash"); err != nil {
@@ -395,6 +408,36 @@ func TestRunnerSelectTestsPassOnTheStep(t *testing.T) {
 	out, err := exec.Command(python, "-I", script).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "ALL PASS") {
 		t.Fatalf("runner-select-tests.py against ci.yml: %v\n%s", err, out)
+	}
+}
+
+// templateHarnessTest is ci.yml's TEMPLATE_HARNESS_TEST (ci-template v1.78):
+// this package and a -run pattern that selects every wrapper of a template
+// testdata/*-tests.py script.
+const templateHarnessTest = `  TEMPLATE_HARNESS_TEST: "./test/ci/workflows -run '^TestRunnerSelectTestsPassOnTheStep$'"` + "\n"
+
+// TestTemplateHarnessRunsTheWrappers: ci.yml sets TEMPLATE_HARNESS_TEST once,
+// to this package and a pattern matching TestRunnerSelectTestsPassOnTheStep,
+// the one wrapper that runs a template script with python3; the
+// template-harness job requires python3 and CI Gate checks it as `code`.
+func TestTemplateHarnessRunsTheWrappers(t *testing.T) {
+	ci := readFile(t, ".github/workflows/ci.yml")
+	if n := strings.Count(ci, templateHarnessTest); n != 1 {
+		t.Errorf("ci.yml sets %q %d times, want 1", strings.TrimSpace(templateHarnessTest), n)
+	}
+	j := job(t, ci, "template-harness")
+	for _, want := range []string{
+		"      CI_REQUIRE_PYTHON3: '1'\n",
+		"    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}\n",
+		`eval "go test -count=1 -v ${TEMPLATE_HARNESS_TEST}"`,
+	} {
+		if !strings.Contains(j, want) {
+			t.Errorf("template-harness lacks %q", want)
+		}
+	}
+	gate := job(t, ci, "ci-gate")
+	if !strings.Contains(gate, `check template-harness "${{ needs.template-harness.result }}" code`) {
+		t.Error("CI Gate does not check template-harness as code")
 	}
 }
 

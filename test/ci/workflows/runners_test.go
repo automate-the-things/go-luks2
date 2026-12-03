@@ -46,6 +46,11 @@ func runsOnViolation(file, jobID, line string) string {
 		// exact forms: v1.52's, and v1.66's under CI_RUNNER_POOL=balanced.
 		return ""
 	}
+	if file == "ci.yml" && jobID == "template-harness" && strings.TrimSpace(line) == templateHarnessRunsOnV178 {
+		// ci-template v1.78: ubuntu-latest (python3) on github.com; its
+		// `batch` arm is taken only off github.com.
+		return ""
+	}
 	if file == "ci.yml" && jobID != "preflight" && strings.TrimSpace(value) == selectRunsOn(jobID) {
 		// Every other ci.yml job runs on the pool preflight picks, in this exact form.
 		return ""
@@ -94,14 +99,17 @@ func selectRunsOn(jobID string) string {
 
 // TestCIJobsRunOnTheV166Selection: every ci.yml job runs on exactly the
 // ci-template v1.65 runs-on line for its kind, trailing comment included:
-// preflight on v1.65's CI_RUNNER_POOL-guarded form, CI Gate on the `runner` output and
+// preflight on v1.76's ubuntu-latest, CI Gate on the `runner` output and
 // every other job on the `runner_docker` output.
 func TestCIJobsRunOnTheV166Selection(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	for _, id := range jobIDs(t, ci) {
 		want := selectRunsOn(id) + selectRunsOnNote
 		if id == "preflight" {
-			want = preflightRunsOnV166
+			want = preflightRunsOnV176
+		}
+		if id == "template-harness" {
+			want = templateHarnessRunsOnV178
 		}
 		got := jobRunsOn.FindAllStringSubmatch(job(t, ci, id), -1)
 		if len(got) != 1 || got[0][1] != want {

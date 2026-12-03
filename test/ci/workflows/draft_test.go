@@ -24,11 +24,20 @@ const guardRun = "needs.preflight.outputs.verdict == 'run'"
 // ci:full, so integration and FIPS, which carry CI_FULL_TIER's expression, are
 // the full tier (`full` in CI Gate) and run in the merge queue.
 const (
-	prJobIf      = "${{ !github.event.pull_request.draft && " + guardRun + " }}"
-	codeJobIf    = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
-	scopedJobIf  = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.lint_gates != 'false' }}"
-	fullJobIf    = "${{ " + fullTierCond + " && !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
-	nightlyJobIf = "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && " + guardRun + " }}"
+	prJobIf = "${{ !github.event.pull_request.draft && " + guardRun + " }}"
+	// pullJobIf is a pull-request-only job's (go-luks2 CI speed: Merged
+	// Tree): prJobIf on a pull_request event, skipped on push, merge_group,
+	// schedule and workflow_dispatch; CI Gate reads it `pull`.
+	pullJobIf   = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && " + guardRun + " }}"
+	codeJobIf   = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
+	scopedJobIf = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.lint_gates != 'false' }}"
+	fullJobIf   = "${{ " + fullJobCond + " }}"
+	fullJobCond = fullTierCond + " && !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true'"
+	// integrationJobIf is the integration job's (ci-template v1.76 (a)):
+	// fullJobIf, and a ci:full pull request whose changed files match no
+	// INTEGRATION_PATTERN skips it (preflight's integration_paths).
+	integrationJobIf = "${{ " + fullJobCond + " && needs.preflight.outputs.integration_paths != 'false' }}"
+	nightlyJobIf     = "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && " + guardRun + " }}"
 	// fullTierCond is CI_FULL_TIER's condition (v1.67: a pull_request only
 	// when it carries ci:full); fullJobIf adds no draft, the guard and no
 	// docs-only PR.
@@ -36,8 +45,9 @@ const (
 	// gateIf is CI Gate's (ci-template v1.67): always() on a merge_group run
 	// and on a pull request unless CI_MERGE_QUEUE is `true`, the
 	// negated cancel check otherwise; a schedule run whose guard reads main as busy skips it (no
-	// workflow here is scheduled).
-	gateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}" //nolint:misspell // the expression function's spelling, not prose
+	// workflow here is scheduled); v1.73: under the merge queue a draft pull
+	// request that preflight held skips it.
+	gateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}" //nolint:misspell // the expression function's spelling, not prose
 )
 
 // TestDraftPullRequestSkipsEveryJobButTheGate: every job but preflight and
@@ -60,12 +70,16 @@ func TestDraftPullRequestSkipsEveryJobButTheGate(t *testing.T) {
 		case contains(nightlyTier, id):
 			// Soak runs on dispatch only: no pull request, so no draft.
 			want = nightlyJobIf
+		case id == "integration":
+			want = integrationJobIf
 		case contains(fullTier, id):
 			want = fullJobIf
 		case contains(codeTier, id):
 			want = codeJobIf
 		case contains(scopedTier, id):
 			want = scopedJobIf
+		case contains(pullTier, id):
+			want = pullJobIf
 		}
 		if cond != want {
 			t.Errorf("job %s has if %q, want %q: a draft PR runs no CI, and nothing runs without the guard's run", id, cond, want)
@@ -119,46 +133,63 @@ func TestCIGateFailsOnADraft(t *testing.T) {
 // files LINT_GATES_PATTERN matches (`scoped` in CI Gate).
 func TestLintGatesJob(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	lg := job(t, ci, "lint-gates")
 
-	if !contains(scopedTier, "lint-gates") || contains(prTier, "lint-gates") || contains(fullTier, "lint-gates") || contains(nightlyTier, "lint-gates") {
-		t.Error("lint-gates is not the scoped tier")
+	// v1.78 (pilot): no lint-gates job, no need of it and no CI Gate check
+	// of it; Lint Gates are steps of the lint job, whose result CI Gate keeps.
+	if strings.Contains(ci, "\n  lint-gates:\n") {
+		t.Error("ci.yml still has a lint-gates job (v1.78 pilot: steps of lint)")
 	}
-	if got := jobIfOf(t, lg); got != scopedJobIf {
-		t.Errorf("lint-gates has if %q, want %q", got, scopedJobIf)
+	for _, id := range jobIDs(t, ci) {
+		if contains(needs(t, job(t, ci, id)), "lint-gates") {
+			t.Errorf("job %s needs lint-gates, which is no job", id)
+		}
 	}
-	if !contains(needs(t, job(t, ci, "ci-gate")), "lint-gates") {
-		t.Error("CI Gate does not need lint-gates")
+	if strings.Contains(ci, "needs.lint-gates.") {
+		t.Error("ci.yml reads needs.lint-gates, which is no job")
 	}
-	if !strings.Contains(ci, "check lint-gates  \"${{ needs.lint-gates.result }}\" scoped\n") {
-		t.Error("CI Gate does not check lint-gates as scoped")
+	if contains(scopedTier, "lint-gates") || contains(prTier, "lint-gates") || contains(fullTier, "lint-gates") || contains(nightlyTier, "lint-gates") {
+		t.Error("lint-gates is still in a tier list")
 	}
-	if contains(needs(t, lg), "image") || contains(needs(t, lg), "lint") {
-		t.Error("lint-gates needs the image or lint job; it runs beside them, not after them")
+	if !contains(needs(t, job(t, ci, "ci-gate")), "lint") {
+		t.Error("CI Gate does not need lint")
+	}
+	if !strings.Contains(ci, "check lint        \"${{ needs.lint.result }}\" pr\n") {
+		t.Error("CI Gate does not check lint")
 	}
 
-	steps := stepRun(t, lg)
-	probe := steps["Does the Makefile define lint-gates?"]
+	lint := job(t, ci, "lint")
+	steps := stepRun(t, lint)
+	const probeName, runName = "Lint Gates - does the Makefile define lint-gates?", "Lint Gates - make lint-gates (toolchain image)"
+	probe := steps[probeName]
 	if probe == "" || strings.Contains(probe, "make ") {
 		t.Errorf("the probe step is missing or runs a recipe: %q", probe)
 	}
 	if !strings.Contains(probe, "git ls-files -- Makefile '*.mk'") || !strings.Contains(probe, "has_target=") {
 		t.Errorf("the probe does not look for the target in the Makefile and tracked *.mk: %q", probe)
 	}
-	run := steps["make lint-gates"]
+	run := steps[runName]
 	// No -k: the first failing gate ends the step.
 	if !strings.Contains(run, `make ci-toolchain-run CMD="make lint-gates `) {
-		t.Errorf("lint-gates does not run make lint-gates, without -k, in the toolchain image: %q", run)
+		t.Errorf("Lint does not run make lint-gates, without -k, in the toolchain image: %q", run)
 	}
-	const defined = "steps.probe.outputs.has_target == 'true'"
-	for _, block := range strings.Split(lg, "\n      - ")[1:] {
+	const scoped = "needs.preflight.outputs.lint_gates != 'false'"
+	for _, block := range strings.Split(lint, "\n      - ")[1:] {
 		name, _, _ := strings.Cut(strings.TrimPrefix(block, "name: "), "\n")
-		switch {
-		case strings.HasPrefix(block, "uses: "), name == "Mask the forge credentials", name == "Mask the LAN addresses",
-			name == "Does the Makefile define lint-gates?", name == "Tear down":
-		case !strings.Contains(block, defined):
-			t.Errorf("lint-gates step %q runs whether or not the Makefile defines the target", name)
+		switch name {
+		case probeName:
+			if !strings.Contains(block, "id: lgprobe") || !strings.Contains(block, scoped) {
+				t.Errorf("the probe step has no id lgprobe or no path gate:\n%s", block)
+			}
+		case runName:
+			for _, want := range []string{scoped, "steps.lgprobe.outputs.has_target == 'true'", "env.TOOLCHAIN_IMAGE != ''"} {
+				if !strings.Contains(block, want) {
+					t.Errorf("the lint-gates step is not gated on %q:\n%s", want, block)
+				}
+			}
 		}
+	}
+	if p, r := strings.Index(lint, "- name: "+probeName+"\n"), strings.Index(lint, "- name: "+runName+"\n"); p < 0 || r < p {
+		t.Error("the Lint Gates probe does not come before make lint-gates")
 	}
 }
 
@@ -166,7 +197,7 @@ func TestLintGatesJob(t *testing.T) {
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.70 (customized)" {
-		t.Errorf("ci.yml's first line is %q, want the v1.70 header", first)
+	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.79 (customized)" {
+		t.Errorf("ci.yml's first line is %q, want the v1.79 header", first)
 	}
 }

@@ -20,13 +20,18 @@ import (
 
 // Tests for ci.yml's tiers, including the `code` (skipped on docs-only PRs) and `scoped` (lint-gates, skipped outside LINT_GATES_PATTERN) PR-tier tags.
 var (
-	prTier     = []string{"preflight", "lint", "merge-check", "test-race"}
-	codeTier   = []string{"image"}
-	scopedTier = []string{"lint-gates"}
+	prTier = []string{"preflight", "lint", "test-race"}
+	// pullTier runs on a pull_request only (pullJobIf); a skip on push,
+	// merge_group, schedule or dispatch passes CI Gate (`pull`).
+	pullTier   = []string{"merge-check"}
+	codeTier   = []string{"image", "template-harness"}
+	scopedTier = []string{} // v1.78 (pilot): Lint Gates are steps of lint
 	// fullTier carries CI_FULL_TIER's condition (fullJobIf): since ci-template
 	// v1.67 a pull_request runs it only when it carries ci:full, and the merge
-	// queue's merge_group run always does.
-	fullTier    = []string{"fips", "integration"}
+	// queue's merge_group run always does. integration is the three-shard
+	// matrix (one result); integration-coverage gates the shards' combined
+	// coverage and carries integration's tier.
+	fullTier    = []string{"fips", "integration", "integration-coverage"}
 	nightlyTier = []string{"soak"}
 )
 
@@ -225,7 +230,10 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	for _, id := range jobIDs(t, ci) {
 		got := jobRunsOn.FindAllStringSubmatch(job(t, ci, id), -1)
 		if id == "preflight" && len(got) == 1 && isPreflightTemplateRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
-			continue // v1.66: its placement under CI_RUNNER_POOL=balanced, else ubuntu-latest on every event
+			continue // v1.76: ubuntu-latest on every event
+		}
+		if id == "template-harness" && len(got) == 1 && isTemplateHarnessRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
+			continue // v1.78: ubuntu-latest (python3) on every event
 		}
 		if len(got) != 1 || got[0][1] != selectRunsOn(id)+selectRunsOnNote {
 			t.Errorf("job %s runs on %v, want %s (ci-template v1.66)", id, got, selectRunsOn(id)+selectRunsOnNote)
@@ -251,12 +259,45 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	}
 }
 
+// TestFreeRunnerDiskOnlyUnder25G pins the v1.78 (pilot) disk gate: every
+// "Free runner disk" step reads the free space on /, prints it, and returns
+// before removing anything at 25G or more.
+func TestFreeRunnerDiskOnlyUnder25G(t *testing.T) {
+	ci := readFile(t, ".github/workflows/ci.yml")
+	steps := 0
+	for _, id := range jobIDs(t, ci) {
+		j := job(t, ci, id)
+		free := strings.Index(j, "- name: "+freeDiskStep+"\n")
+		if free < 0 {
+			continue
+		}
+		steps++
+		block, _, _ := strings.Cut(j[free:], "\n\n")
+		df := strings.Index(block, "df --output=avail -BG /")
+		early := strings.Index(block, `[ "$avail" -ge 25 ]; then`)
+		rm := strings.Index(block, "sudo rm -rf")
+		switch {
+		case df < 0 || early < 0 || rm < 0:
+			t.Errorf("job %s's %q step has no 25G gate:\n%s", id, freeDiskStep, block)
+		case !(df < early && early < rm):
+			t.Errorf("job %s's %q step removes before it checks the free space:\n%s", id, freeDiskStep, block)
+		case !strings.Contains(block, `echo "free on /: ${avail:-unknown}G`):
+			t.Errorf("job %s's %q step does not print the free space:\n%s", id, freeDiskStep, block)
+		case !strings.Contains(block[early:rm], "exit 0"):
+			t.Errorf("job %s's %q step does not return early at 25G:\n%s", id, freeDiskStep, block)
+		}
+	}
+	if steps == 0 {
+		t.Errorf("no %q step in ci.yml", freeDiskStep)
+	}
+}
+
 // TestNoRetiredRunnerLabel: no workflow uses a retired label, and actionlint.yaml does not accept one.
 func TestNoRetiredRunnerLabel(t *testing.T) {
 	for _, f := range workflowFiles(t) {
 		text := readFile(t, rel(t, f))
 		for _, m := range jobRunsOn.FindAllStringSubmatch(text, -1) {
-			if isPreflightTemplateRunsOn(t, rel(t, f), text, m[1]) {
+			if isPreflightTemplateRunsOn(t, rel(t, f), text, m[1]) || isTemplateHarnessRunsOn(t, rel(t, f), text, m[1]) {
 				continue
 			}
 			if rel(t, f) == ".github/workflows/ci.yml" && (m[1] == selectRunsOnDocker+selectRunsOnNote || m[1] == selectRunsOnGate+selectRunsOnNote) {
@@ -276,18 +317,28 @@ func TestNoRetiredRunnerLabel(t *testing.T) {
 }
 
 // isPreflightTemplateRunsOn reports whether a runs-on value is ci-template
-// v1.65's preflight form on ci.yml's preflight job, held once in the file:
-// under CI_RUNNER_POOL=balanced, bigdisk (or CI_PREFLIGHT_RUNS_ON) for a push
-// to main and a same-repository pull request and the main-only label on a
-// push to main; merge_group, every other event, and every event without
-// `balanced`, ubuntu-latest. Every other job reads v1.54's selection forms.
+// v1.76's preflight form on ci.yml's preflight job, held once in the file:
+// ubuntu-latest on every event (v1.76 (b)). Every other job reads v1.54's
+// selection forms.
 func isPreflightTemplateRunsOn(t *testing.T, path, workflow, value string) bool {
 	t.Helper()
-	if path != ".github/workflows/ci.yml" || value != preflightRunsOnV166 {
+	if path != ".github/workflows/ci.yml" || value != preflightRunsOnV176 {
 		return false
 	}
 	line := "    runs-on: " + value + "\n"
 	return strings.Count(workflow, line) == 1 && strings.Contains(job(t, workflow, "preflight"), line)
+}
+
+// isTemplateHarnessRunsOn reports whether value is ci-template v1.78's
+// template-harness runs-on, held once in ci.yml and by that job: its
+// off-github.com arm names `batch`, which a job on github.com never takes.
+func isTemplateHarnessRunsOn(t *testing.T, path, workflow, value string) bool {
+	t.Helper()
+	if path != ".github/workflows/ci.yml" || value != templateHarnessRunsOnV178 {
+		return false
+	}
+	line := "    runs-on: " + value + "\n"
+	return strings.Count(workflow, line) == 1 && strings.Contains(job(t, workflow, "template-harness"), line)
 }
 
 // serverURLArms matches a runs-on value choosing its label by forge: github.com first, Gitea second.
@@ -494,7 +545,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	}
 	gateNeeds := needs(t, gate)
 
-	var pr, code, scoped, full, nightly []string
+	var pr, pull, code, scoped, full, nightly []string
 	for _, id := range jobIDs(t, ci) {
 		text := job(t, ci, id)
 		if id == "ci-gate" {
@@ -505,7 +556,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		}
 		want := "pr"
 		switch cond := jobIfOf(t, text); cond {
-		case fullJobIf:
+		case fullJobIf, integrationJobIf:
 			want = "full"
 			full = append(full, id)
 		case nightlyJobIf:
@@ -517,10 +568,13 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		case scopedJobIf:
 			want = "scoped"
 			scoped = append(scoped, id)
+		case pullJobIf:
+			want = "pull"
+			pull = append(pull, id)
 		case preflightIf, prJobIf:
 			pr = append(pr, id)
 		default:
-			t.Errorf("job %s has if %q; a job carries the PR-tier, code, scoped, full-tier or nightly condition", id, cond)
+			t.Errorf("job %s has if %q; a job carries the PR-tier, pull, code, scoped, full-tier or nightly condition", id, cond)
 		}
 		if !contains(gateNeeds, id) {
 			t.Errorf("CI Gate does not need %s", id)
@@ -542,6 +596,12 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	if !sameSet(pr, prTier) {
 		t.Errorf("the PR tier is %v, want %v", pr, prTier)
 	}
+	if !sameSet(pull, pullTier) {
+		t.Errorf("the pull-request-only tier is %v, want %v", pull, pullTier)
+	}
+	if m := regexp.MustCompile(`(?m)^          PULL: (.*)$`).FindStringSubmatch(gate); m == nil || m[1] != "${{ github.event_name == 'pull_request' }}" {
+		t.Error("CI Gate's PULL is not ${{ github.event_name == 'pull_request' }}: a pull job's skip would pass on a pull request")
+	}
 	if !sameSet(code, codeTier) {
 		t.Errorf("the code tier is %v, want %v", code, codeTier)
 	}
@@ -555,7 +615,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		t.Errorf("the nightly tier is %v, want %v", nightly, nightlyTier)
 	}
 	// A full-tier job may need a PR-tier job; never the other way round.
-	for _, j := range append(append(append([]string{}, prTier...), codeTier...), scopedTier...) {
+	for _, j := range append(append(append(append([]string{}, prTier...), pullTier...), codeTier...), scopedTier...) {
 		for _, n := range needs(t, job(t, ci, j)) {
 			if contains(fullTier, n) || contains(nightlyTier, n) {
 				t.Errorf("PR-tier job %s needs full-tier job %s", j, n)
@@ -573,8 +633,11 @@ func TestUnitTiers(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	// PR-tier unit legs, coverage and adjacent checks run through ci-toolchain-run; the releasability gate is in the lint job.
 	image := job(t, ci, "image")
+	// The unit tier runs once, under -race, in Race: the image job runs no unit leg.
+	if strings.Contains(image, "test-unit") || strings.Contains(image, "coverage-gate") {
+		t.Error("the image job still runs a unit leg or the coverage gate; both run once, in Race")
+	}
 	for _, want := range []string{
-		`make ci-toolchain-run CMD="make test-unit-norace UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out`,
 		`make ci-toolchain-run CMD="make test-calibration"`,
 		`make ci-toolchain-run CMD="make api-diff"`,
 	} {
@@ -586,8 +649,8 @@ func TestUnitTiers(t *testing.T) {
 		t.Errorf("the lint job lacks %q", want)
 	}
 	race := job(t, ci, "test-race")
-	if !strings.Contains(race, `run: make ci-toolchain-run CMD="make test-unit UNIT_TEST_FLAGS=-v"`+"\n") {
-		t.Error("Race does not run make test-unit in the toolchain image")
+	if !strings.Contains(race, `run: make ci-toolchain-run CMD="make test-unit UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out`+"\n") {
+		t.Error("Race does not run make test-unit and the coverage gate on its profiles in the toolchain image")
 	}
 	mk := readFile(t, "Makefile")
 	for _, want := range []string{

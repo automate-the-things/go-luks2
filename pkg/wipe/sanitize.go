@@ -245,7 +245,7 @@ func (s *passStream) fill(buf []byte, off int64) {
 	binary.BigEndian.PutUint64(ctr[8:], sum)
 
 	clear(buf)
-	cipher.NewCTR(s.block, ctr[:]).XORKeyStream(buf, buf)
+	cipher.NewCTR(s.block, ctr[:]).XORKeyStream(buf, buf) // #nosec G407 -- ctr is the per-pass random IV plus the block offset, not a fixed nonce
 }
 
 // passFile is what a pass writes to: *os.File in production.
