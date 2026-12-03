@@ -82,7 +82,7 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 	// after a failed one, so one run reports every stage (ci-template v1.21).
 	// v1.24 may narrow a step further: off on a docs-only change, or on the
 	// full tier only; never wider.
-	keepsRunning := regexp.MustCompile(`\n        if: \$\{\{ !cancelled\(\) && env\.TOOLCHAIN_IMAGE != ''( && [^\n]*)? \}\}\n`) //nolint:misspell // the Actions function's spelling, not prose
+	keepsRunning := regexp.MustCompile(`\n        if: \$\{\{ !cancelled\(\) && env\.TOOLCHAIN_IMAGE != ''( && [^\n]*)? \}\}(   # v1\.78 \(pilot\))?\n`) //nolint:misspell // the Actions function's spelling, not prose
 	for _, jobText := range []string{image, lint} {
 		built := false
 		for _, block := range strings.Split(jobText, "\n      - ")[1:] {
@@ -538,12 +538,7 @@ func TestImageAndIntegrationJobsUseNoRunnerToolchain(t *testing.T) {
 		}
 		// Forge credentials, then LAN addresses, are masked before any other step; then stale stacks are reaped.
 		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 3)
-		third := "Reap stale CI stacks"
-		if name == "lint-gates" {
-			// The job probes for the target first and reaps only when there is one.
-			third = "Does the Makefile define lint-gates?"
-		}
-		if len(named) < 3 || named[0][1] != "Mask the forge credentials" || named[1][1] != "Mask the LAN addresses" || named[2][1] != third {
+		if len(named) < 3 || named[0][1] != "Mask the forge credentials" || named[1][1] != "Mask the LAN addresses" || named[2][1] != "Reap stale CI stacks" {
 			t.Errorf("%s does not start by masking the credentials and the LAN addresses, then reaping: %v", name, named)
 		}
 		steps := stepRun(t, j)
@@ -573,7 +568,7 @@ func TestToolchainStagesCacheByTrustClass(t *testing.T) {
 	if !strings.HasPrefix(ci, "# ci-template: v1.77 (customized)\n") {
 		t.Errorf("ci.yml does not declare ci-template v1.77: %.60q", ci)
 	}
-	for _, name := range []string{"lint", "image", "lint-gates", "merge-check", "test-race", "fips"} {
+	for _, name := range []string{"lint", "image", "merge-check", "test-race", "fips"} {
 		j := job(t, ci, name)
 		if !strings.Contains(j, "make ci-toolchain-run ") {
 			t.Errorf("%s runs no stage in the toolchain image", name)
@@ -633,7 +628,7 @@ func TestImageJobTrimsTheCachesBeforeTheStages(t *testing.T) {
 // toolchainJobs are the jobs that build the devcontainer images (each frees
 // the hosted runner's disk first: TestEveryCIJobRunsOnTheHostedRunner)
 // and run their stages in them.
-var toolchainJobs = []string{"lint", "image", "lint-gates", "integration", "soak", "test-race", "fips", "merge-check"}
+var toolchainJobs = []string{"lint", "image", "integration", "soak", "test-race", "fips", "merge-check"}
 
 // TestNoStepPrintsTheCredentials: ci-template v1.21.1 after a forge token
 // printed in a run. No step prints the credential file or the job

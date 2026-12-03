@@ -25,7 +25,7 @@ var (
 	// merge_group, schedule or dispatch passes CI Gate (`pull`).
 	pullTier   = []string{"merge-check"}
 	codeTier   = []string{"image"}
-	scopedTier = []string{"lint-gates"}
+	scopedTier = []string{} // v1.78 (pilot): Lint Gates are steps of lint
 	// fullTier carries CI_FULL_TIER's condition (fullJobIf): since ci-template
 	// v1.67 a pull_request runs it only when it carries ci:full, and the merge
 	// queue's merge_group run always does. integration is the three-shard
