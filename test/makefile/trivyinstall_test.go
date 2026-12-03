@@ -97,6 +97,7 @@ func (f *trivyFixture) install(t *testing.T, archiveSum, binarySum string) (stri
 	stdout, stderr, err := runMakeErr(t, env, "--no-print-directory", "trivy-install",
 		"TRIVY_DOWNLOAD_BASE="+f.base,
 		"TOOLS_DIR="+f.tools,
+		"TRIVY_VERSION=v0.75.0", // the fixture's release, not the pin file's
 		"TRIVY_SHA256_LINUX_AMD64="+archiveSum,
 		"TRIVY_SHA256_LINUX_ARM64="+archiveSum,
 		"TRIVY_BIN_SHA256_LINUX_AMD64="+binarySum,

@@ -1004,7 +1004,7 @@ env:
   # two fails the job rather than scanning with something else. Bumping one is
   # a DELIBERATE change, and the pin file is bumped in the same breath.
   GOLANGCI_LINT_VERSION: "v2.14.0"
-  GOSEC_VERSION: "v2.29.0"
+  GOSEC_VERSION: "v2.30.0"
   GOVULNCHECK_VERSION: "v1.8.0"
   # v1.54 (ruling 1137): HOSTED_JOBS_PER_REPO and HOSTED_QUEUE_GRACE_SECONDS
   # (v1.48) are removed; the limits of `Balanced runner pool (ruling 1137)`
