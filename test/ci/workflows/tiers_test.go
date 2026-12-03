@@ -256,6 +256,39 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	}
 }
 
+// TestFreeRunnerDiskOnlyUnder25G pins the v1.78 (pilot) disk gate: every
+// "Free runner disk" step reads the free space on /, prints it, and returns
+// before removing anything at 25G or more.
+func TestFreeRunnerDiskOnlyUnder25G(t *testing.T) {
+	ci := readFile(t, ".github/workflows/ci.yml")
+	steps := 0
+	for _, id := range jobIDs(t, ci) {
+		j := job(t, ci, id)
+		free := strings.Index(j, "- name: "+freeDiskStep+"\n")
+		if free < 0 {
+			continue
+		}
+		steps++
+		block, _, _ := strings.Cut(j[free:], "\n\n")
+		df := strings.Index(block, "df --output=avail -BG /")
+		early := strings.Index(block, `[ "$avail" -ge 25 ]; then`)
+		rm := strings.Index(block, "sudo rm -rf")
+		switch {
+		case df < 0 || early < 0 || rm < 0:
+			t.Errorf("job %s's %q step has no 25G gate:\n%s", id, freeDiskStep, block)
+		case !(df < early && early < rm):
+			t.Errorf("job %s's %q step removes before it checks the free space:\n%s", id, freeDiskStep, block)
+		case !strings.Contains(block, `echo "free on /: ${avail:-unknown}G`):
+			t.Errorf("job %s's %q step does not print the free space:\n%s", id, freeDiskStep, block)
+		case !strings.Contains(block[early:rm], "exit 0"):
+			t.Errorf("job %s's %q step does not return early at 25G:\n%s", id, freeDiskStep, block)
+		}
+	}
+	if steps == 0 {
+		t.Errorf("no %q step in ci.yml", freeDiskStep)
+	}
+}
+
 // TestNoRetiredRunnerLabel: no workflow uses a retired label, and actionlint.yaml does not accept one.
 func TestNoRetiredRunnerLabel(t *testing.T) {
 	for _, f := range workflowFiles(t) {

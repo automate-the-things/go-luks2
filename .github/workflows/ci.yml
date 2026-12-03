@@ -1926,6 +1926,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -2214,6 +2217,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -2519,6 +2525,9 @@ jobs:
       - name: Free runner disk
         if: ${{ steps.probe.outputs.has_target == 'true' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -2637,6 +2646,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -2788,6 +2800,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -2976,6 +2991,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -3078,6 +3096,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -3286,6 +3307,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -3385,6 +3409,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
