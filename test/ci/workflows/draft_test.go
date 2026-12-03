@@ -133,46 +133,63 @@ func TestCIGateFailsOnADraft(t *testing.T) {
 // files LINT_GATES_PATTERN matches (`scoped` in CI Gate).
 func TestLintGatesJob(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	lg := job(t, ci, "lint-gates")
 
-	if !contains(scopedTier, "lint-gates") || contains(prTier, "lint-gates") || contains(fullTier, "lint-gates") || contains(nightlyTier, "lint-gates") {
-		t.Error("lint-gates is not the scoped tier")
+	// v1.78 (pilot): no lint-gates job, no need of it and no CI Gate check
+	// of it; Lint Gates are steps of the lint job, whose result CI Gate keeps.
+	if strings.Contains(ci, "\n  lint-gates:\n") {
+		t.Error("ci.yml still has a lint-gates job (v1.78 pilot: steps of lint)")
 	}
-	if got := jobIfOf(t, lg); got != scopedJobIf {
-		t.Errorf("lint-gates has if %q, want %q", got, scopedJobIf)
+	for _, id := range jobIDs(t, ci) {
+		if contains(needs(t, job(t, ci, id)), "lint-gates") {
+			t.Errorf("job %s needs lint-gates, which is no job", id)
+		}
 	}
-	if !contains(needs(t, job(t, ci, "ci-gate")), "lint-gates") {
-		t.Error("CI Gate does not need lint-gates")
+	if strings.Contains(ci, "needs.lint-gates.") {
+		t.Error("ci.yml reads needs.lint-gates, which is no job")
 	}
-	if !strings.Contains(ci, "check lint-gates  \"${{ needs.lint-gates.result }}\" scoped\n") {
-		t.Error("CI Gate does not check lint-gates as scoped")
+	if contains(scopedTier, "lint-gates") || contains(prTier, "lint-gates") || contains(fullTier, "lint-gates") || contains(nightlyTier, "lint-gates") {
+		t.Error("lint-gates is still in a tier list")
 	}
-	if contains(needs(t, lg), "image") || contains(needs(t, lg), "lint") {
-		t.Error("lint-gates needs the image or lint job; it runs beside them, not after them")
+	if !contains(needs(t, job(t, ci, "ci-gate")), "lint") {
+		t.Error("CI Gate does not need lint")
+	}
+	if !strings.Contains(ci, "check lint        \"${{ needs.lint.result }}\" pr\n") {
+		t.Error("CI Gate does not check lint")
 	}
 
-	steps := stepRun(t, lg)
-	probe := steps["Does the Makefile define lint-gates?"]
+	lint := job(t, ci, "lint")
+	steps := stepRun(t, lint)
+	const probeName, runName = "Lint Gates - does the Makefile define lint-gates?", "Lint Gates - make lint-gates (toolchain image)"
+	probe := steps[probeName]
 	if probe == "" || strings.Contains(probe, "make ") {
 		t.Errorf("the probe step is missing or runs a recipe: %q", probe)
 	}
 	if !strings.Contains(probe, "git ls-files -- Makefile '*.mk'") || !strings.Contains(probe, "has_target=") {
 		t.Errorf("the probe does not look for the target in the Makefile and tracked *.mk: %q", probe)
 	}
-	run := steps["make lint-gates"]
+	run := steps[runName]
 	// No -k: the first failing gate ends the step.
 	if !strings.Contains(run, `make ci-toolchain-run CMD="make lint-gates `) {
-		t.Errorf("lint-gates does not run make lint-gates, without -k, in the toolchain image: %q", run)
+		t.Errorf("Lint does not run make lint-gates, without -k, in the toolchain image: %q", run)
 	}
-	const defined = "steps.probe.outputs.has_target == 'true'"
-	for _, block := range strings.Split(lg, "\n      - ")[1:] {
+	const scoped = "needs.preflight.outputs.lint_gates != 'false'"
+	for _, block := range strings.Split(lint, "\n      - ")[1:] {
 		name, _, _ := strings.Cut(strings.TrimPrefix(block, "name: "), "\n")
-		switch {
-		case strings.HasPrefix(block, "uses: "), name == "Mask the forge credentials", name == "Mask the LAN addresses",
-			name == "Does the Makefile define lint-gates?", name == "Tear down":
-		case !strings.Contains(block, defined):
-			t.Errorf("lint-gates step %q runs whether or not the Makefile defines the target", name)
+		switch name {
+		case probeName:
+			if !strings.Contains(block, "id: lgprobe") || !strings.Contains(block, scoped) {
+				t.Errorf("the probe step has no id lgprobe or no path gate:\n%s", block)
+			}
+		case runName:
+			for _, want := range []string{scoped, "steps.lgprobe.outputs.has_target == 'true'", "env.TOOLCHAIN_IMAGE != ''"} {
+				if !strings.Contains(block, want) {
+					t.Errorf("the lint-gates step is not gated on %q:\n%s", want, block)
+				}
+			}
 		}
+	}
+	if p, r := strings.Index(lint, "- name: "+probeName+"\n"), strings.Index(lint, "- name: "+runName+"\n"); p < 0 || r < p {
+		t.Error("the Lint Gates probe does not come before make lint-gates")
 	}
 }
 
