@@ -597,6 +597,8 @@ RO_ALLOW = {
     "&& fromJSON(vars.CI_PREFLIGHT_RUNS_ON || "
     "'[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]') || 'ubuntu-latest') || 'ubuntu-latest'": "ci.yml: preflight (v1.66)",
     "github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk'": "code-review.yml: scope, gate",
+    # ci-template v1.78: template-harness is hosted on every event (python3 on the runner).
+    "github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch'": "ci.yml: template-harness (v1.78)",
     # ci-template v1.54: every other ci.yml job reads the pool that
     # preflight's Balanced runner pool step picks.
     "github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk'":
