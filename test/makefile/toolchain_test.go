@@ -230,10 +230,13 @@ func TestToolchainBuildsGosecAgainstThePinnedXTools(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^XTOOLS_VERSION=v\d+\.\d+\.\d+$`).Match(pins) {
 		t.Errorf("tool-pins.env carries no XTOOLS_VERSION=vX.Y.Z pin")
 	}
-	for _, key := range []string{"GOSEC_GRPC_VERSION", "GOSEC_XNET_VERSION"} {
-		if !regexp.MustCompile(`(?m)^` + key + `=v\d+\.\d+\.\d+$`).Match(pins) {
-			t.Errorf("tool-pins.env carries no %s=vX.Y.Z pin", key)
-		}
+	if !regexp.MustCompile(`(?m)^GOSEC_XNET_VERSION=v\d+\.\d+\.\d+$`).Match(pins) {
+		t.Errorf("tool-pins.env carries no GOSEC_XNET_VERSION=vX.Y.Z pin")
+	}
+	// gosec's own go.mod names a fixed grpc: forcing one would only risk a
+	// downgrade below what gosec requires.
+	if strings.Contains(string(pins), "GOSEC_GRPC_VERSION") {
+		t.Errorf("tool-pins.env still pins GOSEC_GRPC_VERSION; gosec's own grpc is the floor")
 	}
 	dockerfile, err := os.ReadFile(filepath.Join(root, "build/docker/devcontainer/Dockerfile")) // #nosec G304 -- the repository's own Dockerfile
 	if err != nil {
@@ -241,7 +244,7 @@ func TestToolchainBuildsGosecAgainstThePinnedXTools(t *testing.T) {
 	}
 	for _, want := range []string{
 		`go mod init gosec-build`,
-		`go get "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" "google.golang.org/grpc@${GOSEC_GRPC_VERSION}" "golang.org/x/net@${GOSEC_XNET_VERSION}"`,
+		`go get "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" "golang.org/x/net@${GOSEC_XNET_VERSION}"`,
 		`go install -ldflags "-X main.Version=${GOSEC_VERSION}" github.com/securego/gosec/v2/cmd/gosec;`,
 	} {
 		if !strings.Contains(string(dockerfile), want) {
@@ -374,6 +377,7 @@ func TestToolchainProvesWhichGoBuiltGosec(t *testing.T) {
 		`built="$(go version -m "$(command -v gosec)")"`,
 		`head -n 1 | grep -qx ".*: $gover"`,
 		`dep[[:space:]]+golang\.org/x/tools[[:space:]]+${XTOOLS_VERSION}[[:space:]]`,
+		`dep[[:space:]]+golang\.org/x/net[[:space:]]+${GOSEC_XNET_VERSION}[[:space:]]`,
 	} {
 		if !strings.Contains(stage, want) {
 			t.Errorf("the toolchain stage does not check %q", want)
