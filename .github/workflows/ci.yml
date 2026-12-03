@@ -2443,6 +2443,26 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: make ci-trim-caches
 
+      # v1.78 (pilot): the hosted Go cache, as in the lint job.
+      - name: Name the hosted Go cache
+        id: gocache   # v1.78 (pilot)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
+        run: |   # v1.78 (pilot)
+          echo "toolchain=${TOOLCHAIN_IMAGE##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
+          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
+          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+
+      # v1.78 (pilot)
+      - name: Restore the hosted Go cache
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # v1.78 (pilot)
+          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
+          key: go-image-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
+          restore-keys: |   # v1.78 (pilot)
+            go-image-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-image-${{ runner.os }}-
+
       - name: make build (toolchain image)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         run: make ci-toolchain-run CMD="make build"
@@ -2605,6 +2625,28 @@ jobs:
           fi
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      # v1.78 (pilot): the hosted Go cache, as in the lint job, only when
+      # there is a merged tree to compile (so no empty cache is saved).
+      - name: Name the hosted Go cache
+        id: gocache   # v1.78 (pilot)
+        if: ${{ env.MERGED_TREE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
+        run: |   # v1.78 (pilot)
+          tc=$(make -s toolchain-image)   # v1.78 (pilot)
+          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
+          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
+          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+
+      # v1.78 (pilot)
+      - name: Restore the hosted Go cache
+        if: ${{ env.MERGED_TREE != '' && steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # v1.78 (pilot)
+          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
+          key: go-merged-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
+          restore-keys: |   # v1.78 (pilot)
+            go-merged-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-merged-${{ runner.os }}-
 
       - name: Compile the merged tree (toolchain image)
         if: env.MERGED_TREE != ''
@@ -2939,6 +2981,28 @@ jobs:
           pattern: coverage-integration-*
           path: profiles
 
+      # v1.78 (pilot): the hosted Go cache, as in the lint job; the combined
+      # gate compiles the coverage tools in the toolchain image.
+      - name: Name the hosted Go cache
+        id: gocache   # v1.78 (pilot)
+        if: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
+        run: |   # v1.78 (pilot)
+          tc=$(make -s toolchain-image)   # v1.78 (pilot)
+          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
+          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
+          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+
+      # v1.78 (pilot)
+      - name: Restore the hosted Go cache
+        if: ${{ steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # v1.78 (pilot)
+          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
+          key: go-covgate-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
+          restore-keys: |   # v1.78 (pilot)
+            go-covgate-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-covgate-${{ runner.os }}-
+
       - name: Combined coverage gate, unit and three shards (toolchain image)
         if: github.server_url == 'https://github.com'   # CUSTOMIZE: the shards' gate
         run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/unit/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"
@@ -3242,6 +3306,28 @@ jobs:
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
 
+      # v1.78 (pilot): the hosted Go cache, as in the lint job, apart from
+      # the non-race build caches by its key (go-race-...).
+      - name: Name the hosted Go cache
+        id: gocache   # v1.78 (pilot)
+        if: ${{ needs.preflight.outputs.docs_only != 'true' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
+        run: |   # v1.78 (pilot)
+          tc=$(make -s toolchain-image)   # v1.78 (pilot)
+          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
+          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
+          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+
+      # v1.78 (pilot)
+      - name: Restore the hosted Go cache
+        if: ${{ needs.preflight.outputs.docs_only != 'true' && steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # v1.78 (pilot)
+          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
+          key: go-race-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
+          restore-keys: |   # v1.78 (pilot)
+            go-race-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-race-${{ runner.os }}-
+
       # CUSTOMIZE (go-luks2, CI speed): the unit tier runs ONCE, here, under
       # -race. Its legs write the per-package profiles and the coverage gate
       # (COVERAGE_THRESHOLD plus coverage-floors.txt) reads them in the same
@@ -3342,6 +3428,28 @@ jobs:
           fi
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      # v1.78 (pilot): the hosted Go cache, as in the lint job; its own key
+      # keeps the GOFIPS140 build cache apart from the others.
+      - name: Name the hosted Go cache
+        id: gocache   # v1.78 (pilot)
+        if: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
+        run: |   # v1.78 (pilot)
+          tc=$(make -s toolchain-image)   # v1.78 (pilot)
+          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
+          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
+          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+
+      # v1.78 (pilot)
+      - name: Restore the hosted Go cache
+        if: ${{ steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # v1.78 (pilot)
+          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
+          key: go-fips-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
+          restore-keys: |   # v1.78 (pilot)
+            go-fips-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-fips-${{ runner.os }}-
 
       - name: FIPS build, import proof and unit tests (toolchain image)
         run: make ci-toolchain-run CMD="make test-fips-mode"

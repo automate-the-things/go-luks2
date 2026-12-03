@@ -585,6 +585,73 @@ func TestToolchainStagesCacheByTrustClass(t *testing.T) {
 	}
 }
 
+// hostedGoCacheJobs maps each job that compiles Go in the toolchain image to
+// its hosted Go cache key part (ci-template v1.78 pilot).
+var hostedGoCacheJobs = map[string]string{
+	"lint": "lint", "image": "image", "merge-check": "merged", "test-race": "race",
+	"integration-coverage": "covgate", "fips": "fips",
+}
+
+const hostedGoCacheUses = "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n"
+
+// TestHostedGoCache pins the v1.78 (pilot) hosted Go cache: on a
+// GitHub-hosted runner only, each toolchain job restores runner.temp/go-cache
+// with actions/cache at its pinned SHA, keyed by job, OS, go.sum and the
+// toolchain image's input hash, before its first toolchain stage, and hands
+// the directory to `make ci-toolchain-run` as CI_GO_CACHE_DIR.
+func TestHostedGoCache(t *testing.T) {
+	ci := readFile(t, ".github/workflows/ci.yml")
+	if n := strings.Count(ci, "actions/cache@"); n != strings.Count(ci, hostedGoCacheUses) {
+		t.Errorf("an actions/cache use is not pinned to %q", strings.TrimSpace(hostedGoCacheUses))
+	}
+	if n := strings.Count(ci, hostedGoCacheUses); n != len(hostedGoCacheJobs) {
+		t.Errorf("ci.yml has %d hosted Go cache steps, want %d (one per toolchain job)", n, len(hostedGoCacheJobs))
+	}
+	for id, part := range hostedGoCacheJobs {
+		j := job(t, ci, id)
+		prefix := "go-" + part + "-${{ runner.os }}-"
+		for _, want := range []string{
+			hostedGoCacheUses,
+			"          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)\n",
+			"          key: " + prefix + "${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)\n",
+			"          restore-keys: |   # v1.78 (pilot)\n            " + prefix + "${{ hashFiles('go.sum') }}-\n            " + prefix + "\n",
+			`echo "toolchain=${`,
+			`echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"`,
+		} {
+			if !strings.Contains(j, want) {
+				t.Errorf("job %s's hosted Go cache lacks %q", id, want)
+			}
+		}
+		name := strings.Index(j, "- name: Name the hosted Go cache\n")
+		if name < 0 {
+			t.Errorf("job %s has no step naming the hosted Go cache", id)
+			continue
+		}
+		block, _, _ := strings.Cut(j[name:], "\n\n")
+		for _, want := range []string{"id: gocache", "github.server_url == 'https://github.com'", "runner.environment == 'github-hosted'"} {
+			if !strings.Contains(block, want) {
+				t.Errorf("job %s's hosted Go cache is not limited to a GitHub-hosted runner (%q):\n%s", id, want, block)
+			}
+		}
+		restore := strings.Index(j, "- name: Restore the hosted Go cache\n")
+		rblock := ""
+		if restore >= 0 {
+			rblock, _, _ = strings.Cut(j[restore:], "\n\n")
+		}
+		if !strings.Contains(rblock, "steps.gocache.outputs.toolchain != ''") || !strings.Contains(rblock, hostedGoCacheUses) {
+			t.Errorf("job %s does not restore the cache only once it is named:\n%s", id, rblock)
+		}
+		if stage := strings.Index(j, "run: make ci-toolchain-run"); restore < name || stage < restore {
+			t.Errorf("job %s: the cache is not named, then restored, before the first toolchain stage", id)
+		}
+	}
+	for _, id := range []string{"preflight", "integration", "soak", "ci-gate"} {
+		if strings.Contains(job(t, ci, id), "actions/cache@") {
+			t.Errorf("job %s compiles nothing in the toolchain image and restores a Go cache", id)
+		}
+	}
+}
+
 // TestImageJobTrimsTheCachesBeforeTheStages: ci-template v1.22's `Trim the CI
 // caches` step, as `make ci-trim-caches`, comes right after the image build
 // and before any stage adds to the volumes.
