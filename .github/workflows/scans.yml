@@ -1,4 +1,20 @@
-# scans-template: v1.0.0 (customized) — the scans on main.
+# scans-template: v1.1.0 (customized) — the scans on main, nightly.
+# v1.1.0 (2026-12-03, Tenant Agent order 15:33Z; ci-template v1.80): every
+# security scan is off the pull request pipeline. ci.yml v1.80 drops
+# `make gosec` and the v1.74 govulncheck step, so this workflow is where
+# gosec, govulncheck, go mod verify, trivy fs (all four in `make security`)
+# and trivy image run, nightly on main and on workflow_dispatch on main.
+# It is a reusable workflow: nightly.yml's `scans` job calls it on
+# nightly's schedule, so the repository keeps one nightly schedule and this
+# file has no cron of its own (a called workflow sees the caller's event,
+# `schedule` or `workflow_dispatch`, and ref). Its own workflow_dispatch on
+# main still runs it alone. The caller grants the union of the permissions
+# below (contents read, issues write), or the call fails before any job.
+# CUSTOMIZE (go-luks2): the template's new `security` and `security-issue`
+# jobs are this file's one `scans` job, which already scans main's own tree
+# (there is no bump half here) with `make security` and `trivy image` at the
+# same flags, fails on any finding and opens or updates its ONE issue
+# (SCAN_ISSUE_TITLE); v1.1.0 only adds the nightly trigger to it.
 # ci-template v1.42 makes the CI Gate hermetic (owner ruling 742 (1)), so
 # every check that fails on the state of the world rather than on a change
 # runs here, and only here: `make deps-check`, `make security` (gosec,
@@ -10,8 +26,8 @@
 # run is red; a run with no finding closes that issue.
 #
 # CUSTOMIZE (go-luks2), against the template:
-#   - workflow_dispatch on main only, no `schedule:`: this repository's
-#     nightly run is suspended and TestNoScheduleTrigger allows no schedule.
+#   - No `schedule:` of its own: only nightly.yml is scheduled
+#     (TestOnlyNightlyIsScheduled), and since v1.1.0 it calls this file.
 #   - Each check is its own step, named as it was in ci.yml, running through
 #     `make ci-toolchain-run` as ci.yml's stages do; the images are built as
 #     ci.yml's image job builds them (apk-index-sum, apt-index-sum,
@@ -22,6 +38,8 @@
 name: Scans
 
 on:
+  # v1.1.0: nightly.yml's `scans` job calls this file on its schedule.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -38,7 +56,8 @@ env:
 jobs:
   scans:
     name: Scans
-    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    # v1.1.0: on nightly.yml's schedule (through workflow_call) and on dispatch, main only.
+    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     # Least privilege: the one write is the issue for a finding.
