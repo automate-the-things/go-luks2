@@ -51,6 +51,10 @@ func runsOnViolation(file, jobID, line string) string {
 		// `batch` arm is taken only off github.com.
 		return ""
 	}
+	if file == "ci.yml" && jobID == "gitleaks" && strings.TrimSpace(line) == gitleaksRunsOnV180 {
+		// ci-template v1.80: gitleaks is hosted as template-harness is.
+		return ""
+	}
 	if file == "ci.yml" && jobID != "preflight" && strings.TrimSpace(value) == selectRunsOn(jobID) {
 		// Every other ci.yml job runs on the pool preflight picks, in this exact form.
 		return ""
@@ -110,6 +114,9 @@ func TestCIJobsRunOnTheV166Selection(t *testing.T) {
 		}
 		if id == "template-harness" {
 			want = templateHarnessRunsOnV178
+		}
+		if id == "gitleaks" {
+			want = gitleaksRunsOnV180
 		}
 		got := jobRunsOn.FindAllStringSubmatch(job(t, ci, id), -1)
 		if len(got) != 1 || got[0][1] != want {
