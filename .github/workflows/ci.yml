@@ -844,8 +844,8 @@ name: CI
 #              Lint Gates, Merged Tree and Race. Lint (ci-template v1.30)
 #              runs the tool pins, lint, the releasability gates, the
 #              build-tag assertion, gosec and deps-check in the toolchain
-#              image. Lint Gates (v1.27) runs `make lint-gates` beside it,
-#              only when the Makefile defines the target. The image job runs
+#              image. Lint Gates (v1.27; v1.78 (pilot): steps of Lint) runs
+#              `make lint-gates` only when the Makefile defines the target. The image job runs
 #              build and test in the toolchain image built at this commit,
 #              and with them the linux binaries, the 32-bit vet, the
 #              calibration tests (no -race) and the API gate. Race is the
@@ -1926,6 +1926,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -1981,6 +1984,31 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: make ci-trim-caches
 
+      # v1.78 (pilot): the hosted Go cache. On a GitHub-hosted runner only,
+      # runner.temp/go-cache (build/, mod/, golangci/) is restored here,
+      # bind-mounted by `make ci-toolchain-run` (CI_GO_CACHE_DIR) and saved
+      # by actions/cache at job end. The key is the job, the OS, go.sum and
+      # the toolchain image's input hash (the TOOLCHAIN_IMAGE tag). A
+      # self-hosted runner keeps its named cache volumes.
+      - name: Name the hosted Go cache
+        id: gocache   # v1.78 (pilot)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
+        run: |   # v1.78 (pilot)
+          echo "toolchain=${TOOLCHAIN_IMAGE##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
+          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
+          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+
+      # v1.78 (pilot)
+      - name: Restore the hosted Go cache
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # v1.78 (pilot)
+          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
+          key: go-lint-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
+          restore-keys: |   # v1.78 (pilot)
+            go-lint-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-lint-${{ runner.os }}-
+
       # CUSTOMIZE: the analysers must SAY they are the pinned versions (#21):
       # gosec takes its version from ldflags, so a pinned install alone still
       # self-reports `dev`, and a scan by an unknown version is no gate.
@@ -1990,12 +2018,39 @@ jobs:
 
       # make lint: gofmt, golangci-lint and actionlint, each required, golangci-
       # lint printing path and line only. .golangci.yml enables staticcheck,
-      # errcheck, unused, ineffassign, misspell and gocritic. v1.27: a repo's
-      # `make lint-gates` runs in the lint-gates job beside this one, never
-      # here and never as a prerequisite of lint.
+      # errcheck, unused, ineffassign, misspell and gocritic. v1.78 (pilot): a
+      # repo's `make lint-gates` runs in the Lint Gates steps below, never as
+      # a prerequisite of lint.
       - name: make lint (toolchain image)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: make ci-toolchain-run CMD="make lint GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      # v1.78 (pilot): Lint Gates, once its own job, as two steps of Lint.
+      # The path gate stays (preflight's lint_gates output: on a PR, only
+      # when a changed file matches LINT_GATES_PATTERN). The probe is a
+      # source check on the runner's shell; a repository with no lint-gates
+      # target gets an OK and no gate step. v1.29.1: no -k, the first
+      # failing gate ends the step (ruling 226(15)). CUSTOMIZE: this
+      # repository defines no lint-gates target.
+      - name: Lint Gates - does the Makefile define lint-gates?
+        id: lgprobe   # v1.78 (pilot)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.lint_gates != 'false' }}   # v1.78 (pilot)
+        run: |
+          mapfile -t mk < <(git ls-files -- Makefile '*.mk')
+          if [ "${#mk[@]}" -gt 0 ] && grep -qE '^lint-gates[[:space:]]*:([^=]|$)' "${mk[@]}"; then
+            echo "lint-gates target found"
+            echo "has_target=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "OK: no lint-gates target in the Makefile; nothing to run"
+            echo "has_target=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # v1.78 (pilot)
+      - name: Lint Gates - make lint-gates (toolchain image)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.lint_gates != 'false' && steps.lgprobe.outputs.has_target == 'true' }}   # v1.78 (pilot)
+        env:
+          IN_IMAGE_NETWORK: none   # CUSTOMIZE: bridge when a gate needs the module proxy or a network
+        run: make ci-toolchain-run CMD="make lint-gates GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # v1.32 (2026-11-08, Tenant Agent m2098 item 2, InfoSec finding): the
       # internal-name gate. Its patterns are internal values, so they never
@@ -2214,6 +2269,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -2385,6 +2443,26 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: make ci-trim-caches
 
+      # v1.78 (pilot): the hosted Go cache, as in the lint job.
+      - name: Name the hosted Go cache
+        id: gocache   # v1.78 (pilot)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
+        run: |   # v1.78 (pilot)
+          echo "toolchain=${TOOLCHAIN_IMAGE##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
+          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
+          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+
+      # v1.78 (pilot)
+      - name: Restore the hosted Go cache
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # v1.78 (pilot)
+          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
+          key: go-image-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
+          restore-keys: |   # v1.78 (pilot)
+            go-image-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-image-${{ runner.os }}-
+
       - name: make build (toolchain image)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         run: make ci-toolchain-run CMD="make build"
@@ -2442,145 +2520,9 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null || true
 
-  # v1.27: a repository's `make lint-gates` (its own gates beside `make lint`:
-  # script, workflow, generated-code and module checks) runs in this job, in
-  # parallel with the image job's `make lint`, not in series after it, so
-  # Lint's wall time is the longer of the two and not their sum. It runs only
-  # when the Makefile (or a tracked *.mk) defines a lint-gates target; a
-  # repository without one gets an OK and a green job, with no image built.
-  # `make lint` and `go vet` stay where they are. A repository whose `make
-  # lint` lists lint-gates as a prerequisite removes it from lint in the PR
-  # that adopts v1.27, or the gates run twice. The toolchain image comes from
-  # `make docker-build`, as in the image job, which builds only a tag the
-  # daemon does not already hold (devcontainer.md §6). A lint-class check, so
-  # it is on the PR tier and runs on a docs-only PR. CUSTOMIZE: this
-  # repository defines no lint-gates target, so the job prints OK and passes;
-  # the stage recipes are Makefile targets (ci-reap-stacks, ci-trim-caches,
-  # ci-toolchain-run), as in the image job.
-  # v1.29.1 (ruling 226(15), 108 repair): the step fails fast. `make
-  # lint-gates` runs without `-k`, so the first failing gate ends the step
-  # and the job; the gates after it run on the next push.
-  lint-gates:
-    name: Lint Gates [toolchain image]
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
-    needs: preflight     # v1.34
-    # v1.26: never on a draft. v1.30: only on the guard's `run`, and on a PR
-    # only when a changed file matches LINT_GATES_PATTERN (fix 3).
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.lint_gates != 'false' }}
-    timeout-minutes: 45       # CUSTOMIZE: the repo's lint-gates time, with honest headroom
-    env:
-      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      # v1.22: the cache volumes' trust class (as in the image job).
-      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
-    permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-      # v1.21.1: mask the forge credentials before any other step (as above).
-      - name: Mask the forge credentials
-        run: |
-          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            val=${!v:-}
-            [ -n "$val" ] || continue
-            echo "::add-mask::$val"
-            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
-          done
-
-      # Ruling 887: the LAN addresses this runner's environment names, masked
-      # before any step that builds can print one.
-      # CUSTOMIZE (go-luks2): Makefile target, no shell scripts (#211).
-      - name: Mask the LAN addresses
-        run: make ci-mask-lan
-
-      # A source check on the runner's shell: no make recipe runs here.
-      - name: Does the Makefile define lint-gates?
-        id: probe
-        run: |
-          mapfile -t mk < <(git ls-files -- Makefile '*.mk')
-          if [ "${#mk[@]}" -gt 0 ] && grep -qE '^lint-gates[[:space:]]*:([^=]|$)' "${mk[@]}"; then
-            echo "lint-gates target found"
-            echo "has_target=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "OK: no lint-gates target in the Makefile; nothing to run"
-            echo "has_target=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Reap stale CI stacks
-        if: ${{ steps.probe.outputs.has_target == 'true' }}
-        run: make ci-reap-stacks
-
-      # Company Agent m2077: a GitHub-hosted runner starts with about 14 GB
-      # free, which the devcontainer images this job builds outgrow. On
-      # github.com only, remove the preinstalled SDKs and images this
-      # pipeline never uses before the build. A runner elsewhere keeps its
-      # disk as it is.
-      - name: Free runner disk
-        if: ${{ steps.probe.outputs.has_target == 'true' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-          docker image prune --all --force >/dev/null || true
-          df -h /
-
-      # v1.30 (fix 1): the registry cache first, then the toolchain image
-      # alone (`make docker-build-toolchain`); this job never builds the
-      # integration image.
-      - name: Pull the toolchain image from the registry cache
-        id: tcache
-        if: ${{ steps.probe.outputs.has_target == 'true' }}
-        env:
-          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
-        run: |
-          # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
-          # publishes it from main). A hit names TOOLCHAIN_IMAGE and the
-          # build step below does not run; a miss builds, as before.
-          if make -s ci-image-cache-pull; then
-            echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
-          else
-            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
-          fi
-
-      - name: Build the toolchain image
-        if: ${{ steps.probe.outputs.has_target == 'true' && steps.tcache.outputs.hit != 'true' }}   # v1.77
-        run: |
-          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
-            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
-            done )
-          bp=
-          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
-            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
-          fi
-          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
-          rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
-
-      # Ruling 901: the images the job built or pulled carry no private address in their history or
-      # config, checked after the build and before any use, on a pool runner.
-      # CUSTOMIZE (go-luks2): Makefile target, no shell scripts (#211).
-      - name: Check the images carry no private address
-        if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && env.TOOLCHAIN_IMAGE != '' && runner.environment != 'github-hosted' }}
-        run: make ci-image-history IMAGES="$TOOLCHAIN_IMAGE"
-
-      # v1.22: bound this repo's cache volumes (as in the image job). It never
-      # fails the job and keeps every volume a container mounts.
-      - name: Trim the CI caches
-        if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && env.TOOLCHAIN_IMAGE != '' }}
-        run: make ci-trim-caches
-
-      # v1.29.1: no -k; the first failing gate ends the step (ruling 226(15)).
-      - name: make lint-gates
-        if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && env.TOOLCHAIN_IMAGE != '' }}
-        env:
-          IN_IMAGE_NETWORK: none   # CUSTOMIZE: bridge when a gate needs the module proxy or a network
-        run: make ci-toolchain-run CMD="make lint-gates GO_BUILD_TAGS='$GO_BUILD_TAGS'"
-
-      - name: Tear down
-        if: always()
-        run: rm -f "$RUNNER_TEMP/gomodauth.env"
+  # v1.78 (pilot): the lint-gates job (7s on #538) is gone; its probe and
+  # `make lint-gates` run as steps of the lint job, with the same path gate
+  # (preflight's lint_gates output) and their own step names.
 
   # THE MERGE RESULT, which nothing else in this pipeline looks at. CUSTOMIZE:
   # a job of the integration job's shape. Every other check reads the BRANCH
@@ -2637,6 +2579,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -2680,6 +2625,28 @@ jobs:
           fi
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      # v1.78 (pilot): the hosted Go cache, as in the lint job, only when
+      # there is a merged tree to compile (so no empty cache is saved).
+      - name: Name the hosted Go cache
+        id: gocache   # v1.78 (pilot)
+        if: ${{ env.MERGED_TREE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
+        run: |   # v1.78 (pilot)
+          tc=$(make -s toolchain-image)   # v1.78 (pilot)
+          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
+          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
+          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+
+      # v1.78 (pilot)
+      - name: Restore the hosted Go cache
+        if: ${{ env.MERGED_TREE != '' && steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # v1.78 (pilot)
+          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
+          key: go-merged-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
+          restore-keys: |   # v1.78 (pilot)
+            go-merged-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-merged-${{ runner.os }}-
 
       - name: Compile the merged tree (toolchain image)
         if: env.MERGED_TREE != ''
@@ -2788,6 +2755,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -2976,6 +2946,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -3007,6 +2980,28 @@ jobs:
         with:
           pattern: coverage-integration-*
           path: profiles
+
+      # v1.78 (pilot): the hosted Go cache, as in the lint job; the combined
+      # gate compiles the coverage tools in the toolchain image.
+      - name: Name the hosted Go cache
+        id: gocache   # v1.78 (pilot)
+        if: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
+        run: |   # v1.78 (pilot)
+          tc=$(make -s toolchain-image)   # v1.78 (pilot)
+          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
+          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
+          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+
+      # v1.78 (pilot)
+      - name: Restore the hosted Go cache
+        if: ${{ steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # v1.78 (pilot)
+          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
+          key: go-covgate-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
+          restore-keys: |   # v1.78 (pilot)
+            go-covgate-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-covgate-${{ runner.os }}-
 
       - name: Combined coverage gate, unit and three shards (toolchain image)
         if: github.server_url == 'https://github.com'   # CUSTOMIZE: the shards' gate
@@ -3078,6 +3073,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -3286,6 +3284,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -3304,6 +3305,28 @@ jobs:
           fi
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      # v1.78 (pilot): the hosted Go cache, as in the lint job, apart from
+      # the non-race build caches by its key (go-race-...).
+      - name: Name the hosted Go cache
+        id: gocache   # v1.78 (pilot)
+        if: ${{ needs.preflight.outputs.docs_only != 'true' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
+        run: |   # v1.78 (pilot)
+          tc=$(make -s toolchain-image)   # v1.78 (pilot)
+          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
+          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
+          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+
+      # v1.78 (pilot)
+      - name: Restore the hosted Go cache
+        if: ${{ needs.preflight.outputs.docs_only != 'true' && steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # v1.78 (pilot)
+          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
+          key: go-race-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
+          restore-keys: |   # v1.78 (pilot)
+            go-race-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-race-${{ runner.os }}-
 
       # CUSTOMIZE (go-luks2, CI speed): the unit tier runs ONCE, here, under
       # -race. Its legs write the per-package profiles and the coverage gate
@@ -3385,6 +3408,9 @@ jobs:
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           docker image prune --all --force >/dev/null || true
@@ -3402,6 +3428,28 @@ jobs:
           fi
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      # v1.78 (pilot): the hosted Go cache, as in the lint job; its own key
+      # keeps the GOFIPS140 build cache apart from the others.
+      - name: Name the hosted Go cache
+        id: gocache   # v1.78 (pilot)
+        if: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
+        run: |   # v1.78 (pilot)
+          tc=$(make -s toolchain-image)   # v1.78 (pilot)
+          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
+          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
+          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+
+      # v1.78 (pilot)
+      - name: Restore the hosted Go cache
+        if: ${{ steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # v1.78 (pilot)
+          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
+          key: go-fips-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
+          restore-keys: |   # v1.78 (pilot)
+            go-fips-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-fips-${{ runner.os }}-
 
       - name: FIPS build, import proof and unit tests (toolchain image)
         run: make ci-toolchain-run CMD="make test-fips-mode"
@@ -3461,7 +3509,7 @@ jobs:
     # check line below; remove none of the template's jobs.
     # CUSTOMIZE (go-luks2, CI speed): integration is the three-shard matrix
     # (one result for all three), integration-coverage its combined gate.
-    needs: [preflight, lint, image, lint-gates, merge-check, test-race, integration, integration-coverage, fips, soak]   # v1.34; v1.35.2 signatures.yml
+    needs: [preflight, lint, image, merge-check, test-race, integration, integration-coverage, fips, soak]   # v1.34; v1.35.2 signatures.yml; v1.78 (pilot): lint-gates is in lint
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -3561,7 +3609,7 @@ jobs:
           check preflight   "${{ needs.preflight.result }}" pr
           check lint        "${{ needs.lint.result }}" pr
           check image       "${{ needs.image.result }}" code
-          check lint-gates  "${{ needs.lint-gates.result }}" scoped
+          # v1.78 (pilot): no lint-gates check; Lint Gates are steps of lint, whose result is checked above
           check merge-check "${{ needs.merge-check.result }}" pull   # CUSTOMIZE (go-luks2): pull_request only
           check test-race   "${{ needs.test-race.result }}" pr
           check integration "${{ needs.integration.result }}" full   # v1.67: the full tier; CUSTOMIZE: the three shards

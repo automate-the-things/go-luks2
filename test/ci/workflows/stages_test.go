@@ -82,7 +82,7 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 	// after a failed one, so one run reports every stage (ci-template v1.21).
 	// v1.24 may narrow a step further: off on a docs-only change, or on the
 	// full tier only; never wider.
-	keepsRunning := regexp.MustCompile(`\n        if: \$\{\{ !cancelled\(\) && env\.TOOLCHAIN_IMAGE != ''( && [^\n]*)? \}\}\n`) //nolint:misspell // the Actions function's spelling, not prose
+	keepsRunning := regexp.MustCompile(`\n        if: \$\{\{ !cancelled\(\) && env\.TOOLCHAIN_IMAGE != ''( && [^\n]*)? \}\}(   # v1\.78 \(pilot\))?\n`) //nolint:misspell // the Actions function's spelling, not prose
 	for _, jobText := range []string{image, lint} {
 		built := false
 		for _, block := range strings.Split(jobText, "\n      - ")[1:] {
@@ -538,12 +538,7 @@ func TestImageAndIntegrationJobsUseNoRunnerToolchain(t *testing.T) {
 		}
 		// Forge credentials, then LAN addresses, are masked before any other step; then stale stacks are reaped.
 		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 3)
-		third := "Reap stale CI stacks"
-		if name == "lint-gates" {
-			// The job probes for the target first and reaps only when there is one.
-			third = "Does the Makefile define lint-gates?"
-		}
-		if len(named) < 3 || named[0][1] != "Mask the forge credentials" || named[1][1] != "Mask the LAN addresses" || named[2][1] != third {
+		if len(named) < 3 || named[0][1] != "Mask the forge credentials" || named[1][1] != "Mask the LAN addresses" || named[2][1] != "Reap stale CI stacks" {
 			t.Errorf("%s does not start by masking the credentials and the LAN addresses, then reaping: %v", name, named)
 		}
 		steps := stepRun(t, j)
@@ -573,7 +568,7 @@ func TestToolchainStagesCacheByTrustClass(t *testing.T) {
 	if !strings.HasPrefix(ci, "# ci-template: v1.77 (customized)\n") {
 		t.Errorf("ci.yml does not declare ci-template v1.77: %.60q", ci)
 	}
-	for _, name := range []string{"lint", "image", "lint-gates", "merge-check", "test-race", "fips"} {
+	for _, name := range []string{"lint", "image", "merge-check", "test-race", "fips"} {
 		j := job(t, ci, name)
 		if !strings.Contains(j, "make ci-toolchain-run ") {
 			t.Errorf("%s runs no stage in the toolchain image", name)
@@ -586,6 +581,73 @@ func TestToolchainStagesCacheByTrustClass(t *testing.T) {
 		j := job(t, ci, name)
 		if strings.Contains(j, "make ci-toolchain-run ") && !strings.Contains(j, cacheClass) {
 			t.Errorf("%s runs ci-toolchain-run without a cache class", name)
+		}
+	}
+}
+
+// hostedGoCacheJobs maps each job that compiles Go in the toolchain image to
+// its hosted Go cache key part (ci-template v1.78 pilot).
+var hostedGoCacheJobs = map[string]string{
+	"lint": "lint", "image": "image", "merge-check": "merged", "test-race": "race",
+	"integration-coverage": "covgate", "fips": "fips",
+}
+
+const hostedGoCacheUses = "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n"
+
+// TestHostedGoCache pins the v1.78 (pilot) hosted Go cache: on a
+// GitHub-hosted runner only, each toolchain job restores runner.temp/go-cache
+// with actions/cache at its pinned SHA, keyed by job, OS, go.sum and the
+// toolchain image's input hash, before its first toolchain stage, and hands
+// the directory to `make ci-toolchain-run` as CI_GO_CACHE_DIR.
+func TestHostedGoCache(t *testing.T) {
+	ci := readFile(t, ".github/workflows/ci.yml")
+	if n := strings.Count(ci, "actions/cache@"); n != strings.Count(ci, hostedGoCacheUses) {
+		t.Errorf("an actions/cache use is not pinned to %q", strings.TrimSpace(hostedGoCacheUses))
+	}
+	if n := strings.Count(ci, hostedGoCacheUses); n != len(hostedGoCacheJobs) {
+		t.Errorf("ci.yml has %d hosted Go cache steps, want %d (one per toolchain job)", n, len(hostedGoCacheJobs))
+	}
+	for id, part := range hostedGoCacheJobs {
+		j := job(t, ci, id)
+		prefix := "go-" + part + "-${{ runner.os }}-"
+		for _, want := range []string{
+			hostedGoCacheUses,
+			"          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)\n",
+			"          key: " + prefix + "${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)\n",
+			"          restore-keys: |   # v1.78 (pilot)\n            " + prefix + "${{ hashFiles('go.sum') }}-\n            " + prefix + "\n",
+			`echo "toolchain=${`,
+			`echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"`,
+		} {
+			if !strings.Contains(j, want) {
+				t.Errorf("job %s's hosted Go cache lacks %q", id, want)
+			}
+		}
+		name := strings.Index(j, "- name: Name the hosted Go cache\n")
+		if name < 0 {
+			t.Errorf("job %s has no step naming the hosted Go cache", id)
+			continue
+		}
+		block, _, _ := strings.Cut(j[name:], "\n\n")
+		for _, want := range []string{"id: gocache", "github.server_url == 'https://github.com'", "runner.environment == 'github-hosted'"} {
+			if !strings.Contains(block, want) {
+				t.Errorf("job %s's hosted Go cache is not limited to a GitHub-hosted runner (%q):\n%s", id, want, block)
+			}
+		}
+		restore := strings.Index(j, "- name: Restore the hosted Go cache\n")
+		rblock := ""
+		if restore >= 0 {
+			rblock, _, _ = strings.Cut(j[restore:], "\n\n")
+		}
+		if !strings.Contains(rblock, "steps.gocache.outputs.toolchain != ''") || !strings.Contains(rblock, hostedGoCacheUses) {
+			t.Errorf("job %s does not restore the cache only once it is named:\n%s", id, rblock)
+		}
+		if stage := strings.Index(j, "run: make ci-toolchain-run"); restore < name || stage < restore {
+			t.Errorf("job %s: the cache is not named, then restored, before the first toolchain stage", id)
+		}
+	}
+	for _, id := range []string{"preflight", "integration", "soak", "ci-gate"} {
+		if strings.Contains(job(t, ci, id), "actions/cache@") {
+			t.Errorf("job %s compiles nothing in the toolchain image and restores a Go cache", id)
 		}
 	}
 }
@@ -633,7 +695,7 @@ func TestImageJobTrimsTheCachesBeforeTheStages(t *testing.T) {
 // toolchainJobs are the jobs that build the devcontainer images (each frees
 // the hosted runner's disk first: TestEveryCIJobRunsOnTheHostedRunner)
 // and run their stages in them.
-var toolchainJobs = []string{"lint", "image", "lint-gates", "integration", "soak", "test-race", "fips", "merge-check"}
+var toolchainJobs = []string{"lint", "image", "integration", "soak", "test-race", "fips", "merge-check"}
 
 // TestNoStepPrintsTheCredentials: ci-template v1.21.1 after a forge token
 // printed in a run. No step prints the credential file or the job

@@ -1231,6 +1231,8 @@ override CI_STACK_PREFIX := go-luks2-ci-
 #
 #   make ci-toolchain-run CMD="make deps-check" IN_IMAGE_NETWORK=bridge
 #   make ci-toolchain-run CMD="make build-linux" CI_OUT="luks-linux-amd64 luks-linux-arm64"
+#
+# v1.78 (pilot): CI_GO_CACHE_DIR, an absolute host directory (a GitHub-hosted job's runner.temp/go-cache, which actions/cache restores and saves), replaces the named cache volumes: its build/, golangci/ and, on bridge, mod/ are bind-mounted as GOCACHE, GOLANGCI_LINT_CACHE and GOMODCACHE, chowned to the container user first; the files stay world-readable for the save.
 IN_IMAGE_NETWORK ?= none
 CI_OUT ?=
 CI_OUT_DIR ?= $(CURDIR)
@@ -1314,7 +1316,24 @@ ci-toolchain-run: ## Run CMD in the toolchain image over a copy of the checkout 
 		--network "$$TR_NETWORK" --user "$$uid:$$uid" --workdir /src \
 		--env HOME=/tmp --env CI="$${CI:-}"; \
 	modcache=/tmp/gomodcache; \
-	if [ "$$cache" = on ]; then \
+	gocache="$${CI_GO_CACHE_DIR:-}"; \
+	if [ "$$cache" = on ] && [ -n "$$gocache" ]; then \
+		case "$$gocache" in \
+			/*) ;; \
+			*) echo "$(COLOR_RED)CI_GO_CACHE_DIR must be an absolute path: $$gocache$(COLOR_RESET)" >&2; exit 2 ;; \
+		esac; \
+		mkdir -p "$$gocache/build" "$$gocache/mod" "$$gocache/golangci"; \
+		docker run --rm --network none --cap-drop ALL --cap-add CHOWN --cap-add DAC_READ_SEARCH \
+			--security-opt no-new-privileges:true --user 0:0 -v "$$gocache:/c" \
+			"$$TR_IMAGE" sh -c "for d in /c/build /c/mod /c/golangci; do [ \"\$$(stat -c %u:%g \"\$$d\")\" = $$uid:$$uid ] || chown -R $$uid:$$uid \"\$$d\"; done" >/dev/null; \
+		set -- "$$@" \
+			-v "$$gocache/build:/cache/gobuild" --env GOCACHE=/cache/gobuild \
+			-v "$$gocache/golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci; \
+		if [ "$$TR_NETWORK" = bridge ]; then \
+			set -- "$$@" -v "$$gocache/mod:/cache/gomod"; \
+			modcache=/cache/gomod; \
+		fi; \
+	elif [ "$$cache" = on ]; then \
 		vols="$(CI_STACK_PREFIX)cache-$$class"; \
 		docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
 			--security-opt no-new-privileges:true --user 0:0 \
