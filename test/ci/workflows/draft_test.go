@@ -24,7 +24,11 @@ const guardRun = "needs.preflight.outputs.verdict == 'run'"
 // ci:full, so integration and FIPS, which carry CI_FULL_TIER's expression, are
 // the full tier (`full` in CI Gate) and run in the merge queue.
 const (
-	prJobIf     = "${{ !github.event.pull_request.draft && " + guardRun + " }}"
+	prJobIf = "${{ !github.event.pull_request.draft && " + guardRun + " }}"
+	// pullJobIf is a pull-request-only job's (go-luks2 CI speed: Merged
+	// Tree): prJobIf on a pull_request event, skipped on push, merge_group,
+	// schedule and workflow_dispatch; CI Gate reads it `pull`.
+	pullJobIf   = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && " + guardRun + " }}"
 	codeJobIf   = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
 	scopedJobIf = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.lint_gates != 'false' }}"
 	fullJobIf   = "${{ " + fullJobCond + " }}"
@@ -74,6 +78,8 @@ func TestDraftPullRequestSkipsEveryJobButTheGate(t *testing.T) {
 			want = codeJobIf
 		case contains(scopedTier, id):
 			want = scopedJobIf
+		case contains(pullTier, id):
+			want = pullJobIf
 		}
 		if cond != want {
 			t.Errorf("job %s has if %q, want %q: a draft PR runs no CI, and nothing runs without the guard's run", id, cond, want)

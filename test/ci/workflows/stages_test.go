@@ -112,16 +112,31 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 	itImageNamedAndLeased(t, "image", image, false)
 }
 
-// TestImageJobRunsNoSeparateMakeTest: the image job runs the default-tag unit
-// suite once, in the unit legs that write coverage-unit; a separate
-// `make test` step ran the same suite again and is gone.
+// TestImageJobRunsNoSeparateMakeTest: the default-tag unit suite runs once,
+// under -race, in the Race job, whose legs write coverage-unit; the image
+// job runs no `make test` step and no unit leg of its own (the no-race leg
+// is gone). Only the calibration tests stay there, without -race.
 func TestImageJobRunsNoSeparateMakeTest(t *testing.T) {
-	image := job(t, readFile(t, ".github/workflows/ci.yml"), "image")
-	if _, ok := stepRun(t, image)["make test (toolchain image)"]; ok {
-		t.Error(`the image job still runs "make test (toolchain image)" besides the unit legs`)
+	ci := readFile(t, ".github/workflows/ci.yml")
+	image := job(t, ci, "image")
+	steps := stepRun(t, image)
+	for _, name := range []string{"make test (toolchain image)", "Unit legs and coverage gate, no -race (toolchain image)", "Upload coverage"} {
+		if _, ok := steps[name]; ok {
+			t.Errorf("the image job still runs %q; the unit tier runs once, in Race", name)
+		}
 	}
-	if !strings.Contains(image, `CMD="make test-unit-norace UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out`) {
-		t.Error("the image job does not run the unit legs that write coverage-unit")
+	if strings.Contains(image, "test-unit-norace") || strings.Contains(image, "name: coverage-unit") {
+		t.Error("the image job still runs the no-race unit legs or uploads coverage-unit")
+	}
+	if run := steps["PBKDF2 calibration tests, no -race (toolchain image)"]; !strings.Contains(run, `make ci-toolchain-run CMD="make test-calibration"`) {
+		t.Error("the image job lost the no-race PBKDF2 calibration step (#52 is invisible under -race)")
+	}
+	race := job(t, ci, "test-race")
+	if !strings.Contains(race, `CMD="make test-unit UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out`) {
+		t.Error("Race does not run the unit legs and the coverage gate that write coverage-unit")
+	}
+	if !strings.Contains(race, "          name: coverage-unit\n          path: coverage.out\n") {
+		t.Error("Race does not upload coverage.out as coverage-unit")
 	}
 }
 
@@ -359,10 +374,12 @@ func TestImageJobCarriesTheChecksThatLeftTheRunner(t *testing.T) {
 			t.Errorf("step %q runs %q, want %q", name, steps[name], want)
 		}
 	}
-	for _, want := range []string{"path: luks-linux-*", "path: coverage.out"} {
-		if !strings.Contains(image, want) {
-			t.Errorf("the image job's uploads lack %q", want)
-		}
+	if !strings.Contains(image, "path: luks-linux-*") {
+		t.Error(`the image job's uploads lack "path: luks-linux-*"`)
+	}
+	// The unit profile is the Race job's upload now (TestImageJobRunsNoSeparateMakeTest).
+	if !strings.Contains(job(t, ci, "test-race"), "path: coverage.out") {
+		t.Error(`the Race job's uploads lack "path: coverage.out"`)
 	}
 	// Nothing goes to code scanning.
 	for _, ban := range []string{"upload-sarif", "security-events", "GOSEC_EXTRA", "GO_VERSION"} {
@@ -463,10 +480,14 @@ func TestIntegrationJobRunsUnderCompose(t *testing.T) {
 // the toolchain image.
 func TestIntegrationCoverageGatesUnitAndEveryShard(t *testing.T) {
 	cov := job(t, readFile(t, ".github/workflows/ci.yml"), "integration-coverage")
-	for _, need := range []string{"preflight", "image", "integration"} {
+	// test-race uploads coverage-unit; the image job no longer does.
+	for _, need := range []string{"preflight", "test-race", "integration"} {
 		if !contains(needs(t, cov), need) {
 			t.Errorf("integration-coverage does not need %s", need)
 		}
+	}
+	if contains(needs(t, cov), "image") {
+		t.Error("integration-coverage still waits for the image job, which uploads no unit profile")
 	}
 	for _, want := range []string{
 		"          name: coverage-unit\n",

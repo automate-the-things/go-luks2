@@ -847,10 +847,11 @@ name: CI
 #              image. Lint Gates (v1.27) runs `make lint-gates` beside it,
 #              only when the Makefile defines the target. The image job runs
 #              build and test in the toolchain image built at this commit,
-#              and with them the linux binaries, the 32-bit vet, the unit
-#              legs (no -race) and their coverage gate, the calibration tests
-#              and the API gate. Race is the -race unit run with its
-#              pkg/luks2 budget. A PR whose every changed file matches
+#              and with them the linux binaries, the 32-bit vet, the
+#              calibration tests (no -race) and the API gate. Race is the
+#              -race unit run with its pkg/luks2 budget, and the unit
+#              coverage gate on its profiles. Merged Tree runs on a
+#              pull_request only. A PR whose every changed file matches
 #              DOCS_ONLY_PATTERN skips the image job, the tag assertion,
 #              gosec and the race run; lint and the gates that read the docs
 #              still run.
@@ -2406,27 +2407,16 @@ jobs:
 
       # CUSTOMIZE (go-luks2, CI speed): no `make test` step; it ran the same
       # default-tag unit suite the legs below run, a second time.
-      # CUSTOMIZE, in place of the template's `make coverage`: the unit legs
-      # run uninstrumented here and their per-package gate reads
-      # coverage-floors.txt, because the raced run, with its pkg/luks2 budget,
-      # is the Race job. The legs and the gate share ONE container:
-      # the gate reads the profiles the legs write.
-      - name: Unit legs and coverage gate, no -race (toolchain image)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
-        run: make ci-toolchain-run CMD="make test-unit-norace UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out
+      # CUSTOMIZE, in place of the template's `make coverage`: no unit leg
+      # here. The unit tier and its per-package coverage gate
+      # (coverage-floors.txt) run once, under -race, in the Race job, which
+      # uploads the coverage-unit profile.
 
       # RLIMIT_MEMLOCK turns a correct design into a red suite below 512 KiB.
       # Read in the image, under the limits ci-toolchain-run sets.
       - name: Record the resource limits these tests ran under (toolchain image)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         run: make ci-toolchain-run CMD="echo 'RLIMIT_MEMLOCK (KiB), nproc, /tmp:' && ulimit -l && nproc && df -h /tmp"
-
-      - name: Upload coverage
-        if: github.server_url == 'https://github.com'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: coverage-unit
-          path: coverage.out
 
       # WITHOUT -race, deliberately, and with the calibration BENCHMARKS: the
       # PBKDF2 calibration defect (#52) is invisible under -race.
@@ -2606,7 +2596,10 @@ jobs:
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.34
     # v1.26: never on a draft. v1.30: only on the guard's `run`.
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
+    # CUSTOMIZE (go-luks2, CI speed): pull_request only. A push, merge_group,
+    # schedule or dispatch run already builds the merged tree as its HEAD;
+    # CI Gate reads this job as `pull` (a skip off pull_request passes).
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
     timeout-minutes: 60
     env:
       # CUSTOMIZE (v1.22): the image job's cache class, for its stage.
@@ -2729,7 +2722,7 @@ jobs:
   # running one third of coverage-combined's packages (Makefile
   # COVERAGE_INTEGRATION_SHARD1..3; every package in exactly one) and
   # uploading its own profile. integration-coverage merges them with the
-  # image job's coverage-unit and gates the combined tier. CI Gate reads the
+  # Race job's coverage-unit and gates the combined tier. CI Gate reads the
   # matrix's one result: a skipped, failed or cancelled shard fails it as the
   # single job did.
   # CUSTOMIZE: on the self-hosted forge, where artifacts cannot travel, the
@@ -2942,8 +2935,8 @@ jobs:
           if-no-files-found: error
 
   # CUSTOMIZE (go-luks2, CI speed): the combined coverage gate, out of the
-  # integration container. It merges the image job's coverage-unit (the
-  # uninstrumented unit legs over every package, -covermode=atomic, so every
+  # integration container. It merges the Race job's coverage-unit (the
+  # -race unit legs over every package, -covermode=atomic, so every
   # package of COVERAGE_COMBINED_PKGS) with the three shards' integration
   # profiles and gates them against coverage-floors.txt's combined floors in
   # the toolchain image. The full tier, as integration; CI Gate reads it
@@ -2954,7 +2947,7 @@ jobs:
   # tier in its container, and this job passes only when that leg succeeded.
   integration-coverage:
     name: Integration coverage [toolchain image]
-    needs: [preflight, image, integration]
+    needs: [preflight, test-race, integration]   # CUSTOMIZE (go-luks2): test-race uploads coverage-unit
     if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     timeout-minutes: 30
@@ -3312,9 +3305,23 @@ jobs:
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
 
-      - name: Unit tests, -race (toolchain image)
+      # CUSTOMIZE (go-luks2, CI speed): the unit tier runs ONCE, here, under
+      # -race. Its legs write the per-package profiles and the coverage gate
+      # (COVERAGE_THRESHOLD plus coverage-floors.txt) reads them in the same
+      # container; coverage.out, the merged copy, is the coverage-unit
+      # artifact integration-coverage merges with the shards.
+      - name: Unit tests and coverage gate, -race (toolchain image)
         if: needs.preflight.outputs.docs_only != 'true'
-        run: make ci-toolchain-run CMD="make test-unit UNIT_TEST_FLAGS=-v"
+        run: make ci-toolchain-run CMD="make test-unit UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out
+
+      # CUSTOMIZE (go-luks2): upload-artifact v4+ refuses any server that is
+      # not github.com; the gate above has already run.
+      - name: Upload coverage
+        if: github.server_url == 'https://github.com' && needs.preflight.outputs.docs_only != 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: coverage-unit
+          path: coverage.out
 
       - name: Tear down
         if: always()
@@ -3555,7 +3562,7 @@ jobs:
           check lint        "${{ needs.lint.result }}" pr
           check image       "${{ needs.image.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
-          check merge-check "${{ needs.merge-check.result }}" pr
+          check merge-check "${{ needs.merge-check.result }}" pull   # CUSTOMIZE (go-luks2): pull_request only
           check test-race   "${{ needs.test-race.result }}" pr
           check integration "${{ needs.integration.result }}" full   # v1.67: the full tier; CUSTOMIZE: the three shards
           check integration-coverage "${{ needs.integration-coverage.result }}" full   # CUSTOMIZE (go-luks2): the shards' combined gate, as integration

@@ -20,7 +20,10 @@ import (
 
 // Tests for ci.yml's tiers, including the `code` (skipped on docs-only PRs) and `scoped` (lint-gates, skipped outside LINT_GATES_PATTERN) PR-tier tags.
 var (
-	prTier     = []string{"preflight", "lint", "merge-check", "test-race"}
+	prTier = []string{"preflight", "lint", "test-race"}
+	// pullTier runs on a pull_request only (pullJobIf); a skip on push,
+	// merge_group, schedule or dispatch passes CI Gate (`pull`).
+	pullTier   = []string{"merge-check"}
 	codeTier   = []string{"image"}
 	scopedTier = []string{"lint-gates"}
 	// fullTier carries CI_FULL_TIER's condition (fullJobIf): since ci-template
@@ -494,7 +497,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	}
 	gateNeeds := needs(t, gate)
 
-	var pr, code, scoped, full, nightly []string
+	var pr, pull, code, scoped, full, nightly []string
 	for _, id := range jobIDs(t, ci) {
 		text := job(t, ci, id)
 		if id == "ci-gate" {
@@ -517,10 +520,13 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		case scopedJobIf:
 			want = "scoped"
 			scoped = append(scoped, id)
+		case pullJobIf:
+			want = "pull"
+			pull = append(pull, id)
 		case preflightIf, prJobIf:
 			pr = append(pr, id)
 		default:
-			t.Errorf("job %s has if %q; a job carries the PR-tier, code, scoped, full-tier or nightly condition", id, cond)
+			t.Errorf("job %s has if %q; a job carries the PR-tier, pull, code, scoped, full-tier or nightly condition", id, cond)
 		}
 		if !contains(gateNeeds, id) {
 			t.Errorf("CI Gate does not need %s", id)
@@ -542,6 +548,12 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	if !sameSet(pr, prTier) {
 		t.Errorf("the PR tier is %v, want %v", pr, prTier)
 	}
+	if !sameSet(pull, pullTier) {
+		t.Errorf("the pull-request-only tier is %v, want %v", pull, pullTier)
+	}
+	if m := regexp.MustCompile(`(?m)^          PULL: (.*)$`).FindStringSubmatch(gate); m == nil || m[1] != "${{ github.event_name == 'pull_request' }}" {
+		t.Error("CI Gate's PULL is not ${{ github.event_name == 'pull_request' }}: a pull job's skip would pass on a pull request")
+	}
 	if !sameSet(code, codeTier) {
 		t.Errorf("the code tier is %v, want %v", code, codeTier)
 	}
@@ -555,7 +567,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		t.Errorf("the nightly tier is %v, want %v", nightly, nightlyTier)
 	}
 	// A full-tier job may need a PR-tier job; never the other way round.
-	for _, j := range append(append(append([]string{}, prTier...), codeTier...), scopedTier...) {
+	for _, j := range append(append(append(append([]string{}, prTier...), pullTier...), codeTier...), scopedTier...) {
 		for _, n := range needs(t, job(t, ci, j)) {
 			if contains(fullTier, n) || contains(nightlyTier, n) {
 				t.Errorf("PR-tier job %s needs full-tier job %s", j, n)
@@ -573,8 +585,11 @@ func TestUnitTiers(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	// PR-tier unit legs, coverage and adjacent checks run through ci-toolchain-run; the releasability gate is in the lint job.
 	image := job(t, ci, "image")
+	// The unit tier runs once, under -race, in Race: the image job runs no unit leg.
+	if strings.Contains(image, "test-unit") || strings.Contains(image, "coverage-gate") {
+		t.Error("the image job still runs a unit leg or the coverage gate; both run once, in Race")
+	}
 	for _, want := range []string{
-		`make ci-toolchain-run CMD="make test-unit-norace UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out`,
 		`make ci-toolchain-run CMD="make test-calibration"`,
 		`make ci-toolchain-run CMD="make api-diff"`,
 	} {
@@ -586,8 +601,8 @@ func TestUnitTiers(t *testing.T) {
 		t.Errorf("the lint job lacks %q", want)
 	}
 	race := job(t, ci, "test-race")
-	if !strings.Contains(race, `run: make ci-toolchain-run CMD="make test-unit UNIT_TEST_FLAGS=-v"`+"\n") {
-		t.Error("Race does not run make test-unit in the toolchain image")
+	if !strings.Contains(race, `run: make ci-toolchain-run CMD="make test-unit UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out`+"\n") {
+		t.Error("Race does not run make test-unit and the coverage gate on its profiles in the toolchain image")
 	}
 	mk := readFile(t, "Makefile")
 	for _, want := range []string{
