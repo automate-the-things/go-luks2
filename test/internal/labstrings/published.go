@@ -79,6 +79,8 @@ var DefaultStripAtPublish = []Unpublishable{
 	{Path: workflowDir + "code-review.yml", Reason: internalReviewWorkflow},
 	{Path: workflowDir + "scans.yml", Reason: "internal scans workflow: runs on a workflow_dispatch " +
 		"of main only; tracked on main, stripped from the public release (#211)"},
+	{Path: workflowDir + "toolchain-image.yml", Reason: "internal toolchain image workflow: publishes the CI " +
+		"toolchain image to the repository's container registry from main; stripped from the public release (#211)"},
 	{Path: fleetPatterns, Reason: "the fleet pattern set: shapes and digests of the fleet's values, " +
 		"which a short value's digest does not keep secret (#211)"},
 	{Path: fleetTests, Reason: "the fleet pattern set's tests, which pin its digest table; stripped " +

@@ -227,7 +227,7 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	for _, id := range jobIDs(t, ci) {
 		got := jobRunsOn.FindAllStringSubmatch(job(t, ci, id), -1)
 		if id == "preflight" && len(got) == 1 && isPreflightTemplateRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
-			continue // v1.66: its placement under CI_RUNNER_POOL=balanced, else ubuntu-latest on every event
+			continue // v1.76: ubuntu-latest on every event
 		}
 		if len(got) != 1 || got[0][1] != selectRunsOn(id)+selectRunsOnNote {
 			t.Errorf("job %s runs on %v, want %s (ci-template v1.66)", id, got, selectRunsOn(id)+selectRunsOnNote)
@@ -278,14 +278,12 @@ func TestNoRetiredRunnerLabel(t *testing.T) {
 }
 
 // isPreflightTemplateRunsOn reports whether a runs-on value is ci-template
-// v1.65's preflight form on ci.yml's preflight job, held once in the file:
-// under CI_RUNNER_POOL=balanced, bigdisk (or CI_PREFLIGHT_RUNS_ON) for a push
-// to main and a same-repository pull request and the main-only label on a
-// push to main; merge_group, every other event, and every event without
-// `balanced`, ubuntu-latest. Every other job reads v1.54's selection forms.
+// v1.76's preflight form on ci.yml's preflight job, held once in the file:
+// ubuntu-latest on every event (v1.76 (b)). Every other job reads v1.54's
+// selection forms.
 func isPreflightTemplateRunsOn(t *testing.T, path, workflow, value string) bool {
 	t.Helper()
-	if path != ".github/workflows/ci.yml" || value != preflightRunsOnV166 {
+	if path != ".github/workflows/ci.yml" || value != preflightRunsOnV176 {
 		return false
 	}
 	line := "    runs-on: " + value + "\n"
@@ -507,7 +505,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		}
 		want := "pr"
 		switch cond := jobIfOf(t, text); cond {
-		case fullJobIf:
+		case fullJobIf, integrationJobIf:
 			want = "full"
 			full = append(full, id)
 		case nightlyJobIf:

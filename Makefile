@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability integration-test-cli docker-build-integration docker-prune-itest print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history
+.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability integration-test-cli docker-build-integration docker-prune-itest print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-pull ci-image-cache-publish
 
 # Default target
 .DEFAULT_GOAL := help
@@ -1593,6 +1593,117 @@ ci-image-history: ## Fail when an image's history or config carries a private ad
 		fi; \
 	done; \
 	exit "$$status"
+
+# ci-image-cache-pull and ci-image-cache-publish: the template's ci-image-cache.sh v5 (ci-template v1.77) as
+# Makefile recipes, github.com path only (the other-forge registry path is not adopted here).
+# pull tags the ghcr.io toolchain image, resolved to its digest and pulled by digest, as `make -s toolchain-image`;
+# it fails (the job builds the image) on any miss. publish builds, scans and pushes it from main (toolchain-image.yml).
+define CI_IMAGE_CACHE_RECIPE
+die() { echo "ci-image-cache: $*" >&2; exit 1; }
+
+if [ "${GITHUB_SERVER_URL:-}" != https://github.com ]; then
+  case $mode in
+    pull) echo "ci-image-cache: no toolchain image cache on this forge; the job builds the image"; exit 1 ;;
+    *) die "publish runs on github.com only" ;;
+  esac
+fi
+local_tag=$(make -s toolchain-image) || die "make -s toolchain-image failed"
+case $local_tag in
+  *:*) ;;
+  *) die "make -s toolchain-image printed '$local_tag', not <name>:<tag>" ;;
+esac
+repo=${GITHUB_REPOSITORY:-}
+[ -n "$repo" ] || die "GITHUB_REPOSITORY is not set"
+path="$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')/toolchain"
+tag="${local_tag##*:}-main"
+ref="ghcr.io/$path:$tag"
+cfg=$(mktemp -d)
+trap 'rm -f "$cfg/config.json"; rmdir "$cfg" 2>/dev/null || true' EXIT
+case $mode in
+  pull)
+    if docker image inspect "$local_tag" >/dev/null 2>&1; then
+      echo "ci-image-cache: the daemon holds $local_tag; no pull"
+      exit 0
+    fi
+    if [ -z "${GHCR_TOKEN:-}" ]; then
+      echo "ci-image-cache: no GHCR_TOKEN (the job's GITHUB_TOKEN); the job builds $local_tag"
+      exit 1
+    fi
+    # The registry's pull token for this path, from the job token on stdin.
+    tok=$(printf 'user = "x-access-token:%s"\n' "$GHCR_TOKEN" \
+      | curl -fsS --max-time 20 -K - "https://ghcr.io/token?scope=repository:$path:pull" 2>/dev/null \
+      | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p') || tok=''
+    if [ -z "$tok" ]; then
+      echo "ci-image-cache: ghcr.io gave no pull token for $path; the job builds $local_tag"
+      exit 1
+    fi
+    digest=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" \
+      | curl -fsSI --max-time 20 -K - \
+          -H 'Accept: application/vnd.oci.image.index.v1+json' \
+          -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
+          -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+          -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+          "https://ghcr.io/v2/$path/manifests/$tag" 2>/dev/null \
+      | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p') || digest=''
+    unset tok
+    case $digest in
+      sha256:[0-9a-f]*) [ ${#digest} = 71 ] || digest='' ;;
+      *) digest='' ;;
+    esac
+    if [ -z "$digest" ]; then
+      echo "ci-image-cache: $ref is not in ghcr.io (or the lookup failed); the job builds $local_tag"
+      exit 1
+    fi
+    printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG=$cfg docker login ghcr.io -u x-access-token --password-stdin >/dev/null 2>&1 \
+      || { echo "ci-image-cache: the ghcr.io login failed; the job builds $local_tag"; exit 1; }
+    if ! DOCKER_CONFIG=$cfg docker pull -q "ghcr.io/$path@$digest" >/dev/null 2>&1; then
+      echo "ci-image-cache: the pull of ghcr.io/$path@$digest failed; the job builds $local_tag"
+      exit 1
+    fi
+    docker tag "ghcr.io/$path@$digest" "$local_tag"
+    docker image rm "ghcr.io/$path@$digest" >/dev/null 2>&1 || true   # untags only
+    echo "ci-image-cache: pulled ghcr.io/$path@$digest ($tag) as $local_tag"
+    ;;
+  publish)
+    [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] \
+      || die "publish runs on a push to main or a dispatch on main only"
+    [ "${GITHUB_REF:-}" = refs/heads/main ] || die "publish runs on main only"
+    [ -n "${GHCR_TOKEN:-}" ] || die "GHCR_TOKEN is not set (toolchain-image.yml passes the workflow GITHUB_TOKEN)"
+    printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG=$cfg docker login ghcr.io -u x-access-token --password-stdin >/dev/null
+    if DOCKER_CONFIG=$cfg docker manifest inspect "$ref" >/dev/null 2>&1; then
+      echo "ci-image-cache: ghcr.io holds $ref; nothing to publish"
+      exit 0
+    fi
+    make docker-build-toolchain ${CIC_BUILD_ARGS:-}
+    tar=toolchain-image.tar
+    trap 'rm -f "$cfg/config.json"; rmdir "$cfg" 2>/dev/null || true; rm -f "$tar"' EXIT
+    docker save -o "$tar" "$local_tag"
+    if ! make ci-toolchain-run TOOLCHAIN_IMAGE="$local_tag" \
+        CMD="trivy image --input $tar --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1"; then
+      die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push"
+    fi
+    rm -f "$tar"
+    make ci-image-history IMAGES="$local_tag" \
+      || die "$local_tag carries a private address in its history or config; refusing the push"
+    docker tag "$local_tag" "$ref"
+    DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null
+    digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ref" 2>/dev/null || echo unknown)
+    docker image rm "$ref" >/dev/null 2>&1 || true
+    echo "ci-image-cache: published $local_tag as $digest"
+    echo "::notice title=toolchain-image::$digest"
+    ;;
+esac
+endef
+
+ci-image-cache-pull ci-image-cache-publish: SHELL := /bin/bash
+ci-image-cache-pull ci-image-cache-publish: .SHELLFLAGS := -euo pipefail -c
+ci-image-cache-pull ci-image-cache-publish: export CI_IMAGE_CACHE_SH := $(value CI_IMAGE_CACHE_RECIPE)
+ci-image-cache-publish: export CIC_BUILD_ARGS := $(strip $(if $(MODULE_ENV_FILE),MODULE_ENV_FILE=$(MODULE_ENV_FILE)) $(if $(GO_BUILD_PROXY),GO_BUILD_PROXY="$(GO_BUILD_PROXY)"))
+ci-image-cache-pull: ## Pull the ghcr.io toolchain image for this hash by digest, or fail so the job builds it (CI, ci-template v1.77)
+	@mode=pull; eval "$$CI_IMAGE_CACHE_SH"
+ci-image-cache-publish: ## Build, scan and push the toolchain image to ghcr.io when it lacks this hash (toolchain-image.yml)
+	@mode=publish; eval "$$CI_IMAGE_CACHE_SH"
+
 
 # Never build through a go.work workspace.
 export GOWORK=off

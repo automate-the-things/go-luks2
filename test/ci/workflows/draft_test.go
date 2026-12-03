@@ -24,11 +24,16 @@ const guardRun = "needs.preflight.outputs.verdict == 'run'"
 // ci:full, so integration and FIPS, which carry CI_FULL_TIER's expression, are
 // the full tier (`full` in CI Gate) and run in the merge queue.
 const (
-	prJobIf      = "${{ !github.event.pull_request.draft && " + guardRun + " }}"
-	codeJobIf    = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
-	scopedJobIf  = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.lint_gates != 'false' }}"
-	fullJobIf    = "${{ " + fullTierCond + " && !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
-	nightlyJobIf = "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && " + guardRun + " }}"
+	prJobIf     = "${{ !github.event.pull_request.draft && " + guardRun + " }}"
+	codeJobIf   = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
+	scopedJobIf = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.lint_gates != 'false' }}"
+	fullJobIf   = "${{ " + fullJobCond + " }}"
+	fullJobCond = fullTierCond + " && !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true'"
+	// integrationJobIf is the integration job's (ci-template v1.76 (a)):
+	// fullJobIf, and a ci:full pull request whose changed files match no
+	// INTEGRATION_PATTERN skips it (preflight's integration_paths).
+	integrationJobIf = "${{ " + fullJobCond + " && needs.preflight.outputs.integration_paths != 'false' }}"
+	nightlyJobIf     = "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && " + guardRun + " }}"
 	// fullTierCond is CI_FULL_TIER's condition (v1.67: a pull_request only
 	// when it carries ci:full); fullJobIf adds no draft, the guard and no
 	// docs-only PR.
@@ -36,8 +41,9 @@ const (
 	// gateIf is CI Gate's (ci-template v1.67): always() on a merge_group run
 	// and on a pull request unless CI_MERGE_QUEUE is `true`, the
 	// negated cancel check otherwise; a schedule run whose guard reads main as busy skips it (no
-	// workflow here is scheduled).
-	gateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}" //nolint:misspell // the expression function's spelling, not prose
+	// workflow here is scheduled); v1.73: under the merge queue a draft pull
+	// request that preflight held skips it.
+	gateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}" //nolint:misspell // the expression function's spelling, not prose
 )
 
 // TestDraftPullRequestSkipsEveryJobButTheGate: every job but preflight and
@@ -60,6 +66,8 @@ func TestDraftPullRequestSkipsEveryJobButTheGate(t *testing.T) {
 		case contains(nightlyTier, id):
 			// Soak runs on dispatch only: no pull request, so no draft.
 			want = nightlyJobIf
+		case id == "integration":
+			want = integrationJobIf
 		case contains(fullTier, id):
 			want = fullJobIf
 		case contains(codeTier, id):
@@ -166,7 +174,7 @@ func TestLintGatesJob(t *testing.T) {
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.70 (customized)" {
-		t.Errorf("ci.yml's first line is %q, want the v1.70 header", first)
+	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.77 (customized)" {
+		t.Errorf("ci.yml's first line is %q, want the v1.77 header", first)
 	}
 }

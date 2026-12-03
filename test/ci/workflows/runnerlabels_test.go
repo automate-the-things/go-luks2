@@ -49,6 +49,10 @@ const preflightRunsOnV166Expr = `${{ vars.CI_RUNNER_POOL == 'balanced' && (githu
 // comment, the form ci.yml's preflight holds.
 const preflightRunsOnV166 = preflightRunsOnV166Expr + "   # v1.66"
 
+// preflightRunsOnV176 is ci-template v1.76's preflight runs-on value with its
+// trailing comment: ubuntu-latest on every event (v1.76 (b)).
+const preflightRunsOnV176 = "ubuntu-latest   # v1.76"
+
 // releaseRunsOn is the runs-on line of the release-runner `if:` fixtures.
 const releaseRunsOn = "release  # self-hosted: hardware: the host"
 
@@ -259,37 +263,36 @@ func TestRunnerLabelsSelfTestStep(t *testing.T) {
 	}
 }
 
-// TestPreflightRunsOnTemplateForm: ci-template v1.65's preflight runs-on,
-// exactly once and on preflight only, CI_PREFLIGHT_RUNS_ON read in that
-// runs-on alone, CI_RUNNER_POOL in no other runs-on and in no other job, and the
-// schedule guard's AGENT_TOKEN
-// passed off github.com only.
+// TestPreflightRunsOnTemplateForm: ci-template v1.76's preflight runs-on,
+// ubuntu-latest, exactly once and on preflight only (v1.76 (b) withdraws the
+// CI_RUNNER_POOL and CI_PREFLIGHT_RUNS_ON selection from preflight's runs-on),
+// CI_PREFLIGHT_RUNS_ON read nowhere, CI_RUNNER_POOL in no runs-on and in no
+// other job, and the schedule guard's AGENT_TOKEN passed off github.com only.
 func TestPreflightRunsOnTemplateForm(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	pre := job(t, ci, "preflight")
-	line := "    runs-on: " + preflightRunsOnV166 + "\n"
+	line := "    runs-on: " + preflightRunsOnV176 + "\n"
 	if n := strings.Count(ci, line); n != 1 {
-		t.Errorf("ci.yml holds v1.66's preflight runs-on %d times, want 1", n)
+		t.Errorf("ci.yml holds v1.76's preflight runs-on %d times, want 1", n)
 	}
 	if !strings.Contains(pre, line) {
-		t.Error("ci.yml's preflight job does not run on v1.66's preflight runs-on")
+		t.Error("ci.yml's preflight job does not run on v1.76's preflight runs-on")
 	}
-	// v1.65 (and v1.66) reads CI_PREFLIGHT_RUNS_ON again, in preflight's runs-on only
-	// (a comment that names it reads nothing).
+	// v1.76 reads CI_PREFLIGHT_RUNS_ON nowhere (a comment that names it reads nothing).
 	var code strings.Builder
 	for _, l := range strings.SplitAfter(ci, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
 			code.WriteString(l)
 		}
 	}
-	if n := strings.Count(code.String(), "vars.CI_PREFLIGHT_RUNS_ON"); n != 1 || !strings.Contains(line, "vars.CI_PREFLIGHT_RUNS_ON") {
-		t.Errorf("ci.yml reads CI_PREFLIGHT_RUNS_ON %d times, want once, in preflight's runs-on", n)
+	if n := strings.Count(code.String(), "vars.CI_PREFLIGHT_RUNS_ON"); n != 0 {
+		t.Errorf("ci.yml reads CI_PREFLIGHT_RUNS_ON %d times, want 0 (v1.76)", n)
 	}
-	// CI_RUNNER_POOL: no runs-on but preflight's reads it, and nothing
-	// outside preflight (its Balanced runner pool step reads it too).
+	// CI_RUNNER_POOL: no runs-on reads it, and nothing outside preflight
+	// (its Balanced runner pool step reads it).
 	for _, m := range jobRunsOn.FindAllStringSubmatch(ci, -1) {
-		if strings.Contains(m[1], "vars.CI_RUNNER_POOL") && m[1] != preflightRunsOnV166 {
-			t.Errorf("a runs-on other than preflight's reads CI_RUNNER_POOL, which v1.66 allows only there: %.80s", m[1])
+		if strings.Contains(m[1], "vars.CI_RUNNER_POOL") {
+			t.Errorf("a runs-on reads CI_RUNNER_POOL, which v1.76 withdraws: %.80s", m[1])
 		}
 	}
 	if n, in := strings.Count(ci, "vars.CI_RUNNER_POOL"), strings.Count(pre, "vars.CI_RUNNER_POOL"); n != in {
