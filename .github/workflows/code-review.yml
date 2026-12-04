@@ -52,9 +52,9 @@
 # `labeled` event, so their suite carries the required check too. Only the
 # removal of `needs-owner` starts a review round; on Gitea the clause
 # sits in the codex job's `if:` beside the `labeled` clause, so a Gitea
-# removal still starts no review. Tests: testdata/code-review-v5152-tests.py,
-# code-review-v5130-tests.py G1, code-review-v5147-tests.py U4 and
-# code-review-v51210-tests.py P2/P3.
+# removal still starts no review. Tests: testdata/code-review-v5130-tests.py
+# G1 and code-review-v51210-tests.py P2/P3; the other cases live in the
+# upstream template's test data.
 # v5.15.1 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81; was
 # v5.14.9 on PR #209, merged onto v5.15.0): the
 # workflow's cancel-in-progress is an expression, false on merge_group, so a
@@ -64,7 +64,7 @@
 # `ready_for_review`, which keep the head, wait for a review of that head
 # in progress instead of cancelling it. The run-name names the PR number,
 # which pr-closed.yml v1 matches so that closing one PR cancels only its own
-# reviews. testdata/ci-v181-tests.py part K holds the cases.
+# reviews. The cases live in the upstream template's test data.
 # v5.15.0 (owner order 12-04, through the Tenant Agent): THE LOCAL MODEL
 # REVIEWS WHEN CODEX IS UNAVAILABLE, AND PRE-REVIEWS WHEN IT IS NOT.
 # (a) review-opencode runs on GitHub too: the server_url fence is gone. Its
@@ -127,7 +127,7 @@
 # OLLAMA_URL (Infra, 12-04): the runner environment's OLLAMA_URL when set
 # (the address that works from the job's network on the GPU host), else
 # the repo variable OLLAMA_URL; neither set, the job fails closed. It is
-# never printed. Tests: testdata/code-review-v5150-tests.py.
+# never printed. The cases live in the upstream template's test data.
 #
 # v5.14.8 (owner order and decisions of 12-02): v5.14.6 ON TOP OF v5.14.7.
 # v5.14.7 shipped first, so v5.14.6's change (the Codex default
