@@ -35,7 +35,8 @@ on:
     branches: [main]
     types: [closed]
 
-permissions: {}
+permissions:
+  contents: none
 
 concurrency:
   group: pr-closed-${{ github.event.pull_request.number }}

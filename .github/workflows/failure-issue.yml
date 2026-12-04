@@ -64,7 +64,8 @@ on:
         type: string
         default: ''
 
-permissions: {}
+permissions:
+  contents: none
 
 jobs:
   issue:
