@@ -52,9 +52,8 @@
 # `labeled` event, so their suite carries the required check too. Only the
 # removal of `needs-owner` starts a review round; on Gitea the clause
 # sits in the codex job's `if:` beside the `labeled` clause, so a Gitea
-# removal still starts no review. Tests: testdata/code-review-v5130-tests.py
-# G1 and code-review-v51210-tests.py P2/P3; the other cases live in the
-# upstream template's test data.
+# removal still starts no review. Tests: testdata/code-review-v5152-tests.py,
+# code-review-v5130-tests.py G1 and code-review-v51210-tests.py P2/P3.
 # v5.15.1 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81; was
 # v5.14.9 on PR #209, merged onto v5.15.0): the
 # workflow's cancel-in-progress is an expression, false on merge_group, so a
