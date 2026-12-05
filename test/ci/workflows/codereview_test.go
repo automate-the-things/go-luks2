@@ -739,8 +739,8 @@ func reviewRuns(fix map[string]string, head string, runs [][3]string) {
 // is 10 minutes, since no wait is left to budget for.
 func TestGateNeverWaitsForATwinReview(t *testing.T) {
 	cr := codeReview(t)
-	if !strings.Contains(cr, "# code-review-template: v5.16.0 ") {
-		t.Errorf("%s: not template v5.16.0", codeReviewWorkflow)
+	if !strings.Contains(cr, "# code-review-template: v5.16.1 ") {
+		t.Errorf("%s: not template v5.16.1", codeReviewWorkflow)
 	}
 	gate := regexp.MustCompile(`(?ms)^  gate:\n.*?(?:^  [a-z]|\z)`).FindString(cr)
 	if gate == "" {
