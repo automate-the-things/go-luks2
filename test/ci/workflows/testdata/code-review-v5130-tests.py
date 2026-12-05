@@ -417,7 +417,7 @@ def main():
                       (f"code-review-gate-codex-7-{sha}", context("labeled", False, ready + ("dept:software",), "dept:software")),
                       (f"code-review-gate-codex-7-{sha}", context("labeled", False, ready + ("needs-owner",), "needs-owner")),
                       (f"code-review-7-{sha}", context("labeled", False, ready + ("dept:software",), "dept:software", GITEA)),
-                      # v5.15.2: a removal other than needs-owner gates only, in the gate group;
+                      # v5.15.2 (go-xkms PR #2518): a removal other than needs-owner gates only, in the gate group;
                       # the needs-owner removal starts a review in the review's group.
                       (f"code-review-gate-codex-7-{sha}", context("unlabeled", False, ready, "dept:software")),
                       (f"code-review-gate-codex-7-{sha}", context("unlabeled", False, ready, "owner-resume")),
