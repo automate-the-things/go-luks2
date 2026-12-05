@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability integration-test-cli docker-build-integration docker-prune-itest print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-pull ci-image-cache-publish
+.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-pull ci-image-cache-publish
 
 # Default target
 .DEFAULT_GOAL := help
@@ -268,13 +268,8 @@ ITEST_CONTAINER ?= go-luks2-test-runner-$(ITEST_ID)
 ITEST_CONTAINER := $(ITEST_CONTAINER)
 export ITEST_CONTAINER
 
-# Every integration image carries this label so the reaper can find orphans a SIGKILL left.
+# Every integration image carries this label, so its origin is visible on a shared host.
 ITEST_LABEL := go-luks2-itest=1
-
-# Reap only this repository's labelled images (--all), and only those older than ITEST_PRUNE_AGE so a live build-to-run window is never hit.
-ITEST_PRUNE_AGE ?= 2h
-ITEST_PRUNE := docker image prune --force --all \
-  --filter label=$(ITEST_LABEL) --filter until=$(ITEST_PRUNE_AGE)
 
 # A standalone build (MAKELEVEL 0, ITEST_ID and ITEST_IMAGE unset) removes the image it built; set either to keep it.
 ITEST_NAMES_ARE_OURS := $(if $(filter-out undefined,$(ITEST_ID_ORIGIN) $(ITEST_IMAGE_ORIGIN)),,yes)
@@ -336,19 +331,14 @@ ITEST_BUILD_ARGS = --secret id=gomodauth$(comma)src="$$stage" \
 	-f $(DEVCONTAINER_DOCKERFILE) --target integration
 
 docker-build-integration:
-	@# Reap first, so a build that later fails has still bounded the host. The
-	@# reap's output is shown only when something was actually removed: an
-	@# orphan means a run died here and that is worth reading, while "0B
-	@# reclaimed" on every build is noise. If docker ever reworded that output
-	@# the reap still happens and only the report goes quiet.
+	@# No bulk image cleanup: a shared daemon's images belong to other jobs
+	@# too, so this target removes only the tag it built, by name, below.
 	@#
 	@# A content tag is checked before the build, and a failed build of one
 	@# is a concurrent build of the same content only when BuildKit refused
 	@# that exact tag as already existing and it now resolves
 	@# (CONTENT_IMAGE_BUILD); anything else fails with the build's own status.
 	@set -eu; \
-	out="$$($(ITEST_PRUNE) 2>/dev/null || true)"; \
-	case "$$out" in *Deleted*) printf '%s\n' "$$out";; esac; \
 	case "$(ITEST_IMAGE)" in $(CI_STACK_PREFIX)it:*) \
 		if docker image inspect $(ITEST_IMAGE) >/dev/null 2>&1; then \
 			echo "$(ITEST_IMAGE) is held: the tag is the content (make it-image), so it is not rebuilt."; \
@@ -363,11 +353,7 @@ docker-build-integration:
 		echo "$(COLOR_BOLD)The build cache is kept. Export ITEST_ID or ITEST_IMAGE to keep the image itself.$(COLOR_RESET)"; \
 	fi
 
-# The label reaper on its own; every integration build also runs it first.
-docker-prune-itest: ## Remove orphaned integration images (label-scoped, age-bounded)
-	@$(ITEST_PRUNE)
-
-# The image label, read by ci.yml so build and prune spell it the same way.
+# The image label the integration build applies.
 print-itest-label:
 	@echo $(ITEST_LABEL)
 
