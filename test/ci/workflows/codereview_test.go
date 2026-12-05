@@ -110,8 +110,13 @@ func TestNoReviewPathsNeverExemptAWorkflow(t *testing.T) {
 		// v5.14.7: a workflow file matches REVIEWED_PATHS, so it is never a
 		// no-code change; off a row PR it is not reviewed, and fails.
 		code, out := runGateWith(t, head, fix, "HEAD_REF=feature/x")
-		if code == 0 || !strings.Contains(out, "a workflow, release or excluded file is reviewed like code") {
-			t.Errorf("%s: a workflow change with no review passes the gate: exit %d\n%s", c.name, code, out)
+		if code == 0 || !strings.Contains(out, "a workflow, release or excluded file is reviewed like code") ||
+			!strings.Contains(out, "changes code but is not a SPEC row PR") {
+			t.Errorf("%s: a workflow change off a row PR is not refused as code: exit %d\n%s", c.name, code, out)
+		}
+		code, out = runGateWith(t, head, fix)
+		if code == 0 || !strings.Contains(out, "must approve") {
+			t.Errorf("%s: a workflow change with no review passes the gate on a row PR: exit %d\n%s", c.name, code, out)
 		}
 	}
 }
@@ -193,9 +198,20 @@ func TestScopeSkipNeverSuppressesAWorkflowReview(t *testing.T) {
 	if code == 0 || !strings.Contains(out, "a workflow, release or excluded file is reviewed like code") {
 		t.Errorf("the gate passes a trusted workflow change with no review (scope skip=%s): exit %d\n%s", skip, code, out)
 	}
+	wf := fix["_compare_"+base+"..."+head]
+	fix["_compare_"+base+"..."+head] = `{"files":[{"filename":"docs/a.md"}]}`
+	code, out = runGateWith(t, head, fix, "HEAD_REF=feature/x")
+	if code != 0 || !strings.Contains(out, "no code changed") {
+		t.Errorf("the gate fails a trusted change with no code: exit %d\n%s", code, out)
+	}
+	fix["_compare_"+base+"..."+head] = wf
 	fix["_pulls_1"] = livePR(head, "outsider", "o/r")
 	code, out = runGateWith(t, head, fix, "HEAD_REF=feature/x", "SCOPE_SKIP="+skip)
 	if code == 0 || !strings.Contains(out, "a workflow, release or excluded file is reviewed like code") {
+		t.Errorf("the gate passes an outside author's workflow change off a row PR with no review (scope skip=%s): exit %d\n%s", skip, code, out)
+	}
+	code, out = runGateWith(t, head, fix, "SCOPE_SKIP="+skip)
+	if code == 0 || !strings.Contains(out, "must approve") {
 		t.Errorf("the gate passes an outside author's workflow change with no review (scope skip=%s): exit %d\n%s", skip, code, out)
 	}
 	delete(fix, "_pulls_1")
