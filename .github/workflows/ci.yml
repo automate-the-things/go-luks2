@@ -2026,6 +2026,9 @@ jobs:
       - name: Code review workflow tests (v5.16.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I test/ci/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.16.1)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I test/ci/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml
       # CUSTOMIZE (go-luks2): held runs by behaviour (ci-template v1.69, v1.70):
       # the hold step against a fake PR read, the guard, the two chained, and
       # CI Gate's `Report a held run (v1.70)` and fail-closed steps, under bash.
