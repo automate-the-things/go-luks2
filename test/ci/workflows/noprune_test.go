@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -27,21 +28,17 @@ func TestNoPruneInJobPaths(t *testing.T) {
 	root := repoRoot(t)
 	files := workflowFiles(t)
 	files = append(files, filepath.Join(root, "Makefile"))
-	for _, dir := range []string{"scripts", "build"} {
-		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				if os.IsNotExist(err) {
-					return filepath.SkipDir
-				}
-				return err
-			}
-			if !d.IsDir() {
-				files = append(files, path)
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("walking %s: %v", dir, err)
+	// Only what the repository carries is a CI job path: build output that a
+	// make target writes under build/ (gitignored, e.g. build/docker-run) is
+	// not, so the files under scripts/ and build/ come from git ls-files.
+	cmd := exec.Command("git", "-C", root, "ls-files", "-z", "--", "scripts", "build") // #nosec G204 -- git from PATH; arguments are test constants
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("listing tracked files under scripts/ and build/: %v", err)
+	}
+	for _, name := range strings.Split(string(out), "\x00") {
+		if name != "" {
+			files = append(files, filepath.Join(root, filepath.FromSlash(name)))
 		}
 	}
 	for _, f := range files {
