@@ -108,6 +108,9 @@ func selectRunsOn(jobID string) string {
 func TestCIJobsRunOnTheV166Selection(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	for _, id := range jobIDs(t, ci) {
+		if outsideGate[id] {
+			continue // no runs-on of its own: TestCIFailureIssueCallerShape
+		}
 		want := selectRunsOn(id) + selectRunsOnNote
 		if id == "preflight" {
 			want = preflightRunsOnV176

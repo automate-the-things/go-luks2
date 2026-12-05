@@ -61,8 +61,8 @@ const (
 func TestDraftPullRequestSkipsEveryJobButTheGate(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	for _, id := range jobIDs(t, ci) {
-		if id == "ci-gate" {
-			continue
+		if id == "ci-gate" || outsideGate[id] {
+			continue // failure-issue runs on schedule only: TestCIFailureIssueCallerShape
 		}
 		text := job(t, ci, id)
 		cond := jobIfOf(t, text)
@@ -202,11 +202,14 @@ func TestLintGatesJob(t *testing.T) {
 	}
 }
 
+// ciHeader is line 1 of ci.yml: ci-template v1.81.1's header, verbatim.
+const ciHeader = "# ci-template: v1.81.1 — canonical CI for all first-party Go repos."
+
 // TestCIHeaderNamesTheTemplateVersion: line 1 names the template revision the
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if first, _, _ := strings.Cut(ci, "\n"); first != "# ci-template: v1.80 (customized)" {
-		t.Errorf("ci.yml's first line is %q, want the v1.80 header", first)
+	if first, _, _ := strings.Cut(ci, "\n"); first != ciHeader {
+		t.Errorf("ci.yml's first line is %q, want the v1.81.1 header %q", first, ciHeader)
 	}
 }
