@@ -1,4 +1,9 @@
-# signatures-template: v1 (ci-template v1.35.2, customized) — the commit signature gate.
+# signatures-template: v2 (ci-template v1.81) — the commit signature gate.
+#
+# v2 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81):
+# cancel-in-progress is false on a push to main, so a push run is never
+# cancelled; a pull request's newer run still cancels the older (group
+# Signatures-<number>). Nothing else changes.
 #
 # v1 (2026-11-11, Company Agent m2577, Codex finding on xkey-android #129):
 # the verifier ci.yml v1.35/v1.35.1 ran as a job of the pull request's own
@@ -42,7 +47,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read

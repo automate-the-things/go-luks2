@@ -1,6 +1,15 @@
 name: Nightly
 
 # nightly-template v1.0 — the known-red and long-horizon jobs, off the push path.
+# nightly-template v1.14 changes taken (2026-12-04, Tenant Agent order 12:40Z,
+# ci-template v1.81): a failed job is never silent. The new `failure-issue`
+# job needs every other job and, on every schedule or dispatch run on main on
+# github.com, calls failure-issue.yml v1: a failed run opens or updates the
+# workflow's ONE issue, labelled `main-fix` and `task:ready`, on the milestone
+# "Dev complete"; the next green run closes it.
+# `scans` (scans.yml v1.1.1) passes the scan issue it wrote as its output
+# `issue`, and the failure issue links it instead of opening a second one.
+# `issues: write` is on that job only. The other jobs are unchanged.
 #
 # Owner ruling 2026-08-20 (fail-fast pipeline for iteration speed; issue #14):
 # jobs that are known-red with tracked issues, or that verify a slow-moving
@@ -16,6 +25,16 @@ name: Nightly
 # workflow only: no other workflow is scheduled, and workflow_dispatch stays
 # for a run on demand. FIPS moved to ci.yml's full tier, which runs it on
 # every push to main as well. What remains is trivy.
+#
+# nightly-template v1.13 (2026-12-03, Tenant Agent order 15:33Z, ci-template
+# v1.80) is taken: a `scans` job calls the reusable scans.yml (v1.1.0) on the
+# schedule and on workflow_dispatch, on `main` only, on github.com only.
+# scans.yml has no cron of its own, so the nightly security scan (`make
+# security` and `trivy image`, moved off the pull request pipeline in ci.yml
+# v1.80) runs once a night from here. The job grants the union of the
+# permissions scans.yml's jobs request; a called workflow cannot raise them.
+# CUSTOMIZE (go-luks2): scans.yml has no bump half, so the union is
+# contents read and issues write. The trivy job below is unchanged.
 on:
   workflow_dispatch:
   schedule:
@@ -26,6 +45,17 @@ permissions:
   security-events: write
 
 jobs:
+  # v1.13: the reusable scans.yml (the nightly security scan and its ONE
+  # issue). A called workflow sees this run's event and ref, so its own
+  # main-only guards hold.
+  scans:
+    name: Scans
+    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      contents: read        # the checkout
+      issues: write         # the ONE scan issue
+    uses: ./.github/workflows/scans.yml
+
   trivy:
     name: Trivy
     runs-on: ubuntu-latest
@@ -67,3 +97,14 @@ jobs:
       # becomes decoration.
       - name: Trivy misconfiguration scan (advisory)
         run: make trivy-misconfig
+
+  # v1.14: a failed nightly job is never silent (failure-issue.yml v1).
+  failure-issue:
+    name: Failure issue
+    needs: [scans, trivy]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}

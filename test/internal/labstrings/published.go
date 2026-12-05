@@ -81,6 +81,10 @@ var DefaultStripAtPublish = []Unpublishable{
 		"of main only; tracked on main, stripped from the public release (#211)"},
 	{Path: workflowDir + "toolchain-image.yml", Reason: "internal toolchain image workflow: publishes the CI " +
 		"toolchain image to the repository's container registry from main; stripped from the public release (#211)"},
+	{Path: workflowDir + "failure-issue.yml", Reason: "internal failure-issue workflow (ci-template v1.81): files an " +
+		"issue when a main, nightly or release run fails; tracked on main, stripped from the public release (#211)"},
+	{Path: workflowDir + "pr-closed.yml", Reason: "internal pr-closed workflow (ci-template v1.81): cancels a closed " +
+		"pull request's runs; tracked on main, stripped from the public release (#211)"},
 	{Path: fleetPatterns, Reason: "the fleet pattern set: shapes and digests of the fleet's values, " +
 		"which a short value's digest does not keep secret (#211)"},
 	{Path: fleetTests, Reason: "the fleet pattern set's tests, which pin its digest table; stripped " +

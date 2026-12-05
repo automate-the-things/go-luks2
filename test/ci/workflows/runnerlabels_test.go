@@ -58,6 +58,10 @@ const preflightRunsOnV176 = "ubuntu-latest   # v1.76"
 // every event, `batch` only off github.com.
 const templateHarnessRunsOnV178 = "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.78: hosted on every event, python3 on the runner"
 
+// gitleaksRunsOnV180 is ci-template v1.80's gitleaks runs-on value with its
+// trailing comment: hosted as template-harness, `batch` only off github.com.
+const gitleaksRunsOnV180 = "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.80: hosted, as template-harness"
+
 // releaseRunsOn is the runs-on line of the release-runner `if:` fixtures.
 const releaseRunsOn = "release  # self-hosted: hardware: the host"
 
@@ -320,10 +324,13 @@ const balancedPoolStep = "Balanced runner pool (ruling 1137)"
 // adds the held run's `if:`; v1.68 makes CI_QUEUE_RUNNER_LABEL replace each
 // self-hosted list on a merge_group run only (v1.69 to v1.78 leave the step
 // as v1.68 has it); v1.79 adds the two-way overflow (OW, HW) ahead of every
-// other choice. A change to the step is a template bump, made with this pin.
+// other choice; v1.80 leaves the step as v1.79 has it. A change to the step
+// is a template bump, made with this pin.
 const balancedPoolSHA256 = "5b7ee07081dbd9b92d8b9aa67d7aab8d0e496e7cd20ccdf5927cc764a4c20509"
 
-// runnerSelectTests is ci-template v1.79's testdata/runner-select-tests.py,
+// runnerSelectTests is ci-template v1.80's testdata/runner-select-tests.py
+// (byte for byte v1.79's) with the W1 clock-skew fix (W1 accepts
+// `waited 12[0-9]s`, the same change as the template's),
 // the template file verbatim (shipped with no #! line since v1.66); its parts
 // cover the balance, the main-only runners, the public-repository wait
 // overflow, the v1.66 merge_group placement, the v1.68 queue runner label
@@ -332,7 +339,7 @@ const balancedPoolSHA256 = "5b7ee07081dbd9b92d8b9aa67d7aab8d0e496e7cd20ccdf5927c
 // directory and runs it against a fake Actions API.
 const (
 	runnerSelectTests       = "test/ci/workflows/testdata/runner-select-tests.py"
-	runnerSelectTestsSHA256 = "ddb56ae4b4275d0339e596fdd04feade2aca6526b3814c97e2dd81889291a45d"
+	runnerSelectTestsSHA256 = "4bac3895b7f228940fd81cc9a3ed8d0268c0209de1ae409586f1ede84ed986b5"
 )
 
 func sha256Hex(s string) string {
@@ -379,7 +386,7 @@ func TestRunnerSelectTestsPassOnTheStep(t *testing.T) {
 	// it verbatim and runnerSelectTestsSHA256 pins it.
 	data := readFile(t, runnerSelectTests)
 	if got := sha256Hex(data); got != runnerSelectTestsSHA256 {
-		t.Fatalf("%s is not ci-template v1.79's runner-select-tests.py: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
+		t.Fatalf("%s is not ci-template v1.80's runner-select-tests.py: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -428,7 +435,7 @@ func TestTemplateHarnessRunsTheWrappers(t *testing.T) {
 	j := job(t, ci, "template-harness")
 	for _, want := range []string{
 		"      CI_REQUIRE_PYTHON3: '1'\n",
-		"    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}\n",
+		"    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',template-harness,') }}\n",
 		`eval "go test -count=1 -v ${TEMPLATE_HARNESS_TEST}"`,
 	} {
 		if !strings.Contains(j, want) {

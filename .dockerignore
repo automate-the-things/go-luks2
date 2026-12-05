@@ -49,6 +49,8 @@ coverage.html
 .github/workflows/code-review.yml
 .github/workflows/scans.yml
 .github/workflows/toolchain-image.yml
+.github/workflows/failure-issue.yml
+.github/workflows/pr-closed.yml
 test/internal/labstrings/fleet.go
 test/internal/labstrings/fleet_test.go
 docs/plans/**

@@ -104,6 +104,10 @@ var gateEnvDefaults = map[string]string{
 	"LINT_GATES_SEL":  "true",
 	"PULL":            "false",
 	"INTEGRATION_SEL": "true",
+	"DIFF_EVENT":      "true",
+	"QUEUE":           "false",
+	"MQ_SKIP":         "",
+	"MQ_PROOF":        "",
 }
 
 // runGateEnv executes the gate script the way the runner does (bash -e with
@@ -251,6 +255,15 @@ func TestCIGateScriptDecides(t *testing.T) {
 	}
 	cases = append(cases,
 		gateCase{name: "proven without a proof", fullTier: "true", results: map[string]string{"integration": "skipped"}, env: map[string]string{"SCHEDULE_GUARD": "proven"}, wantExit: 1, wantLine: "FAIL integration (skipped)"},
+		// v1.80: the merge queue skips a job whose tree a pull_request run proved.
+		gateCase{name: "merge queue proven", fullTier: "true", results: map[string]string{"integration": "skipped"}, env: map[string]string{"QUEUE": "true", "MQ_SKIP": ",integration,", "MQ_PROOF": "4242"}, wantLine: "SKIP integration (tree tested by pull_request run 4242)"},
+		gateCase{name: "merge queue skip without a proof", fullTier: "true", results: map[string]string{"integration": "skipped"}, env: map[string]string{"QUEUE": "true", "MQ_SKIP": ",integration,"}, wantExit: 1, wantLine: "FAIL integration (skipped)"},
+		gateCase{name: "merge queue proof off the queue", fullTier: "true", results: map[string]string{"integration": "skipped"}, env: map[string]string{"MQ_SKIP": ",integration,", "MQ_PROOF": "4242"}, wantExit: 1, wantLine: "FAIL integration (skipped)"},
+		gateCase{name: "merge queue proof names another job", fullTier: "true", results: map[string]string{"integration": "skipped"}, env: map[string]string{"QUEUE": "true", "MQ_SKIP": ",lint,", "MQ_PROOF": "4242"}, wantExit: 1, wantLine: "FAIL integration (skipped)"},
+		// v1.80: gitleaks scans a diff, so it runs on pull_request and merge_group only.
+		gateCase{name: "gitleaks=skipped/push", fullTier: "true", results: map[string]string{"gitleaks": "skipped"}, env: map[string]string{"DIFF_EVENT": "false"}, wantLine: "SKIP gitleaks (pull_request and merge_group only)"},
+		gateCase{name: "gitleaks=skipped/pull_request", fullTier: "false", results: map[string]string{"gitleaks": "skipped"}, wantExit: 1, wantLine: "FAIL gitleaks (skipped)"},
+		gateCase{name: "gitleaks=failure/push", fullTier: "true", results: map[string]string{"gitleaks": "failure"}, env: map[string]string{"DIFF_EVENT": "false"}, wantExit: 1, wantLine: "FAIL gitleaks (failure)"},
 		gateCase{name: "refused", fullTier: "false", env: map[string]string{"SCHEDULE_GUARD": "refused"}, wantExit: 1, wantLine: "FAIL preflight (refused: a workflow_dispatch off main or a PR from lane-ckpt/*; see its log)"},
 		gateCase{name: "schedule unreadable", fullTier: "true", nightly: "true", env: map[string]string{"SCHEDULE": "true", "SCHEDULE_GUARD": "unreadable"}, wantExit: 1, wantLine: "FAIL preflight (verdict 'unreadable': the guarded jobs skipped because the guard could not read the API; see its log)"},
 		gateCase{name: "schedule run", fullTier: "true", nightly: "true", env: map[string]string{"SCHEDULE": "true"}, wantLine: "CI gate passed."},
@@ -368,7 +381,7 @@ func runHeldStep(t *testing.T, script string, env map[string]string) (int, strin
 // allJobs is every job CI Gate needs, over every tier.
 func allJobs() []string {
 	var all []string
-	for _, tier := range [][]string{prTier, pullTier, codeTier, scopedTier, fullTier, nightlyTier} {
+	for _, tier := range [][]string{prTier, pullTier, codeTier, scopedTier, fullTier, nightlyTier, diffTier} {
 		all = append(all, tier...)
 	}
 	return all
