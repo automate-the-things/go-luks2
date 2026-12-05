@@ -51,6 +51,8 @@ coverage.html
 .github/workflows/toolchain-image.yml
 test/internal/labstrings/fleet.go
 test/internal/labstrings/fleet_test.go
+docs/plans/**
+docs/plans
 
 # OS files
 .DS_Store

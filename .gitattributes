@@ -31,3 +31,7 @@
 # The fleet pattern set and its tests: they name the values the gate bans.
 test/internal/labstrings/fleet.go export-ignore
 test/internal/labstrings/fleet_test.go export-ignore
+
+# The row plans: working documents for a row's own lanes.
+docs/plans/** export-ignore
+docs/plans export-ignore
