@@ -505,10 +505,9 @@ exit status becomes 1.
 Each run builds `go-luks2-integration-test:$(ITEST_ID)` and a matching
 container name, so concurrent runs on one host do not collide. Each target
 removes its own image and container on exit. Every image carries the label
-`go-luks2-itest=1`, and `make docker-prune-itest` (also run before every
-integration build and in CI) removes labelled images no container uses that
-are older than `ITEST_PRUNE_AGE` (default `2h`). That catches what a `kill -9`
-leaves. CI names its containers and compose projects under the prefix
+`go-luks2-itest=1`. Nothing in the build or in CI runs `docker image prune`
+or any other prune: on a shared daemon a prune deletes images other jobs still
+need, so a job removes only what it created, by name. CI names its containers and compose projects under the prefix
 `go-luks2-ci-`, and each job that starts containers first runs
 `make ci-reap-stacks`, which removes only stopped or never-started stacks under that prefix,
 and only once they are older than the runners' job timeout. The CI stages keep
@@ -527,8 +526,8 @@ run and the next run of the same tree reuses it. `make ci-reap-stacks` removes
 such an image once neither a lease nor any other container uses it and it was
 neither built nor tagged within `REAP_IMAGE_MIN_AGE` seconds (default 7200).
 
-To keep an image, name it: `ITEST_ID=debug make docker-build-integration`. It
-is still pruned once older than `ITEST_PRUNE_AGE`.
+To keep an image, name it: `ITEST_ID=debug make docker-build-integration`, and
+remove it by name when done.
 `ITEST_ID`, `ITEST_IMAGE` and `ITEST_CONTAINER` all take their values from the
 environment when set.
 
