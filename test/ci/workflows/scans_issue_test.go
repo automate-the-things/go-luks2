@@ -120,8 +120,9 @@ func collectFindings(t *testing.T, deps, security, trivy string) string {
 
 type ghCall struct{ req, body string }
 
-// runScanIssue runs the scan issue step with FIRED, the listed open issues and failing gh calls, returning status, output and calls.
-func runScanIssue(t *testing.T, fired string, open []map[string]any, ghFail string) (int, string, []ghCall) {
+// runScanIssue runs the scan issue step with FIRED, the listed open issues and failing gh calls, returning status, output, calls and the
+// number= value the step wrote to GITHUB_OUTPUT (scans-template v1.1.1; "" when it wrote none).
+func runScanIssue(t *testing.T, fired string, open []map[string]any, ghFail string) (int, string, []ghCall, string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -145,7 +146,7 @@ func runScanIssue(t *testing.T, fired string, open []map[string]any, ghFail stri
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"STUB_DIR="+dir, "GH_FAIL="+ghFail, "FIRED="+fired,
 		"REPO=o/r", "SCAN_ISSUE_TITLE="+scanIssueTitle(t),
-		"RUN_URL=https://github.example/o/r/actions/runs/9")
+		"RUN_URL=https://github.example/o/r/actions/runs/9", "GITHUB_OUTPUT="+filepath.Join(dir, "github_output"))
 	var calls []ghCall
 	if b, err := os.ReadFile(filepath.Join(dir, "calls")); err == nil {
 		for i, req := range strings.Split(strings.TrimSpace(string(b)), "\n") {
@@ -153,7 +154,23 @@ func runScanIssue(t *testing.T, fired string, open []map[string]any, ghFail stri
 			calls = append(calls, ghCall{req: req, body: string(body)})
 		}
 	}
-	return code, out, calls
+	number := ""
+	if b, err := os.ReadFile(filepath.Join(dir, "github_output")); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(line, "number="); ok {
+				number = v
+			}
+		}
+	}
+	return code, out, calls, number
+}
+
+// wantNumber checks the issue number the scan issue step output.
+func wantNumber(t *testing.T, label, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Errorf("%s: the step output number=%q, want %q", label, got, want)
+	}
 }
 
 func scanIssue(t *testing.T, number int, pr bool) map[string]any {
@@ -208,8 +225,9 @@ func TestScanIssueLifecycle(t *testing.T) {
 	other := map[string]any{"number": 3, "title": "something else"}
 
 	t.Run("no finding closes the open issue with a comment", func(t *testing.T) {
-		code, out, calls := runScanIssue(t, "", []map[string]any{other, scanIssue(t, 5, false)}, "")
+		code, out, calls, num := runScanIssue(t, "", []map[string]any{other, scanIssue(t, 5, false)}, "")
 		wantCalls(t, "close", code, out, calls, listOpen, "POST repos/o/r/issues/5/comments", "PATCH repos/o/r/issues/5")
+		wantNumber(t, "close", num, "")
 		if len(calls) == 3 {
 			if !strings.Contains(calls[1].body, "body=The scans found nothing. Run: https://github.example/o/r/actions/runs/9") {
 				t.Errorf("close comment body %q", calls[1].body)
@@ -221,13 +239,15 @@ func TestScanIssueLifecycle(t *testing.T) {
 	})
 
 	t.Run("no finding and no issue writes nothing", func(t *testing.T) {
-		code, out, calls := runScanIssue(t, "", []map[string]any{other}, "")
+		code, out, calls, num := runScanIssue(t, "", []map[string]any{other}, "")
 		wantCalls(t, "clean", code, out, calls, listOpen)
+		wantNumber(t, "clean", num, "")
 	})
 
 	t.Run("a finding with no issue opens one", func(t *testing.T) {
-		code, out, calls := runScanIssue(t, "deps-check trivy-image", []map[string]any{other}, "")
+		code, out, calls, num := runScanIssue(t, "deps-check trivy-image", []map[string]any{other}, "")
 		wantCalls(t, "create", code, out, calls, listOpen, "POST repos/o/r/issues")
+		wantNumber(t, "create", num, "42")
 		if len(calls) == 2 {
 			var b struct{ Title, Body string }
 			if err := json.Unmarshal([]byte(calls[1].body), &b); err != nil {
@@ -244,8 +264,9 @@ func TestScanIssueLifecycle(t *testing.T) {
 	})
 
 	t.Run("a finding with an open issue replaces its body", func(t *testing.T) {
-		code, out, calls := runScanIssue(t, "security", []map[string]any{scanIssue(t, 5, false), other}, "")
+		code, out, calls, num := runScanIssue(t, "security", []map[string]any{scanIssue(t, 5, false), other}, "")
 		wantCalls(t, "update", code, out, calls, listOpen, "PATCH repos/o/r/issues/5")
+		wantNumber(t, "update", num, "5")
 		if len(calls) == 2 {
 			var b map[string]string
 			if err := json.Unmarshal([]byte(calls[1].body), &b); err != nil {
@@ -259,10 +280,12 @@ func TestScanIssueLifecycle(t *testing.T) {
 
 	t.Run("a pull request with the title is not the issue", func(t *testing.T) {
 		pr := scanIssue(t, 8, true)
-		code, out, calls := runScanIssue(t, "security", []map[string]any{pr}, "")
+		code, out, calls, num := runScanIssue(t, "security", []map[string]any{pr}, "")
 		wantCalls(t, "finding beside a PR", code, out, calls, listOpen, "POST repos/o/r/issues")
-		code, out, calls = runScanIssue(t, "", []map[string]any{pr}, "")
+		wantNumber(t, "finding beside a PR", num, "42")
+		code, out, calls, num = runScanIssue(t, "", []map[string]any{pr}, "")
 		wantCalls(t, "clean beside a PR", code, out, calls, listOpen)
+		wantNumber(t, "clean beside a PR", num, "")
 	})
 
 	t.Run("a failed gh call fails the step", func(t *testing.T) {
@@ -277,7 +300,7 @@ func TestScanIssueLifecycle(t *testing.T) {
 			{"", "POST */comments", []map[string]any{scanIssue(t, 5, false)}},
 			{"", "PATCH *", []map[string]any{scanIssue(t, 5, false)}},
 		} {
-			if code, out, _ := runScanIssue(t, c.fired, c.open, c.fail); code == 0 {
+			if code, out, _, _ := runScanIssue(t, c.fired, c.open, c.fail); code == 0 {
 				t.Errorf("fired=%q, gh failing %q: the step exited 0:\n%s", c.fired, c.fail, out)
 			}
 		}
