@@ -1,8 +1,10 @@
 package workflows
 
 import (
+	"bytes"
+	"errors"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -28,17 +30,22 @@ func TestNoPruneInJobPaths(t *testing.T) {
 	root := repoRoot(t)
 	files := workflowFiles(t)
 	files = append(files, filepath.Join(root, "Makefile"))
-	// Only what the repository carries is a CI job path: build output that a
-	// make target writes under build/ (gitignored, e.g. build/docker-run) is
-	// not, so the files under scripts/ and build/ come from git ls-files.
-	cmd := exec.Command("git", "-C", root, "ls-files", "-z", "--", "scripts", "build") // #nosec G204 -- git from PATH; arguments are test constants
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("listing tracked files under scripts/ and build/: %v", err)
-	}
-	for _, name := range strings.Split(string(out), "\x00") {
-		if name != "" {
-			files = append(files, filepath.Join(root, filepath.FromSlash(name)))
+	// The files under scripts/ and build/ are walked on disk, so the check also
+	// runs in a published tree with no .git. Build output that a make target
+	// writes there (gitignored, e.g. the build/docker-run binary) is not a CI
+	// job path: a file that is not text is skipped (see isBinary).
+	for _, dir := range []string{"scripts", "build"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.Type().IsRegular() {
+				files = append(files, p)
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("walking %s: %v", dir, err)
 		}
 	}
 	for _, f := range files {
@@ -46,12 +53,37 @@ func TestNoPruneInJobPaths(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reading %s: %v", f, err)
 		}
+		if isBinary(b) {
+			continue
+		}
 		for i, line := range strings.Split(string(b), "\n") {
 			if namesPrune(line) {
 				t.Errorf("%s:%d runs or names a prune; remove only what the job created, by name: %s",
 					rel(t, f), i+1, strings.TrimSpace(line))
 			}
 		}
+	}
+}
+
+// isBinary reports whether b is not text, by git's own test: a NUL byte in
+// the first 8000 bytes.
+func isBinary(b []byte) bool {
+	if len(b) > 8000 {
+		b = b[:8000]
+	}
+	return bytes.IndexByte(b, 0) >= 0
+}
+
+func TestPruneWordSkipsOnlyBinaryFiles(t *testing.T) {
+	if isBinary([]byte("docker image prune -f\n")) {
+		t.Error("a text file is treated as binary")
+	}
+	if !isBinary([]byte("\x7fELF\x00prune")) {
+		t.Error("a file with a NUL byte is not treated as binary")
+	}
+	late := append(bytes.Repeat([]byte("a"), 8000), 0)
+	if isBinary(late) {
+		t.Error("a NUL byte past the first 8000 bytes makes the file binary")
 	}
 }
 
