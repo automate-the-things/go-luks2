@@ -89,6 +89,8 @@ var DefaultStripAtPublish = []Unpublishable{
 		"which a short value's digest does not keep secret (#211)"},
 	{Path: fleetTests, Reason: "the fleet pattern set's tests, which pin its digest table; stripped " +
 		"with the set they test (#211)"},
+	{Path: "docs/plans/**", Reason: "the row plans: working documents for a row's own lanes, tracked on " +
+		"main and not part of the published library (#533)"},
 }
 
 // fleetPatterns and fleetTests are the only files that spell the fleet's

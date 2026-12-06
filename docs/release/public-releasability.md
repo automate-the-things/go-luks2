@@ -72,6 +72,7 @@ The strip-at-publish set is:
 | `.github/workflows/pr-closed.yml` | The internal pr-closed workflow (cancels a closed pull request's runs) |
 | `.github/workflows/toolchain-image.yml` | The internal toolchain image workflow (publishes the CI toolchain image from main) |
 | `test/internal/labstrings/fleet.go`, `test/internal/labstrings/fleet_test.go` | The fleet pattern set and its tests: generic shapes plus SHA-256 digests of the values the gate bans, never the values themselves. Digests of short values are hygiene, not secrecy, so the set stays out of the release |
+| `docs/plans/**` | The row plans: working documents for a row's own lanes, tracked on main and not part of the published library |
 
 A test that reads only a strip-at-publish file is itself stripped at publish,
 with the file it tests: the published tree has no such file to read, and
