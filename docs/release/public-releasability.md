@@ -67,6 +67,7 @@ The strip-at-publish set is:
 | `**/CLAUDE.md`, `**/AGENTS.md`, `**/.claude/**` | Agent instructions and agent tool settings, at any depth |
 | `**/.serena/**` | Code-analysis tool state, at any depth; gitignored whole |
 | `.github/workflows/code-review.yml` | The internal code-review workflow |
+| `.github/workflows/code-review-on-ci.yml` | The internal workflow that restarts a review held for CI |
 | `.github/workflows/scans.yml` | The internal scans workflow (a workflow_dispatch of main only) |
 | `.github/workflows/failure-issue.yml` | The internal failure-issue workflow (opens an issue when a scheduled main run fails) |
 | `.github/workflows/pr-closed.yml` | The internal pr-closed workflow (cancels a closed pull request's runs) |
