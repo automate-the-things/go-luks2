@@ -25,6 +25,7 @@
 # Internal workflows. The public ones are ci.yml, nightly.yml, release.yml and
 # signatures.yml.
 .github/workflows/code-review.yml export-ignore
+.github/workflows/code-review-on-ci.yml export-ignore
 .github/workflows/scans.yml export-ignore
 .github/workflows/toolchain-image.yml export-ignore
 .github/workflows/failure-issue.yml export-ignore

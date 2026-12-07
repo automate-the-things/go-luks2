@@ -2080,6 +2080,18 @@ jobs:
       - name: Code review workflow tests (v5.16.2)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I test/ci/workflows/testdata/code-review-v5162-tests.py .github/workflows/code-review.yml
+      # code-review v5.18.0: the suite reads code-review.yml and
+      # code-review-on-ci.yml one directory above its own, the template's
+      # layout, so it runs from a copy.
+      - name: Code review workflow tests (v5.18.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: |
+          set -euo pipefail
+          t=$(mktemp -d "$RUNNER_TEMP/cr-v5180.XXXXXX")
+          mkdir "$t/testdata"
+          cp test/ci/workflows/testdata/code-review-v5180-tests.py "$t/testdata/"
+          cp .github/workflows/code-review.yml .github/workflows/code-review-on-ci.yml "$t/"
+          python3 -I "$t/testdata/code-review-v5180-tests.py"
       # CUSTOMIZE (go-luks2): held runs by behaviour (ci-template v1.69, v1.70):
       # the hold step against a fake PR read, the guard, the two chained, and
       # CI Gate's `Report a held run (v1.70)` and fail-closed steps, under bash.
