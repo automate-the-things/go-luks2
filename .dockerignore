@@ -47,6 +47,7 @@ coverage.html
 **/.serena/**
 **/.serena
 .github/workflows/code-review.yml
+.github/workflows/code-review-on-ci.yml
 .github/workflows/scans.yml
 .github/workflows/toolchain-image.yml
 .github/workflows/failure-issue.yml
