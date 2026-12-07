@@ -34,7 +34,9 @@ on:
     workflows: [CI]
     types: [completed]
 
-permissions: {}
+# go-luks2: block form (the Preflight workflow check reads no flow mapping); the job sets its own permissions.
+permissions:
+  contents: read
 
 concurrency:
   group: code-review-on-ci-${{ github.event.workflow_run.head_sha }}
