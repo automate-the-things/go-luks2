@@ -18,10 +18,16 @@ RUN set -eu; \
     go build -ldflags "-X main.version=${build_version}" -o /out/luks2 ./cmd/luks2
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    cryptsetup-bin \
-    util-linux \
-    kmod \
-    && rm -rf /var/lib/apt/lists/*
+# The runner's apt cache arrives as an optional BuildKit secret, never ARG or ENV; the proxy file is gone before the layer is committed.
+RUN --mount=type=secret,id=aptproxy,required=false \
+    set -eu; \
+    if [ -s /run/secrets/aptproxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/aptproxy)" > /etc/apt/apt.conf.d/99aptproxy; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      cryptsetup-bin \
+      util-linux \
+      kmod; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99aptproxy
 COPY --from=build /out/luks2 /usr/local/bin/luks2
 ENTRYPOINT ["/usr/local/bin/luks2"]
