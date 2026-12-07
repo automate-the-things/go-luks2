@@ -10,15 +10,22 @@ ARG GO_IMAGE=golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9de
 FROM ${GO_IMAGE} AS base
 
 # Tools the library drives and the suite inspects; apt upgrade takes the Debian security fixes trivy gates on.
-RUN apt-get update && apt-get upgrade -y --no-install-recommends && apt-get install -y --no-install-recommends \
-    util-linux \
-    e2fsprogs \
-    xfsprogs \
-    lvm2 \
-    cryptsetup-bin \
-    udev \
-    kmod \
-    && rm -rf /var/lib/apt/lists/*
+# Every apt-get RUN takes the runner's apt cache as an optional BuildKit secret, never ARG or ENV, and removes the proxy file in the same RUN.
+RUN --mount=type=secret,id=aptproxy,required=false \
+    set -eu; \
+    if [ -s /run/secrets/aptproxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/aptproxy)" > /etc/apt/apt.conf.d/99aptproxy; fi; \
+    apt-get update; \
+    apt-get upgrade -y --no-install-recommends; \
+    apt-get install -y --no-install-recommends \
+      util-linux \
+      e2fsprogs \
+      xfsprogs \
+      lvm2 \
+      cryptsetup-bin \
+      udev \
+      kmod; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99aptproxy
 
 ARG USERNAME=vscode
 ARG USER_UID=1000
@@ -45,10 +52,15 @@ RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
 # ---- tools (build-only) ----
 FROM base AS tools
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=secret,id=aptproxy,required=false \
+    set -eu; \
+    if [ -s /run/secrets/aptproxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/aptproxy)" > /etc/apt/apt.conf.d/99aptproxy; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      curl \
+      ca-certificates; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99aptproxy
 
 # Every version is the pin file's; gosec gets its version through -X and builds in a throwaway module against XTOOLS_VERSION; trivy comes from make trivy-install.
 COPY Makefile go.mod /src/
@@ -75,7 +87,9 @@ RUN --mount=type=secret,id=goproxy \
 FROM base AS toolchain
 
 # make, jq, git, bash and shellcheck for the toolchain; curl and libcurl must be at least 8.14.1-2+deb13u7.
-RUN set -eu; \
+RUN --mount=type=secret,id=aptproxy,required=false \
+    set -eu; \
+    if [ -s /run/secrets/aptproxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/aptproxy)" > /etc/apt/apt.conf.d/99aptproxy; fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       make \
@@ -94,7 +108,8 @@ RUN set -eu; \
     done; \
     for c in make bash git jq shellcheck sudo curl; do \
       command -v "$c" >/dev/null || { echo "$c is not installed" >&2; exit 1; }; \
-    done
+    done; \
+    rm -f /etc/apt/apt.conf.d/99aptproxy
 
 COPY --from=tools /opt/tools/bin/ /usr/local/bin/
 
@@ -178,7 +193,9 @@ ARG APK_INDEX_SUM
 ARG APT_INDEX_SUM
 
 # strace lets a test hold cryptsetup's metadata lock on cue; curl, libcurl and git are purged so the privileged image has no HTTP client.
-RUN set -eu; \
+RUN --mount=type=secret,id=aptproxy,required=false \
+    set -eu; \
+    if [ -s /run/secrets/aptproxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/aptproxy)" > /etc/apt/apt.conf.d/99aptproxy; fi; \
     apt-get -o APT::Update::Error-Mode=any update; \
     apt-get upgrade -y --no-install-recommends; \
     apt-get install -y --no-install-recommends strace; \
@@ -189,7 +206,8 @@ RUN set -eu; \
     fi; \
     for c in go cryptsetup dmsetup losetup mkfs.ext4 mkfs.xfs udevadm modprobe strace; do \
       command -v "$c" >/dev/null || { echo "purging curl removed $c" >&2; exit 1; }; \
-    done
+    done; \
+    rm -f /etc/apt/apt.conf.d/99aptproxy
 
 # Run ledgers; must be bind-mounted from the host to survive the run.
 ENV LUKS2_TEST_STATE_DIR=/var/lib/go-luks2-test-state
