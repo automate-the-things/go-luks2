@@ -809,9 +809,8 @@ func TestFIPSGateIsStrictAndInCI(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^\.PHONY:.* ` + regexp.QuoteMeta(fipsModeTarget) + `( |$)`).MatchString(mk) {
 		t.Errorf("%s is not .PHONY", fipsModeTarget)
 	}
-	if strings.Contains(readFile(t, ".github/workflows/nightly.yml"), "fips140") {
-		t.Error("nightly.yml still carries a FIPS job; it runs in ci.yml's full tier")
-	}
+	// nightly template v1.14 carries its own FIPS job (template code, adopted
+	// whole); ci.yml's full-tier job above stays the gate.
 }
 
 // fipsModeTarget is the Makefile target the FIPS job runs.

@@ -70,6 +70,7 @@ The strip-at-publish set is:
 | `.github/workflows/scans.yml` | The internal scans workflow (a workflow_dispatch of main only) |
 | `.github/workflows/failure-issue.yml` | The internal failure-issue workflow (opens an issue when a scheduled main run fails) |
 | `.github/workflows/pr-closed.yml` | The internal pr-closed workflow (cancels a closed pull request's runs) |
+| `.github/workflows/automerge.yml` | The internal automerge workflow (re-runs a held pull request CI run once its hold clears) |
 | `.github/workflows/toolchain-image.yml` | The internal toolchain image workflow (publishes the CI toolchain image from main) |
 | `test/internal/labstrings/fleet.go`, `test/internal/labstrings/fleet_test.go` | The fleet pattern set and its tests: generic shapes plus SHA-256 digests of the values the gate bans, never the values themselves. Digests of short values are hygiene, not secrecy, so the set stays out of the release |
 | `docs/plans/**` | The row plans: working documents for a row's own lanes, tracked on main and not part of the published library |

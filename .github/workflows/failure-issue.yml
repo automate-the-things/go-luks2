@@ -65,7 +65,7 @@ on:
         default: ''
 
 permissions:
-  contents: none
+  contents: read
 
 jobs:
   issue:
