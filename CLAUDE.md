@@ -32,8 +32,8 @@ interoperate with cryptsetup in both directions. Module
 
 - One SPEC row = one row issue = one branch `row/<issue>-<slug>` = one PR.
   Dependency updates and CI-configuration changes go on the standing
-  maintenance row, `row/503-maintenance` (#503).
-- A PR body names its issue (`Closes #n`, or `Refs #503` for maintenance).
+  maintenance row, `row/564-maintenance` (#564).
+- A PR body names its issue (`Closes #n`, or `Refs #564` for maintenance).
 - Every user-visible change adds one fragment `changelog.d/<issue>-<slug>.md`
   (format in `changelog.d/README.md`). Never edit `CHANGELOG.md` by hand.
 - `SPEC.md`, `ROADMAP.md`, `CLAUDE.md` and `.github/workflows/` change only
