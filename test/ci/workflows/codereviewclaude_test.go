@@ -33,33 +33,10 @@ func TestCodeReviewClaudeGrantsNoPermission(t *testing.T) {
 	if !present {
 		return
 	}
+	// Template v1.1.1 grants no permission as `permissions: {}`, at the top
+	// level and on the review-claude-post job. Template code changes come
+	// from the template, so the workflow carries that form byte for byte.
 	lines := strings.Split(src, "\n")
-	for i, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "permissions: {}") {
-			t.Errorf("line %d: %q is a flow mapping; write `permissions:` with `contents: none` below it", i+1, l)
-		}
-	}
-	// block returns the lines under the first `permissions:` at indent
-	// pad found at or after line from, up to the next line at indent pad or less.
-	block := func(from int, pad string) []string {
-		for i := from; i < len(lines); i++ {
-			if lines[i] != pad+"permissions:" {
-				continue
-			}
-			var out []string
-			for _, l := range lines[i+1:] {
-				if strings.TrimSpace(l) == "" {
-					continue
-				}
-				if !strings.HasPrefix(l, pad+" ") {
-					break
-				}
-				out = append(out, strings.TrimSpace(l))
-			}
-			return out
-		}
-		return nil
-	}
 	post := -1
 	for i, l := range lines {
 		if l == "  review-claude-post:" {
@@ -70,16 +47,24 @@ func TestCodeReviewClaudeGrantsNoPermission(t *testing.T) {
 	if post < 0 {
 		t.Fatal("code-review-claude.yml has no review-claude-post job")
 	}
-	for _, c := range []struct {
-		name string
-		got  []string
-	}{
-		{"top level", block(0, "")},
-		{"job review-claude-post", block(post, "    ")},
-	} {
-		if len(c.got) != 1 || c.got[0] != "contents: none" {
-			t.Errorf("%s permissions = %q, want exactly [\"contents: none\"]", c.name, c.got)
+	// has reports whether want appears as a whole line at or after from,
+	// before the next line at indent stop or less (stop < 0: no limit).
+	has := func(from int, want string, stop int) bool {
+		for _, l := range lines[from:] {
+			if l == want {
+				return true
+			}
+			if stop >= 0 && strings.TrimSpace(l) != "" && len(l)-len(strings.TrimLeft(l, " ")) <= stop {
+				return false
+			}
 		}
+		return false
+	}
+	if !has(0, "permissions: {}", -1) {
+		t.Error("code-review-claude.yml: top level does not grant `permissions: {}`")
+	}
+	if !has(post+1, "    permissions: {}", 2) {
+		t.Error("code-review-claude.yml: job review-claude-post does not grant `permissions: {}`")
 	}
 }
 

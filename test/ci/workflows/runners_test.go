@@ -68,7 +68,7 @@ func runsOnViolation(file, jobID, line string) string {
 	}
 	var why string
 	if file == "code-review-claude.yml" && claudePoolJobs[jobID] && strings.TrimSpace(value) == claudePoolRunsOn {
-		// code-review-claude template v1.1.0: the two claude-pool jobs run
+		// code-review-claude template v1.1.1: the two claude-pool jobs run
 		// on this exact label list; the waiver comment is still required.
 		value = strings.TrimSpace(value)
 	} else {
