@@ -324,6 +324,7 @@ CONTENT_IMAGE_BUILD = imgtmp="$$(mktemp -d -t imagebuild.XXXXXX)"; \
 	fi
 
 # Builds the integration image with module credentials and GO_BUILD_PROXY as BuildKit secrets, staged outside the build context; never build args.
+export GO_BUILD_PROXY
 GO_BUILD_PROXY_SECRET = $(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY)
 
 # The runner's apt cache (an http URL), a BuildKit secret like GO_BUILD_PROXY so no address enters image history; unset, apt goes direct.
@@ -1709,7 +1710,10 @@ endef
 ci-image-cache-pull ci-image-cache-publish: SHELL := /bin/bash
 ci-image-cache-pull ci-image-cache-publish: .SHELLFLAGS := -euo pipefail -c
 ci-image-cache-pull ci-image-cache-publish: export CI_IMAGE_CACHE_SH := $(value CI_IMAGE_CACHE_RECIPE)
-ci-image-cache-publish: export CIC_BUILD_ARGS := $(strip $(if $(MODULE_ENV_FILE),MODULE_ENV_FILE=$(MODULE_ENV_FILE)) $(if $(GO_BUILD_PROXY),GO_BUILD_PROXY="$(GO_BUILD_PROXY)") $(if $(APT_PROXY),APT_PROXY="$(APT_PROXY)"))
+# GO_BUILD_PROXY and APT_PROXY reach the sub-make through the environment (both
+# exported), never through CIC_BUILD_ARGS: its unquoted expansion word-splits
+# but keeps any quotes, which would end up inside the BuildKit secret.
+ci-image-cache-publish: export CIC_BUILD_ARGS := $(strip $(if $(MODULE_ENV_FILE),MODULE_ENV_FILE=$(MODULE_ENV_FILE)))
 ci-image-cache-pull: ## Pull the ghcr.io toolchain image for this hash by digest, or fail so the job builds it (CI, ci-template v1.77)
 	@mode=pull; eval "$$CI_IMAGE_CACHE_SH"
 ci-image-cache-publish: ## Build, scan and push the toolchain image to ghcr.io when it lacks this hash (toolchain-image.yml)
