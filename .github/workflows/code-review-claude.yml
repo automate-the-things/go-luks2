@@ -106,8 +106,7 @@ concurrency:
   group: ${{ format('code-review-claude-pr-{0}-{1}', inputs.pr, inputs.head) }}
   cancel-in-progress: false
 
-permissions:
-  contents: none
+permissions: {}
 
 env:
   REPO_API: ${{ format('https://api.github.com/repos/{0}', github.repository) }}
@@ -402,8 +401,7 @@ jobs:
       || needs.review-claude.outputs.verdict == 'REQUEST_CHANGES'
       || needs.review-claude.outputs.verdict == 'none')
     runs-on: [self-hosted, linux, x64, claude]  # CUSTOMIZE: the Claude review pool's labels # self-hosted: hardware: Infra's dedicated Claude review pool, where the reviewer token is mounted for this job; ci.yml (ruling 1007) keeps credential: for codex
-    permissions:
-      contents: none
+    permissions: {}
     timeout-minutes: 10
     outputs:
       filed: ${{ steps.post.outputs.filed }}
