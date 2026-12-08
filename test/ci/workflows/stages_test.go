@@ -165,13 +165,9 @@ func TestCIGateIsHermetic(t *testing.T) {
 	}
 	steps := job(t, scans, "scans")
 	for name, cmd := range map[string]string{
-		"Scans (deps-check full gate, make security, trivy image)": `scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make deps-check DEPS_CHECK_LAG=fail"`,
-		"Scans (make security, trivy image)":                       `scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make security GO_BUILD_TAGS='$GO_BUILD_TAGS'"`,
+		"make deps-check (toolchain image)": `make ci-toolchain-run CMD="make deps-check"`,
+		"make security (toolchain image)":   `make ci-toolchain-run CMD="make security GO_BUILD_TAGS='$GO_BUILD_TAGS'"`,
 	} {
-		steps := steps
-		if name == "Scans (make security, trivy image)" {
-			steps = job(t, scans, "security")
-		}
 		block := stepBlock(t, steps, name)
 		if !strings.Contains(block, cmd) || !strings.Contains(block, "IN_IMAGE_NETWORK: bridge") {
 			t.Errorf("scans.yml step %q does not run %s on the bridge network:\n%s", name, cmd, block)
@@ -416,7 +412,7 @@ func TestImageJobCarriesTheChecksThatLeftTheRunner(t *testing.T) {
 // trivy image fails on fixable CRITICAL and HIGH with --ignore-unfixed on the OS layer; trivy fs never takes --ignore-unfixed.
 func TestImageJobGatesFixableFindings(t *testing.T) {
 	// The scan runs in scans.yml, on main.
-	run := stepRun(t, job(t, scansWorkflow(t), "scans"))["Scans (deps-check full gate, make security, trivy image)"]
+	run := stepRun(t, job(t, scansWorkflow(t), "scans"))["trivy image (integration image)"]
 	cmd := ""
 	for _, line := range strings.Split(run, "\n") {
 		if i := strings.Index(line, "trivy image "); i >= 0 {

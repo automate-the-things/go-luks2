@@ -331,7 +331,7 @@ func TestMakefileSaysWhereTrivyGates(t *testing.T) {
 	}
 	// The full security target, trivy fs included, runs in scans.yml and not in ci.yml.
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if scans, ok := readUnlessStripped(t, ".github/workflows/scans.yml"); ok && !strings.Contains(job(t, scans, "scans"), `scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make security `) {
+	if scans, ok := readUnlessStripped(t, ".github/workflows/scans.yml"); ok && !strings.Contains(job(t, scans, "scans"), `make ci-toolchain-run CMD="make security `) {
 		t.Error("scans.yml no longer runs make security in the toolchain image; update the Makefile's account of where trivy gates")
 	}
 	// A comment line in ci.yml may name trivy; any other line may not.
