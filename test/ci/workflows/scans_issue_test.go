@@ -98,6 +98,26 @@ func runBash(t *testing.T, dir, script string, env ...string) (int, string) {
 
 // collectFindings runs "Collect the findings" with the three scan outcomes
 // and returns the fired output it writes.
+func collectFindings(t *testing.T, deps, security, trivy string) string {
+	t.Helper()
+	dir := t.TempDir()
+	outFile := filepath.Join(dir, "github_output")
+	code, out := runBash(t, dir, scanStep(t, "Collect the findings"),
+		"DEPS="+deps, "SECURITY="+security, "TRIVY="+trivy, "GITHUB_OUTPUT="+outFile)
+	if code != 0 {
+		t.Fatalf("Collect the findings exited %d:\n%s", code, out)
+	}
+	b, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^fired=(.*)$`).FindStringSubmatch(string(b))
+	if m == nil {
+		t.Fatalf("Collect the findings wrote no fired output: %q", b)
+	}
+	return m[1]
+}
+
 type ghCall struct{ req, body string }
 
 // runScanIssue runs the scan issue step with FIRED, the listed open issues and failing gh calls, returning status, output, calls and the
@@ -124,7 +144,7 @@ func runScanIssue(t *testing.T, fired string, open []map[string]any, ghFail stri
 	}
 	code, out := runBash(t, dir, scanStep(t, "Open, update or close the scan issue"),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"STUB_DIR="+dir, "GH_FAIL="+ghFail, "FIRED="+fired, "PR_NUMBER=",
+		"STUB_DIR="+dir, "GH_FAIL="+ghFail, "FIRED="+fired,
 		"REPO=o/r", "SCAN_ISSUE_TITLE="+scanIssueTitle(t),
 		"RUN_URL=https://github.example/o/r/actions/runs/9", "GITHUB_OUTPUT="+filepath.Join(dir, "github_output"))
 	var calls []ghCall
@@ -184,6 +204,21 @@ func wantCalls(t *testing.T, what string, code int, out string, calls []ghCall, 
 
 // TestScanFindingsCountFailedAndSkipped: a scan step that did not succeed,
 // failed or skipped (the images did not build), is a finding.
+func TestScanFindingsCountFailedAndSkipped(t *testing.T) {
+	needBashJq(t)
+	for _, c := range []struct{ deps, security, trivy, want string }{
+		{"success", "success", "success", ""},
+		{"failure", "success", "success", "deps-check"},
+		{"success", "skipped", "success", "security"},
+		{"skipped", "success", "failure", "deps-check trivy-image"},
+		{"skipped", "skipped", "skipped", "deps-check security trivy-image"},
+	} {
+		if got := collectFindings(t, c.deps, c.security, c.trivy); got != c.want {
+			t.Errorf("deps=%s security=%s trivy=%s: fired %q, want %q", c.deps, c.security, c.trivy, got, c.want)
+		}
+	}
+}
+
 // TestScanIssueLifecycle drives the scan issue step through each state.
 func TestScanIssueLifecycle(t *testing.T) {
 	needBashJq(t)
@@ -194,7 +229,7 @@ func TestScanIssueLifecycle(t *testing.T) {
 		wantCalls(t, "close", code, out, calls, listOpen, "POST repos/o/r/issues/5/comments", "PATCH repos/o/r/issues/5")
 		wantNumber(t, "close", num, "")
 		if len(calls) == 3 {
-			if !strings.Contains(calls[1].body, "body=The scheduled scans found nothing the bump did not clear. Run: https://github.example/o/r/actions/runs/9") {
+			if !strings.Contains(calls[1].body, "body=The scans found nothing. Run: https://github.example/o/r/actions/runs/9") {
 				t.Errorf("close comment body %q", calls[1].body)
 			}
 			if !strings.Contains(calls[2].body, "state=closed") || !strings.Contains(calls[2].body, "state_reason=completed") {
@@ -218,7 +253,7 @@ func TestScanIssueLifecycle(t *testing.T) {
 			if err := json.Unmarshal([]byte(calls[1].body), &b); err != nil {
 				t.Fatalf("create body is not JSON: %v: %q", err, calls[1].body)
 			}
-			if b.Title != scanIssueTitle(t) || !strings.Contains(b.Body, "Still firing: deps-check trivy-image. Fix PR: none.") ||
+			if b.Title != scanIssueTitle(t) || !strings.Contains(b.Body, "Firing: deps-check trivy-image.") ||
 				!strings.Contains(b.Body, "Run: https://github.example/o/r/actions/runs/9") {
 				t.Errorf("create body %+v", b)
 			}
@@ -237,7 +272,7 @@ func TestScanIssueLifecycle(t *testing.T) {
 			if err := json.Unmarshal([]byte(calls[1].body), &b); err != nil {
 				t.Fatalf("update body is not JSON: %v: %q", err, calls[1].body)
 			}
-			if len(b) != 1 || !strings.Contains(b["body"], "Still firing: security. Fix PR: none.") {
+			if len(b) != 1 || !strings.Contains(b["body"], "Firing: security.") {
 				t.Errorf("update body %v", b)
 			}
 		}
