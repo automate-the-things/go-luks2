@@ -85,6 +85,8 @@ var DefaultStripAtPublish = []Unpublishable{
 		"issue when a main, nightly or release run fails; tracked on main, stripped from the public release (#211)"},
 	{Path: workflowDir + "pr-closed.yml", Reason: "internal pr-closed workflow (ci-template v1.81): cancels a closed " +
 		"pull request's runs; tracked on main, stripped from the public release (#211)"},
+	{Path: workflowDir + "automerge.yml", Reason: "internal automerge workflow (automerge v13.8): re-runs a held " +
+		"pull request CI run once its hold clears; tracked on main, stripped from the public release (#211)"},
 	{Path: fleetPatterns, Reason: "the fleet pattern set: shapes and digests of the fleet's values, " +
 		"which a short value's digest does not keep secret (#211)"},
 	{Path: fleetTests, Reason: "the fleet pattern set's tests, which pin its digest table; stripped " +

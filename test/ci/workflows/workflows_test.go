@@ -136,7 +136,7 @@ func TestNoPipedInstallScripts(t *testing.T) {
 	files := append(workflowFiles(t), filepath.Join(repoRoot(t), "Makefile"))
 	for _, path := range files {
 		for i, line := range strings.Split(readFile(t, rel(t, path)), "\n") {
-			if pipedInstall.MatchString(line) {
+			if !strings.HasPrefix(strings.TrimSpace(line), "#") && pipedInstall.MatchString(line) {
 				t.Errorf("%s:%d pipes a download into a shell: %s", rel(t, path), i+1, strings.TrimSpace(line))
 			}
 		}
@@ -331,7 +331,7 @@ func TestMakefileSaysWhereTrivyGates(t *testing.T) {
 	}
 	// The full security target, trivy fs included, runs in scans.yml and not in ci.yml.
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if scans, ok := readUnlessStripped(t, ".github/workflows/scans.yml"); ok && !strings.Contains(job(t, scans, "scans"), `make ci-toolchain-run CMD="make security `) {
+	if scans, ok := readUnlessStripped(t, ".github/workflows/scans.yml"); ok && !strings.Contains(job(t, scans, "scans"), `scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make security `) {
 		t.Error("scans.yml no longer runs make security in the toolchain image; update the Makefile's account of where trivy gates")
 	}
 	// A comment line in ci.yml may name trivy; any other line may not.
@@ -344,8 +344,10 @@ func TestMakefileSaysWhereTrivyGates(t *testing.T) {
 			t.Errorf("ci.yml:%d runs trivy outside make security; update the Makefile's account of where it gates", i+1)
 		}
 	}
+	// nightly template v1.14: trivy fs through trivy-action (GitHub) or the
+	// pinned trivy binary (Gitea), both skipping the build directory.
 	nightly := job(t, readFile(t, ".github/workflows/nightly.yml"), "trivy")
-	for _, want := range []string{"make trivy-install", "make trivy-fs TOOLS_REQUIRED=1"} {
+	for _, want := range []string{"scan-type: fs", "skip-dirs: build", "trivy fs --scanners vuln,secret"} {
 		if !strings.Contains(nightly, want) {
 			t.Errorf("nightly's trivy job lacks %q", want)
 		}
