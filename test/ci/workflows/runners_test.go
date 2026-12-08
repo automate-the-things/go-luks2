@@ -29,6 +29,13 @@ var waiverCategories = map[string]bool{"hardware": true, "oversize": true, "cred
 // credential waiver is valid on.
 var credentialJobs = map[string]bool{"code-review.yml/review": true}
 
+// claudePoolRunsOn is the code-review-claude template's runs-on label list
+// for its claude-pool jobs (claudePoolJobs), the one label list allowed.
+const claudePoolRunsOn = "[self-hosted, linux, x64, claude]"
+
+// claudePoolJobs are the code-review-claude.yml jobs on the Claude review pool.
+var claudePoolJobs = map[string]bool{"review-claude": true, "review-claude-post": true}
+
 // runsOnViolation returns why one job's runs-on line is not allowed, or ""; anything needing a YAML decoder is a violation.
 func runsOnViolation(file, jobID, line string) string {
 	if line != "" && line[0] != ' ' && line[0] != '\t' {
@@ -59,7 +66,14 @@ func runsOnViolation(file, jobID, line string) string {
 		// Every other ci.yml job runs on the pool preflight picks, in this exact form.
 		return ""
 	}
-	value, why := runsOnLabel(strings.TrimSpace(value))
+	var why string
+	if file == "code-review-claude.yml" && claudePoolJobs[jobID] && strings.TrimSpace(value) == claudePoolRunsOn {
+		// code-review-claude template v1.1.0: the two claude-pool jobs run
+		// on this exact label list; the waiver comment is still required.
+		value = strings.TrimSpace(value)
+	} else {
+		value, why = runsOnLabel(strings.TrimSpace(value))
+	}
 	switch {
 	case why != "":
 		return why
