@@ -45,7 +45,7 @@ func init() {
 		{
 			Class:    ClassLabAddress,
 			Expr:     shapeIPv4,
-			Digests:  []string{"c3da830da769bd8f45c7203550255793e1bc9f0e921beeccd41017e87cac0f66"},
+			Digests:  []string{"0fd11a7e15b718089a817a496f55dc61028804468e7fca35315fc3a74b4c2ee7"},
 			Guidance: "use an RFC 5737 documentation address (198.51.100.0/24) or a name under .example.com",
 		},
 		{
@@ -53,70 +53,70 @@ func init() {
 			// its name in every URL that leaks it.
 			Class:    ClassLabAddress,
 			Expr:     shapePort,
-			Digests:  []string{"a20c25627ed7bbb6d2b999c589b698e6ecd84384e2e0e510d8869d79a5ad244c"},
+			Digests:  []string{"45d0b0cfae9c7ad30de41cbfe2363dc68a55004614119d603bdbc2d816a847dc"},
 			Guidance: "a forge URL belongs in a CI repository variable; an example uses https://forge.example",
 		},
 		{
 			// The forge's ssh port.
 			Class:    ClassLabAddress,
 			Expr:     shapePort,
-			Digests:  []string{"edee29f882543b956620b26d0ee0e7e950399b1c4222f5de05e06425b4c995e9"},
+			Digests:  []string{"514e86d677898cf061033c8b0f6cc692ec407de08d4a970a10befce5d92a698e"},
 			Guidance: "a forge remote belongs in a CI repository variable; an example uses ssh://git@forge.example/",
 		},
 		{
 			Class:    ClassLabHost,
 			Expr:     shapeNumberedHost,
-			Digests:  []string{"d7509e2c30b4aa6e7950f93b176ce45cf749a1c5199db383648c2be7a6170a7b"},
+			Digests:  []string{"b6e34e4b0c3d71cecb55067fb233c567d066a34ac65a23381975228453f23494"},
 			Guidance: "name the role, not the machine: ci-runner-01, gpu-host.internal, luks.example.com",
 		},
 		{
 			Class:    ClassLabHost,
 			Expr:     shapeNumberedHost,
-			Digests:  []string{"c9f72ed606186d2cab997a7e41e44bd66bb7d8117cb13d2928906884e0090062"},
+			Digests:  []string{"b5c92b6e883adc4e75789016b823a64d03992fe8f0048ef63aa54202149540a5"},
 			Guidance: "a CI runner's own hostname is never load-bearing: ci-runner-01 reads the same",
 		},
 		{
 			Class:    ClassLabHost,
 			Expr:     shapeWord,
-			Digests:  []string{"b2f896bb37f772a0dd0d4fdae6ec20020143f642ec30edd22c10a759f847bc9b"},
+			Digests:  []string{"9e5f8d57e0d598fa6d45a1084ed5b9eec0914d2b9ef7223667d387c3272656da"},
 			Guidance: "name the role, not the machine: gpu-host.internal, npu-host.internal",
 		},
 		{
 			Class:    ClassLabHost,
 			Expr:     shapeWord,
-			Digests:  []string{"304b4a90a76a1cbe4c112e074b30e75181f54df43d60f883597457844293b341"},
+			Digests:  []string{"c380ecb916c2e19d9c5def296403ff8e356e60d6bf30c89a8ff845cc48137169"},
 			Guidance: "name the role, not the machine: build-host.internal, batch-runner",
 		},
 		{
 			Class:    ClassLabHost,
 			Expr:     shapeNumberedHost,
-			Digests:  []string{"471db7c8254c7b5fc929214cba734ac9f93f5198893686beb975c05f8e75e4d1"},
+			Digests:  []string{"b48e724eb2fce521f5f7036f50a7fe46a47a6efe101523eb2f036697b7178f3d"},
 			Guidance: "name the role, not the machine: tunnel-gateway.internal, gateway.example",
 		},
 		{
 			Class:    ClassLabHost,
 			Expr:     shapeNumberedHost,
-			Digests:  []string{"43385991f0be5fed6db7fb640c5f510d41bcaac6ecca6c842a0c2a2d2d2bf510"},
+			Digests:  []string{"8978ab0b82d5f91ed0c196e64d2c00ec9e93ba7949a4689310f85656d9d2fa39"},
 			Guidance: "name the role, not the machine: agent-01, ci-runner-01",
 		},
 		{
 			// The control hosts.
 			Class:    ClassLabHost,
 			Expr:     shapeLetteredHost,
-			Digests:  []string{"0fcd568a5cb9bdb4677b69354b11ee415af8f784519cff3da49a26f84eaee7f2"},
+			Digests:  []string{"0c1c5de3bbc7718d626b027140f426d4f3c012c9b4337d5be7608312b3f11725"},
 			Guidance: "name the role, not the machine: coordinator.internal, forge.example",
 		},
 		{
 			Class:    ClassOwnerPath,
 			Expr:     shapeHomeDir,
-			Digests:  []string{"6c47ecac10bc97a16b8ef358127f8630bf8cda0db7213a792ace464465f47419"},
+			Digests:  []string{"bf67da6f9c566afc535570a08198d3ae859368c134c6619a922c56af136801f8"},
 			Guidance: "make the path relative to the repository root, or use /var/lib, /srv, or a home directory named for a role",
 		},
 		{
 			// The lab's NFS mount, named for a workstation.
 			Class:    ClassOwnerPath,
 			Expr:     shapeMount,
-			Digests:  []string{"d7509e2c30b4aa6e7950f93b176ce45cf749a1c5199db383648c2be7a6170a7b"},
+			Digests:  []string{"b6e34e4b0c3d71cecb55067fb233c567d066a34ac65a23381975228453f23494"},
 			Guidance: "the lab's NFS mount does not exist anywhere else; use a repository-relative path",
 		},
 		{
@@ -124,7 +124,7 @@ func init() {
 			// the key is a whole word, so a longer word is a different key.
 			Class:    ClassOwnerAccount,
 			Expr:     shapeWord,
-			Digests:  []string{"6c47ecac10bc97a16b8ef358127f8630bf8cda0db7213a792ace464465f47419"},
+			Digests:  []string{"bf67da6f9c566afc535570a08198d3ae859368c134c6619a922c56af136801f8"},
 			Guidance: "name the role, not the person: agent, ci, user@example.com",
 			YieldsTo: ClassOwnerPath,
 		},

@@ -355,3 +355,26 @@ func TestDefaultStripAtPublish_StripsTheInternalScansWorkflow(t *testing.T) {
 		t.Errorf("%s is reported as unpublishable: %v", path, findings)
 	}
 }
+
+// TestDefaultStripAtPublish_StripsTheCodeQLWorkflow: codeql.yml is in the
+// strip list, so it is never reported as an unknown public workflow, and a
+// nested copy or a .yaml variant is not stripped.
+func TestDefaultStripAtPublish_StripsTheCodeQLWorkflow(t *testing.T) {
+	path := workflowDir + "codeql.yml"
+	entries := entriesOf(map[string]string{path: "on: push\n"})
+	if listed := StripAtPublish(entries, DefaultStripAtPublish); len(listed) != 1 {
+		t.Errorf("StripAtPublish(%s) = %v, want it stripped", path, listed)
+	}
+	findings, err := ScanUnpublishable(entries, DefaultUnpublishable, DefaultStripAtPublish)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 0 {
+		t.Errorf("%s is reported as unpublishable: %v", path, findings)
+	}
+	for _, other := range []string{workflowDir + "codeql.yaml", workflowDir + "sub/codeql.yml"} {
+		if listed := StripAtPublish(entriesOf(map[string]string{other: "on: push\n"}), DefaultStripAtPublish); len(listed) != 0 {
+			t.Errorf("StripAtPublish(%s) = %v, want it not stripped", other, listed)
+		}
+	}
+}

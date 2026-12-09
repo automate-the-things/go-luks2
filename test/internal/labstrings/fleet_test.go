@@ -29,19 +29,19 @@ import (
 // plant is one synthetic key per fleet pattern, in Fleet's order. None is a
 // fleet value; each is what the pattern's shape yields as the key of a sample.
 var plant = []string{
-	"198.18.0",   // the fleet subnet's /24
-	"4001",       // the forge's web and API port
-	"4022",       // the forge's ssh port
-	"rack",       // the agent workstations, rack-NN
-	"blade",      // the CI runners, blade-NN
-	"anvil",      // the GPU host
-	"zenith",     // the build host
-	"gate",       // the tunnel gateway, gate-NN
-	"pod",        // the mini nodes, pod-NN
-	"pilot",      // the control hosts, pilot-<letter>
-	plantedLogin, // the owner's home directory
-	"labshare",   // the lab's NFS mount
-	plantedLogin, // the owner's login
+	"198.18.0",    // the fleet subnet's /24
+	"4001",        // the forge's web and API port
+	"4022",        // the forge's ssh port
+	"workstation", // the agent workstations, workstation-NN
+	"cirunner",    // the CI runners, cirunner-NN
+	"gpuhost",     // the GPU host
+	"buildhost",   // the build host
+	"gateway",     // the tunnel gateway, gateway-NN
+	"mininode",    // the mini nodes, mininode-NN
+	"ctlhost",     // the control hosts, ctlhost-<letter>
+	plantedLogin,  // the owner's home directory
+	"nfsshare",    // the lab's NFS mount
+	plantedLogin,  // the owner's login
 }
 
 // plantedLogin is the synthetic owner login, and plantedHome its home
@@ -166,7 +166,7 @@ func committedGuide(t *testing.T, attributes string) string {
 	t.Helper()
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
-		"docs/guide.md":  "Measured on anvil. <!-- lab-string-ok: provenance -->\n",
+		"docs/guide.md":  "Measured on gpuhost. <!-- lab-string-ok: provenance -->\n",
 		".gitattributes": attributes,
 	})
 	git(t, root, "", "init", "-q")
@@ -285,9 +285,9 @@ func TestArchiveLeaks_FindsAFleetValueWhateverWaivesIt(t *testing.T) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	for name, content := range map[string]string{
-		"docs/guide.md":    "Measured on anvil. <!-- lab-string-ok: provenance -->\n",
-		"logs/rack-04.log": "ordinary text\n",
-		"clean.txt":        "dial 198.51.100.7:8443\n",
+		"docs/guide.md":           "Measured on gpuhost. <!-- lab-string-ok: provenance -->\n",
+		"logs/workstation-04.log": "ordinary text\n",
+		"clean.txt":               "dial 198.51.100.7:8443\n",
 	} {
 		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}); err != nil {
 			t.Fatal(err)
@@ -307,7 +307,7 @@ func TestArchiveLeaks_FindsAFleetValueWhateverWaivesIt(t *testing.T) {
 		t.Errorf("files = %d, want 3", files)
 	}
 	sort.Strings(leaks)
-	want := []string{"docs/guide.md:1: " + string(ClassLabHost), "logs/rack-04.log (path): " + string(ClassLabHost)}
+	want := []string{"docs/guide.md:1: " + string(ClassLabHost), "logs/workstation-04.log (path): " + string(ClassLabHost)}
 	if strings.Join(leaks, "\n") != strings.Join(want, "\n") {
 		t.Errorf("leaks = %q, want %q", leaks, want)
 	}
@@ -362,12 +362,12 @@ func TestArchiveLeaks_FindsAFleetValueInALinkTarget(t *testing.T) {
 // TestArchiveLeaks_FindsAFleetValueInEveryHeaderField covers link targets, owner and group names, and PAX records.
 func TestArchiveLeaks_FindsAFleetValueInEveryHeaderField(t *testing.T) {
 	buf := writeArchive(t, []archiveEntry{
-		{hdr: tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": "built on anvil"}}},
-		{hdr: tar.Header{Typeflag: tar.TypeReg, Name: "a.txt", Mode: 0o644, Uname: "rack-04", Gname: "blade-07"}, content: "plain\n"},
-		{hdr: tar.Header{Typeflag: tar.TypeLink, Name: "b.txt", Linkname: "pod-01.txt", Mode: 0o644}},
+		{hdr: tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": "built on gpuhost"}}},
+		{hdr: tar.Header{Typeflag: tar.TypeReg, Name: "a.txt", Mode: 0o644, Uname: "workstation-04", Gname: "cirunner-07"}, content: "plain\n"},
+		{hdr: tar.Header{Typeflag: tar.TypeLink, Name: "b.txt", Linkname: "mininode-01.txt", Mode: 0o644}},
 		{hdr: tar.Header{Typeflag: tar.TypeReg, Name: "c.txt", Mode: 0o644, PAXRecords: map[string]string{
-			"SCHILY.xattr.user.origin": "198.18.0.7",
-			"SCHILY.xattr.user.zenith": "x",
+			"SCHILY.xattr.user.origin":    "198.18.0.7",
+			"SCHILY.xattr.user.buildhost": "x",
 		}}},
 	})
 	files, leaks, err := archiveLeaks(buf, plantedFleet(t))
@@ -428,22 +428,22 @@ func TestFleet_ReportsEveryClassWithItsLineAndMatch(t *testing.T) {
 		{"fleet address in help text", "package main\n\nconst help = \"dial 198.18.0.51:8443\"\n", ClassLabAddress, "198.18.0.51", 3},
 		{"forge port in a URL", "forge: https://forge.example:4001/api/v1\n", ClassLabAddress, ":4001", 1},
 		{"forge ssh port in a remote", "remote: ssh://git@forge.example:4022/x.git\n", ClassLabAddress, ":4022", 1},
-		{"fleet hostname in a doc", "# Runbook\n\nRun it on ANVIL first.\n", ClassLabHost, "ANVIL", 3},
-		{"runner hostname in a captured log", "2026-09-12T00:00:00Z blade-02(version:v3.1.0)\n", ClassLabHost, "blade-02", 1},
-		{"fleet hostname quoted in a workflow comment", "jobs:\n# the fleet is idle: Zenith is at 21%\n", ClassLabHost, "Zenith", 2},
-		{"fleet hostname as an internal endpoint", "cfg.BaseURL = \"http://zenith.internal:8077\"\n", ClassLabHost, "zenith.internal", 1},
-		{"agent hostname in a comment", "// observed on rack-04\n", ClassLabHost, "rack-04", 1},
-		{"tunnel gateway in prose", "The tunnel comes up on gate-01 before the runners.\n", ClassLabHost, "gate-01", 1},
-		{"tunnel gateway in a URL, mixed case", "proxy: https://GATE-01:8443/v1\n", ClassLabHost, "GATE-01", 1},
-		{"mini node in YAML", "runners:\n  - host: pod-05\n", ClassLabHost, "pod-05", 2},
-		{"mini node in a URL, mixed case", "see http://Pod-02.internal:8077/status\n", ClassLabHost, "Pod-02", 1},
-		{"coordinator host in prose", "# Notes\nThe coordinator runs on pilot-b.\n", ClassLabHost, "pilot-b", 2},
-		{"coordinator host in YAML, mixed case", "coordinator: Pilot-b\n", ClassLabHost, "Pilot-b", 1},
-		{"coordinator host in a URL", "forge: http://pilot-b:4001/api/v1\n", ClassLabHost, "pilot-b", 1},
+		{"fleet hostname in a doc", "# Runbook\n\nRun it on GPUHOST first.\n", ClassLabHost, "GPUHOST", 3},
+		{"runner hostname in a captured log", "2026-09-12T00:00:00Z cirunner-02(version:v3.1.0)\n", ClassLabHost, "cirunner-02", 1},
+		{"fleet hostname quoted in a workflow comment", "jobs:\n# the fleet is idle: Buildhost is at 21%\n", ClassLabHost, "Buildhost", 2},
+		{"fleet hostname as an internal endpoint", "cfg.BaseURL = \"http://buildhost.internal:8077\"\n", ClassLabHost, "buildhost.internal", 1},
+		{"agent hostname in a comment", "// observed on workstation-04\n", ClassLabHost, "workstation-04", 1},
+		{"tunnel gateway in prose", "The tunnel comes up on gateway-01 before the runners.\n", ClassLabHost, "gateway-01", 1},
+		{"tunnel gateway in a URL, mixed case", "proxy: https://GATEWAY-01:8443/v1\n", ClassLabHost, "GATEWAY-01", 1},
+		{"mini node in YAML", "runners:\n  - host: mininode-05\n", ClassLabHost, "mininode-05", 2},
+		{"mini node in a URL, mixed case", "see http://Mininode-02.internal:8077/status\n", ClassLabHost, "Mininode-02", 1},
+		{"coordinator host in prose", "# Notes\nThe coordinator runs on ctlhost-b.\n", ClassLabHost, "ctlhost-b", 2},
+		{"coordinator host in YAML, mixed case", "coordinator: Ctlhost-b\n", ClassLabHost, "Ctlhost-b", 1},
+		{"coordinator host in a URL", "forge: http://ctlhost-b:4001/api/v1\n", ClassLabHost, "ctlhost-b", 1},
 		{"owner home path in a doc", "See " + plantedHome + "/sources for the checkout.\n", ClassOwnerPath, plantedHome, 1},
 		{"owner account in an ssh command", "ssh jdoe@ci-runner-01 uptime\n", ClassOwnerAccount, "jdoe", 1},
 		{"owner account as a mixed-case author, in YAML", "maintainers:\n  - JDoe\n", ClassOwnerAccount, "JDoe", 2},
-		{"lab NFS mount in a script default", "QRDB=${QRDB:-/mnt/labshare/go-qrdb}\n", ClassOwnerPath, "/mnt/labshare", 1},
+		{"lab NFS mount in a script default", "QRDB=${QRDB:-/mnt/nfsshare/go-qrdb}\n", ClassOwnerPath, "/mnt/nfsshare", 1},
 	}
 
 	set := plantedFleet(t)
@@ -499,15 +499,15 @@ func TestFleet_AcceptsWhatItShould(t *testing.T) {
 		{"addresses outside the fleet subnet", "peers: 198.18.1.10, 198.19.0.4, 10.0.0.1\n"},
 		{"the repository's own example names", "--keyserver https://luks.example.com:8443 --runner ci-runner-01\n"},
 		{"a port that merely starts like the forge's", "listen on :40011 and :40220\n"},
-		{"a waiver on the offending line", "Measured on anvil. <!-- lab-string-ok: measurement provenance -->\n"},
-		{"a hostname that merely contains a fleet name as a substring", "unanvillike is not a host, and rack-0 has no second digit\n"},
-		{"a word that merely contains a fleet name", "megazenithlith and zeniths are words, not hosts\n"},
-		{"words that merely start like a mini node", "a podcast, one pod-batch at a time, pod-2026 and pod-5\n"},
-		{"words that merely start like a coordinator host", "the pilot-plane talks over the pilot-bus; pilot-b2 is not a host\n"},
-		{"a key chord is not a coordinator host", "press Pilot-C to abort, Pilot-D at the prompt\n"},
+		{"a waiver on the offending line", "Measured on gpuhost. <!-- lab-string-ok: measurement provenance -->\n"},
+		{"a hostname that merely contains a fleet name as a substring", "ungpuhostlike is not a host, and workstation-0 has no second digit\n"},
+		{"a word that merely contains a fleet name", "megabuildhostlith and buildhosts are words, not hosts\n"},
+		{"words that merely start like a mini node", "the mininodes, one mininode-batch at a time, mininode-2026 and mininode-5\n"},
+		{"words that merely start like a coordinator host", "the ctlhost-plane talks over the ctlhost-bus; ctlhost-b2 is not a host\n"},
+		{"a key chord is not a coordinator host", "press Ctlhost-C to abort, Ctlhost-D at the prompt\n"},
 		{"the forge owner in a module path and a repository URL", "import \"github.com/jeremyhahn/go-enclave\"\nsee https://github.com/jeremyhahn/go-luks2\n"},
 		{"a word that merely contains the owner account", "xjdoe and jdoes and jdoe_x are not the account\n"},
-		{"a tunnel gateway without a number", "the gate role, gate-a, gate-1 and gate-001 are not hosts\n"},
+		{"a tunnel gateway without a number", "the gateway role, gateway-a, gateway-1 and gateway-001 are not hosts\n"},
 	}
 
 	set := plantedFleet(t)
@@ -529,19 +529,19 @@ func TestFleet_AcceptsWhatItShould(t *testing.T) {
 // values behind them are computed outside the tree and written nowhere in it.
 func TestFleet_PinsTheDigestTable(t *testing.T) {
 	want := []string{
-		"c3da830da769bd8f45c7203550255793e1bc9f0e921beeccd41017e87cac0f66",
-		"a20c25627ed7bbb6d2b999c589b698e6ecd84384e2e0e510d8869d79a5ad244c",
-		"edee29f882543b956620b26d0ee0e7e950399b1c4222f5de05e06425b4c995e9",
-		"d7509e2c30b4aa6e7950f93b176ce45cf749a1c5199db383648c2be7a6170a7b",
-		"c9f72ed606186d2cab997a7e41e44bd66bb7d8117cb13d2928906884e0090062",
-		"b2f896bb37f772a0dd0d4fdae6ec20020143f642ec30edd22c10a759f847bc9b",
-		"304b4a90a76a1cbe4c112e074b30e75181f54df43d60f883597457844293b341",
-		"471db7c8254c7b5fc929214cba734ac9f93f5198893686beb975c05f8e75e4d1",
-		"43385991f0be5fed6db7fb640c5f510d41bcaac6ecca6c842a0c2a2d2d2bf510",
-		"0fcd568a5cb9bdb4677b69354b11ee415af8f784519cff3da49a26f84eaee7f2",
-		"6c47ecac10bc97a16b8ef358127f8630bf8cda0db7213a792ace464465f47419",
-		"d7509e2c30b4aa6e7950f93b176ce45cf749a1c5199db383648c2be7a6170a7b",
-		"6c47ecac10bc97a16b8ef358127f8630bf8cda0db7213a792ace464465f47419",
+		"0fd11a7e15b718089a817a496f55dc61028804468e7fca35315fc3a74b4c2ee7",
+		"45d0b0cfae9c7ad30de41cbfe2363dc68a55004614119d603bdbc2d816a847dc",
+		"514e86d677898cf061033c8b0f6cc692ec407de08d4a970a10befce5d92a698e",
+		"b6e34e4b0c3d71cecb55067fb233c567d066a34ac65a23381975228453f23494",
+		"b5c92b6e883adc4e75789016b823a64d03992fe8f0048ef63aa54202149540a5",
+		"9e5f8d57e0d598fa6d45a1084ed5b9eec0914d2b9ef7223667d387c3272656da",
+		"c380ecb916c2e19d9c5def296403ff8e356e60d6bf30c89a8ff845cc48137169",
+		"b48e724eb2fce521f5f7036f50a7fe46a47a6efe101523eb2f036697b7178f3d",
+		"8978ab0b82d5f91ed0c196e64d2c00ec9e93ba7949a4689310f85656d9d2fa39",
+		"0c1c5de3bbc7718d626b027140f426d4f3c012c9b4337d5be7608312b3f11725",
+		"bf67da6f9c566afc535570a08198d3ae859368c134c6619a922c56af136801f8",
+		"b6e34e4b0c3d71cecb55067fb233c567d066a34ac65a23381975228453f23494",
+		"bf67da6f9c566afc535570a08198d3ae859368c134c6619a922c56af136801f8",
 	}
 	set := Fleet()
 	if len(set) != len(want) {
@@ -569,22 +569,22 @@ func TestFleet_EveryShapeYieldsItsPlantedKey(t *testing.T) {
 		"at 198.18.0.51:8443",
 		"http://forge.example:4001/api/v1",
 		"ssh://git@forge.example:4022/x.git",
-		"RACK-01 rebooted",
-		"runner blade-02",
-		"http://ANVIL.internal:8077",
-		"zenith is 21%",
-		"tunnel up on gate-01",
-		"Pod-02.internal",
-		"runs on pilot-b",
+		"WORKSTATION-01 rebooted",
+		"runner cirunner-02",
+		"http://GPUHOST.internal:8077",
+		"buildhost is 21%",
+		"tunnel up on gateway-01",
+		"Mininode-02.internal",
+		"runs on ctlhost-b",
 		plantedHome + "/sources",
-		"/mnt/labshare/go-qrdb",
+		"/mnt/nfsshare/go-qrdb",
 		"jdoe@ci-runner-01",
 	}
 	set := plantedFleet(t)
 	if len(samples) != len(set) {
 		t.Fatalf("%d samples for %d patterns: add one per pattern", len(samples), len(set))
 	}
-	if Digest("ANVIL") != Digest("anvil") {
+	if Digest("GPUHOST") != Digest("gpuhost") {
 		t.Error("Digest does not fold case")
 	}
 	for i, p := range set {
@@ -604,9 +604,9 @@ func TestFleet_ReportsAValueThatAppearsOnlyInThePath(t *testing.T) {
 		wantClass Class
 		wantMatch string
 	}{
-		{"logs/rack-04.log", ClassLabHost, "rack-04"},
+		{"logs/workstation-04.log", ClassLabHost, "workstation-04"},
 		{"testdata/198.18.0.7/capture.txt", ClassLabAddress, "198.18.0.7"},
-		{"docs/runs/BLADE-02-bench.md", ClassLabHost, "BLADE-02"},
+		{"docs/runs/CIRUNNER-02-bench.md", ClassLabHost, "CIRUNNER-02"},
 	}
 	set := plantedFleet(t)
 	for _, tc := range cases {
@@ -633,8 +633,8 @@ func TestFleet_ReportsAValueThatAppearsOnlyInThePath(t *testing.T) {
 func TestThePlantedViolationIsCaught(t *testing.T) {
 	planted := map[string]string{
 		"cmd/luks2/help.go":         "const help = \"--keyserver https://198.18.0.51:8443\"\n",
-		"docs/cli/mount.md":         "Mount it on anvil, then check " + plantedHome + "/sources.\n",
-		"pkg/luks2/testdata/x.json": "{\"host\": \"rack-04\", \"user\": \"jdoe\"}\n",
+		"docs/cli/mount.md":         "Mount it on gpuhost, then check " + plantedHome + "/sources.\n",
+		"pkg/luks2/testdata/x.json": "{\"host\": \"workstation-04\", \"user\": \"jdoe\"}\n",
 	}
 	files := entriesOf(planted)
 	set := plantedFleet(t)
@@ -671,7 +671,7 @@ func TestThePlantedViolationIsCaught(t *testing.T) {
 	// The same values, waived in place, are accepted -- which is what makes
 	// the gate usable for the cases where the value is the point.
 	waived := entriesOf(map[string]string{
-		"docs/guide.md": "Deploy it on anvil <!-- lab-string-ok: measurement provenance -->\n",
+		"docs/guide.md": "Deploy it on gpuhost <!-- lab-string-ok: measurement provenance -->\n",
 	})
 	rest, err := Scan(waived, set, DefaultAllowList)
 	if err != nil {
@@ -690,12 +690,12 @@ func TestTheGateWouldHaveCaughtTheFirstAudit(t *testing.T) {
 		content string
 		want    Class
 	}{
-		{"the repo-root symlink into the lab NFS mount", "note.txt", "/mnt/labshare/go-quicbaas/\n", ClassOwnerPath},
+		{"the repo-root symlink into the lab NFS mount", "note.txt", "/mnt/nfsshare/go-quicbaas/\n", ClassOwnerPath},
 		{"the private registry in the release workflow", ".github/workflows/release.yml", "  REGISTRY: 198.18.0.91:4001\n", ClassLabAddress},
 		{"a forge issue link in a shipped doc", "docs/barrier/cli.md", "([#1](http://198.18.0.91:4001/example/go-quicbaas/issues/1))\n", ClassLabAddress},
-		{"the fleet host in --help text", "cmd/quicbaas/orchestrator.go", "\t\t\"Pin the session by Name or Host (e.g. 'anvil')\")\n", ClassLabHost},
+		{"the fleet host in --help text", "cmd/quicbaas/orchestrator.go", "\t\t\"Pin the session by Name or Host (e.g. 'gpuhost')\")\n", ClassLabHost},
 		{"the fleet address in exported godoc", "pkg/agent/config.go", "\t// (e.g., \"https://198.18.0.51:8443\"). Required.\n", ClassLabAddress},
-		{"a copy-pasteable endpoint in a doc", "docs/embeddings/npu.md", "cfg.BaseURL = \"http://anvil.internal:8077\"\n", ClassLabHost},
+		{"a copy-pasteable endpoint in a doc", "docs/embeddings/npu.md", "cfg.BaseURL = \"http://gpuhost.internal:8077\"\n", ClassLabHost},
 		{"the private registry in a captured runner log", "pkg/cifault/testdata/registry-unreachable.log", "image: 198.18.0.91:4001/example/ci-runner:latest\n", ClassLabAddress},
 		{"a session note full of owner paths", "SESSION_RESUME.md", "- `" + plantedHome + "/sources/...`\n", ClassOwnerPath},
 	}

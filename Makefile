@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-pull ci-image-cache-publish
+.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-pull ci-image-cache-publish
 
 # Default target
 .DEFAULT_GOAL := help
@@ -182,6 +182,12 @@ test-unit-norace: ## Run the unit tests with coverage but without -race (CI's PR
 releasability: ## Run the public-releasability gate over the tracked tree (needs a git checkout)
 	@$(GO) run ./test/tools/releasability-gate .
 
+# Consumer check of a release tag (docs/release/public-releasability.md): its archive export, outside the checkout, required by a fresh module through a replace; go mod tidy, build, vet and a run there.
+consumer-check: export CC_VERSION := $(value VERSION)
+consumer-check: export CC_ASSETS := $(value ASSETS)
+consumer-check: ## Check a release tag as a consumer would (VERSION=vX.Y.Z-rc.N, default the newest v* tag; ASSETS=<dir> also checks its downloaded release assets)
+	@$(GO) run ./test/tools/consumercheck $${CC_ASSETS:+-assets "$$CC_ASSETS"} "$$CC_VERSION"
+
 # PBKDF2 calibration tests without -race: the uninstrumented build ships, and -race hides calibration defects.
 CALIBRATION_TESTS := TestBenchmarkPBKDF2|TestCalibratePBKDF2|TestPBKDF2IterationFloor|TestScalePBKDF2Iterations|TestCreateKDFPBKDF2|TestDigestCalibration
 CALIBRATION_BENCHMARKS := BenchmarkDigestCalibrationCostsItsBudget|BenchmarkPBKDF2CalibrationCostsItsBudget
@@ -324,10 +330,16 @@ CONTENT_IMAGE_BUILD = imgtmp="$$(mktemp -d -t imagebuild.XXXXXX)"; \
 	fi
 
 # Builds the integration image with module credentials and GO_BUILD_PROXY as BuildKit secrets, staged outside the build context; never build args.
+export GO_BUILD_PROXY
 GO_BUILD_PROXY_SECRET = $(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY)
 
+# The runner's apt cache (an http URL), a BuildKit secret like GO_BUILD_PROXY so no address enters image history; unset, apt goes direct.
+APT_PROXY ?= $(DEVCACHE_APT_PROXY)
+export APT_PROXY
+APT_PROXY_SECRET = $(if $(APT_PROXY),--secret id=aptproxy$(comma)env=APT_PROXY)
+
 ITEST_BUILD_ARGS = --secret id=gomodauth$(comma)src="$$stage" \
-	$(GO_BUILD_PROXY_SECRET) --build-arg APK_INDEX_SUM --build-arg APT_INDEX_SUM --label $(ITEST_LABEL) \
+	$(GO_BUILD_PROXY_SECRET) $(APT_PROXY_SECRET) --build-arg APK_INDEX_SUM --build-arg APT_INDEX_SUM --label $(ITEST_LABEL) \
 	-f $(DEVCONTAINER_DOCKERFILE) --target integration
 
 docker-build-integration:
@@ -520,6 +532,7 @@ docker-build-cli: ## Build the CLI image from build/docker/cli
 	fi; \
 	DOCKER_BUILDKIT=1 docker build \
 		--secret id=gomodauth,src="$$stage" \
+		$(APT_PROXY_SECRET) \
 		-f build/docker/cli/Dockerfile \
 		-t $(CLI_IMAGE) .
 	@echo "$(COLOR_GREEN)✓ CLI image built: $(CLI_IMAGE)$(COLOR_RESET)"
@@ -969,7 +982,7 @@ devcontainer: ## Build and run the devcontainer
 	$(GOMODAUTH_STAGE); \
 	DOCKER_BUILDKIT=1 docker build \
 		--secret id=gomodauth,src="$$stage" \
-		$(GO_BUILD_PROXY_SECRET) \
+		$(GO_BUILD_PROXY_SECRET) $(APT_PROXY_SECRET) \
 		-f $(DEVCONTAINER_DOCKERFILE) --target toolchain \
 		-t $(DEVCONTAINER_IMAGE) .
 	@echo "$(COLOR_GREEN)✓ Devcontainer built$(COLOR_RESET)"
@@ -998,7 +1011,7 @@ TOOLCHAIN_IMAGE ?= $(TOOLCHAIN_CONTENT_TAG)
 # (CONTENT_IMAGE_BUILD) covers only the tag computed from TOOLCHAIN_INPUTS: a
 # TOOLCHAIN_IMAGE set by name is not known to be a hash of the inputs.
 TOOLCHAIN_BUILD_ARGS = --secret id=gomodauth$(comma)src="$$stage" \
-	$(GO_BUILD_PROXY_SECRET) -f $(DEVCONTAINER_DOCKERFILE) --target toolchain
+	$(GO_BUILD_PROXY_SECRET) $(APT_PROXY_SECRET) -f $(DEVCONTAINER_DOCKERFILE) --target toolchain
 
 toolchain-image: ## Print the content-hashed tag of the toolchain image
 	@echo $(TOOLCHAIN_IMAGE)
@@ -1358,15 +1371,21 @@ ci-toolchain-run: ## Run CMD in the toolchain image over a copy of the checkout 
 	exit "$$rc"
 
 # Reaps stale CI stacks, containers and integration images under CI_STACK_PREFIX older than REAP_MIN_AGE, holding the image lock; never fails the job. REAP_DRY_RUN=1 only prints.
+# Bounded, as the handbook's reaper v6: every docker call runs under REAP_CMD_TIMEOUT seconds, no new item starts once REAP_BUDGET seconds have passed,
+# and a container or image it cannot inspect in time is kept (an image whose tag-time inspect fails or prints nothing included); the next job's reap takes what is left.
 REAP_MIN_AGE ?= 11100
 REAP_IMAGE_MIN_AGE ?= 7200
 REAP_LOCK_WAIT ?= 60
 REAP_DRY_RUN ?= 0
+REAP_CMD_TIMEOUT ?= 30
+REAP_BUDGET ?= 300
 
 ci-reap-stacks: export RP_MIN_AGE := $(REAP_MIN_AGE)
 ci-reap-stacks: export RP_DRY := $(REAP_DRY_RUN)
 ci-reap-stacks: export RP_IMAGE_MIN_AGE := $(REAP_IMAGE_MIN_AGE)
 ci-reap-stacks: export RP_LOCK_WAIT := $(REAP_LOCK_WAIT)
+ci-reap-stacks: export RP_CMD_TIMEOUT := $(REAP_CMD_TIMEOUT)
+ci-reap-stacks: export RP_BUDGET := $(REAP_BUDGET)
 ci-reap-stacks: ## Remove this repository's stale CI containers, compose stacks and integration images
 	@set -u; \
 	prefix="$(CI_STACK_PREFIX)"; \
@@ -1379,31 +1398,52 @@ ci-reap-stacks: ## Remove this repository's stale CI containers, compose stacks 
 	case "$$RP_LOCK_WAIT" in \
 			''|*[!0-9]*) echo "REAP_LOCK_WAIT must be a number of seconds: $$RP_LOCK_WAIT" >&2; exit 2 ;; \
 		esac; \
+	case "$$RP_CMD_TIMEOUT" in \
+		''|0|*[!0-9]*) echo "REAP_CMD_TIMEOUT must be a positive number of seconds: $$RP_CMD_TIMEOUT" >&2; exit 2 ;; \
+	esac; \
+	case "$$RP_BUDGET" in \
+		''|*[!0-9]*) echo "REAP_BUDGET must be a number of seconds: $$RP_BUDGET" >&2; exit 2 ;; \
+	esac; \
 	now=$$(date +%s); \
+	dk() { timeout -k 5 "$$RP_CMD_TIMEOUT" docker "$$@"; }; \
+	budget_spent=0; \
+	in_budget() { \
+		[ $$(($$(date +%s) - now)) -lt "$$RP_BUDGET" ] && return 0; \
+		if [ "$$budget_spent" = 0 ]; then \
+			echo "::warning::reaper: the $${RP_BUDGET}s budget is spent; what is left goes on the next job's reap"; \
+			budget_spent=1; \
+		fi; \
+		return 1; \
+	}; \
 		lock="$${prefix}image-lock"; \
 		lock_id=; \
 		image_lock() { \
 			base="$$lock:base"; i=0; \
 			while [ "$$i" -lt "$$RP_LOCK_WAIT" ]; do \
-				docker image inspect "$$base" >/dev/null 2>&1 || \
-					head -c 1024 /dev/zero | docker import - "$$base" >/dev/null 2>&1; \
-				lock_id=$$(docker create --pull never --name "$$lock" "$$base" true 2>/dev/null) && return 0; \
+				in_budget || return 1; \
+				dk image inspect "$$base" >/dev/null 2>&1 || \
+					head -c 1024 /dev/zero | dk import - "$$base" >/dev/null 2>&1; \
+				lock_id=$$(dk create --pull never --name "$$lock" "$$base" true 2>/dev/null) && return 0; \
 				lock_id=; \
-				set -- $$(docker inspect -f '{{.Id}} {{.Created}}' "$$lock" 2>/dev/null); \
+				set -- $$(dk inspect -f '{{.Id}} {{.Created}}' "$$lock" 2>/dev/null); \
 				if [ "$$#" -eq 2 ] && at=$$(date -d "$$2" +%s 2>/dev/null) && [ $$(($$(date +%s) - at)) -ge 600 ]; then \
 					echo "lock  removing the stale $$lock (created $$2)"; \
-					docker rm "$$1" >/dev/null 2>&1; \
+					dk rm "$$1" >/dev/null 2>&1; \
 					i=$$((i + 1)); continue; \
 				fi; \
 				sleep 1; i=$$((i + 1)); \
 			done; \
 			return 1; \
 		}; \
-		image_unlock() { [ -z "$$lock_id" ] || docker rm "$$lock_id" >/dev/null 2>&1; lock_id=; }; \
+		image_unlock() { [ -z "$$lock_id" ] || dk rm "$$lock_id" >/dev/null 2>&1; lock_id=; }; \
 		trap image_unlock EXIT; \
-	run() { if [ "$$RP_DRY" = 1 ]; then echo "dry   $$*"; else "$$@" >/dev/null; fi; }; \
+	run() { if [ "$$RP_DRY" = 1 ]; then echo "dry   $$*"; else timeout -k 5 "$$RP_CMD_TIMEOUT" "$$@" >/dev/null; fi; }; \
 	stale() { \
-		set -- $$(docker inspect -f '{{.State.Status}} {{.State.FinishedAt}} {{.Created}}' "$$1" 2>/dev/null); \
+		if ! st=$$(dk inspect -f '{{.State.Status}} {{.State.FinishedAt}} {{.Created}}' "$$1" 2>/dev/null); then \
+			echo "warn  container $$1 kept (inspect failed or did not answer within $${RP_CMD_TIMEOUT}s)"; \
+			return 1; \
+		fi; \
+		set -- $$st; \
 		[ "$$#" -eq 3 ] || return 1; \
 		case "$$1" in \
 			exited|dead) t=$$2 ;; \
@@ -1414,31 +1454,35 @@ ci-reap-stacks: ## Remove this repository's stale CI containers, compose stacks 
 		[ $$((now - t)) -ge "$$RP_MIN_AGE" ]; \
 	}; \
 	reaped=0; \
-	for project in $$(docker ps -a --filter label=com.docker.compose.project \
+	for project in $$(dk ps -a --filter label=com.docker.compose.project \
 			--format '{{.Label "com.docker.compose.project"}}' | sort -u); do \
 		case "$$project" in "$$prefix"*) ;; *) continue ;; esac; \
-		ids=$$(docker ps -aq --filter "label=com.docker.compose.project=$$project"); \
+		in_budget || break; \
+		ids=$$(dk ps -aq --filter "label=com.docker.compose.project=$$project") || continue; \
 		keep=0; \
-		for id in $$ids; do stale "$$id" || { keep=1; break; }; done; \
+		for id in $$ids; do \
+			if ! in_budget || ! stale "$$id"; then keep=1; break; fi; \
+		done; \
 		if [ "$$keep" = 1 ]; then \
 			echo "keep  $$project (a container is live or stopped within $${RP_MIN_AGE}s)"; \
 			continue; \
 		fi; \
 		echo "reap  $$project: $$(echo $$ids | wc -w) container(s)"; \
 		run docker rm -v $$ids || echo "warn  $$project: container removal failed"; \
-		for net in $$(docker network ls -q --filter "label=com.docker.compose.project=$$project"); do \
+		for net in $$(dk network ls -q --filter "label=com.docker.compose.project=$$project"); do \
 			run docker network rm "$$net" || echo "warn  $$project: network $$net not removed"; \
 		done; \
-		for vol in $$(docker volume ls -q --filter "label=com.docker.compose.project=$$project"); do \
+		for vol in $$(dk volume ls -q --filter "label=com.docker.compose.project=$$project"); do \
 			run docker volume rm "$$vol" || echo "warn  $$project: volume $$vol not removed"; \
 		done; \
 		reaped=$$((reaped + 1)); \
 	done; \
-	docker ps -a --filter "name=^$$prefix" \
+	dk ps -a --filter "name=^$$prefix" \
 		--format '{{.ID}} {{.Names}} {{.Label "com.docker.compose.project"}}' | \
 	while read -r id cname project; do \
 		[ -z "$$project" ] || continue; \
 		case "$$cname" in "$$prefix"*) ;; *) continue ;; esac; \
+		in_budget || break; \
 		if stale "$$id"; then \
 			echo "reap  container $$cname"; \
 			run docker rm -v "$$id" || echo "warn  container $$cname not removed"; \
@@ -1447,27 +1491,32 @@ ci-reap-stacks: ## Remove this repository's stale CI containers, compose stacks 
 	images=0; \
 		refs=; \
 		if [ "$$RP_DRY" = 1 ] || image_lock; then \
-			refs=$$(docker images --filter "reference=$${prefix}it" --format '{{.Repository}}:{{.Tag}}'); \
+			refs=$$(dk images --filter "reference=$${prefix}it" --format '{{.Repository}}:{{.Tag}}'); \
 		else \
 			echo "keep  every $${prefix}it image (the image lock was not free within $${RP_LOCK_WAIT}s)"; \
 		fi; \
 		for ref in $$refs; do \
 			case "$$ref" in "$${prefix}it:"*) ;; *) continue ;; esac; \
-			set -- $$(docker image inspect -f '{{.Id}} {{.Created}}' "$$ref" 2>/dev/null); \
+			in_budget || break; \
+			set -- $$(dk image inspect -f '{{.Id}} {{.Created}}' "$$ref" 2>/dev/null); \
 			if [ "$$#" -ne 2 ]; then \
 				echo "keep  image $$ref (docker image inspect gave no id)"; \
 				continue; \
 			fi; \
 			id=$$1; \
 			t=$$(date -d "$$2" +%s 2>/dev/null) || continue; \
-			tagged=$$(docker image inspect -f '{{.Metadata.LastTagTime}}' "$$ref" 2>/dev/null | sed -E 's/\.[0-9]+//; s/ [A-Z]+$$//'); \
+			if ! tagged=$$(dk image inspect -f '{{.Metadata.LastTagTime}}' "$$ref" 2>/dev/null) || [ -z "$$tagged" ]; then \
+				echo "keep  image $$ref (its tag time could not be read within $${RP_CMD_TIMEOUT}s)"; \
+				continue; \
+			fi; \
+			tagged=$$(printf '%s\n' "$$tagged" | sed -E 's/\.[0-9]+//; s/ [A-Z]+$$//'); \
 			tagged=$$(date -d "$$tagged" +%s 2>/dev/null) || tagged=; \
 			case "$$tagged" in ''|*[!0-9]*) ;; *) [ "$$tagged" -le "$$t" ] || t=$$tagged ;; esac; \
 			if [ $$((now - t)) -lt "$$RP_IMAGE_MIN_AGE" ]; then \
 				echo "keep  image $$ref (created or tagged within $${RP_IMAGE_MIN_AGE}s)"; \
 				continue; \
 			fi; \
-			if ! users=$$(docker ps -a -q --filter "ancestor=$$id" 2>/dev/null); then \
+			if ! users=$$(dk ps -a -q --filter "ancestor=$$id" 2>/dev/null); then \
 				echo "keep  image $$ref (could not list the containers on $$id)"; \
 				continue; \
 			fi; \
@@ -1703,7 +1752,10 @@ endef
 ci-image-cache-pull ci-image-cache-publish: SHELL := /bin/bash
 ci-image-cache-pull ci-image-cache-publish: .SHELLFLAGS := -euo pipefail -c
 ci-image-cache-pull ci-image-cache-publish: export CI_IMAGE_CACHE_SH := $(value CI_IMAGE_CACHE_RECIPE)
-ci-image-cache-publish: export CIC_BUILD_ARGS := $(strip $(if $(MODULE_ENV_FILE),MODULE_ENV_FILE=$(MODULE_ENV_FILE)) $(if $(GO_BUILD_PROXY),GO_BUILD_PROXY="$(GO_BUILD_PROXY)"))
+# GO_BUILD_PROXY and APT_PROXY reach the sub-make through the environment (both
+# exported), never through CIC_BUILD_ARGS: its unquoted expansion word-splits
+# but keeps any quotes, which would end up inside the BuildKit secret.
+ci-image-cache-publish: export CIC_BUILD_ARGS := $(strip $(if $(MODULE_ENV_FILE),MODULE_ENV_FILE=$(MODULE_ENV_FILE)))
 ci-image-cache-pull: ## Pull the ghcr.io toolchain image for this hash by digest, or fail so the job builds it (CI, ci-template v1.77)
 	@mode=pull; eval "$$CI_IMAGE_CACHE_SH"
 ci-image-cache-publish: ## Build, scan and push the toolchain image to ghcr.io when it lacks this hash (toolchain-image.yml)

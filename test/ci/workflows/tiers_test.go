@@ -124,24 +124,31 @@ func sameSet(a, b []string) bool {
 	return strings.Join(a, ",") == strings.Join(b, ",")
 }
 
-// TestOnlyNightlyIsScheduled: only nightly.yml has a schedule, exactly `45 5 * * *`, plus workflow_dispatch.
+// TestOnlyNightlyIsScheduled: only nightly.yml (`45 5 * * *`) and codeql.yml (`23 2 * * 1`) have a schedule, each with workflow_dispatch.
 func TestOnlyNightlyIsScheduled(t *testing.T) {
-	const nightly, wantCron = "nightly.yml", "45 5 * * *"
-	cronLine := regexp.MustCompile(`(?m)^\s*-\s*cron:\s*['"]?([^'"\n]*?)['"]?\s*$`)
+	// Each scheduled workflow and its one cron. codeql.yml (codeql-template
+	// v1.2) runs weekly at a minute and hour no other schedule here uses.
+	want := map[string]string{
+		"nightly.yml": "45 5 * * *",
+		"codeql.yml":  "23 2 * * 1",
+	}
+	cronLine := regexp.MustCompile(`(?m)^\s*-\s*cron:\s*['"]?([^'"\n#]*?)['"]?\s*(?:#.*)?$`)
 	dispatchOn := regexp.MustCompile(`(?m)^  workflow_dispatch:`)
 	entries, err := os.ReadDir(filepath.Join(repoRoot(t), ".github", "workflows"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var scheduled []string
-	sawNightly := false
+	seen := map[string]bool{}
+	slots := map[string]string{}
 	for _, e := range entries {
 		f := ".github/workflows/" + e.Name()
 		body := readFile(t, f)
-		if e.Name() == nightly {
-			sawNightly = true
+		wantCron, ok := want[e.Name()]
+		if ok {
+			seen[e.Name()] = true
 			if n := len(scheduleOn.FindAllString(body, -1)); n != 1 {
-				t.Errorf("%s: %d schedule: triggers, want 1", nightly, n)
+				t.Errorf("%s: %d schedule: triggers, want 1", e.Name(), n)
 			}
 			crons := cronLine.FindAllStringSubmatch(body, -1)
 			if len(crons) != 1 || crons[0][1] != wantCron {
@@ -149,10 +156,18 @@ func TestOnlyNightlyIsScheduled(t *testing.T) {
 				for _, c := range crons {
 					got = append(got, c[1])
 				}
-				t.Errorf("%s: cron %q, want exactly [%q]", nightly, got, wantCron)
+				t.Errorf("%s: cron %q, want exactly [%q]", e.Name(), got, wantCron)
 			}
 			if !dispatchOn.MatchString(body) {
-				t.Errorf("%s: no workflow_dispatch trigger, want it kept", nightly)
+				t.Errorf("%s: no workflow_dispatch trigger, want it kept", e.Name())
+			}
+			// No two scheduled workflows share a minute and hour.
+			if fields := strings.Fields(wantCron); len(fields) >= 2 {
+				slot := fields[0] + " " + fields[1]
+				if other, dup := slots[slot]; dup {
+					t.Errorf("%s and %s share the minute and hour %q", other, e.Name(), slot)
+				}
+				slots[slot] = e.Name()
 			}
 			continue
 		}
@@ -160,11 +175,22 @@ func TestOnlyNightlyIsScheduled(t *testing.T) {
 			scheduled = append(scheduled, fmt.Sprintf("%s:%d", e.Name(), n))
 		}
 	}
-	if !sawNightly {
-		t.Errorf("%s not found", nightly)
+	for name := range want {
+		if seen[name] {
+			continue
+		}
+		// The published tree strips codeql.yml (export-ignore); a workflow no
+		// strip-at-publish rule names must be in every tree.
+		stripped, err := strippedAtPublish(".github/workflows/" + name)
+		if err != nil {
+			t.Fatalf("matching %s against the strip-at-publish rules: %v", name, err)
+		}
+		if !stripped {
+			t.Errorf("%s not found", name)
+		}
 	}
 	if len(scheduled) > 0 {
-		t.Errorf("schedule: triggers %v outside %s, want none", scheduled, nightly)
+		t.Errorf("schedule: triggers %v outside %v, want none", scheduled, want)
 	}
 }
 
@@ -241,9 +267,17 @@ func TestMainRunsCancelPerEvent(t *testing.T) {
 }
 
 // TestJobNamesAreLiteral: job names contain no expressions, since Gitea posts them verbatim as status contexts.
+// The one exception is codeql.yml's matrix job, named per language: CodeQL is
+// not a required check and stays out of CI Gate, so no status context pins it.
 func TestJobNamesAreLiteral(t *testing.T) {
+	matrixNames := map[string]string{
+		".github/workflows/codeql.yml": "CodeQL (${{ matrix.language }})",
+	}
 	for _, f := range workflowFiles(t) {
 		for _, m := range jobName.FindAllStringSubmatch(readFile(t, rel(t, f)), -1) {
+			if matrixNames[rel(t, f)] == m[1] {
+				continue
+			}
 			if strings.Contains(m[1], "${{") {
 				t.Errorf("%s: job name %q is an expression", rel(t, f), m[1])
 			}
@@ -277,15 +311,27 @@ func TestCIGateRunsOnTheSelectedRunner(t *testing.T) {
 	}
 }
 
-// freeDiskStep is the step every image-building job runs before its build on
-// a hosted runner, whose stock free disk (about 14 GB) does not hold the
-// devcontainer images.
+// freeDiskStep is the step a job that needs more disk than a toolchain-only
+// job runs before its build on a hosted runner (stock free disk about 14 GB).
 const freeDiskStep = "Free runner disk"
+
+// freeDiskThresholds maps each job that runs freeDiskStep to its threshold in
+// GB: the job's estimated need plus a margin. image builds both devcontainer
+// images; integration and soak build them and run the suite under compose;
+// integration-coverage builds the toolchain image. The jobs that only build
+// the toolchain image and run Go in it (lint, merge-check, test-race, fips)
+// fit the stock disk and carry no such step.
+var freeDiskThresholds = map[string]int{
+	"image":                16,
+	"integration":          12,
+	"integration-coverage": 10,
+	"soak":                 12,
+}
 
 // TestEveryCIJobRunsOnTheSelectedPool: every ci.yml job runs on its
 // ci-template v1.66 runs-on line (TestCIJobsRunOnTheV166Selection pins each).
-// Every job that builds a devcontainer image frees the runner's disk first,
-// on github.com and a GitHub-hosted runner only, before any image build.
+// Every job in freeDiskThresholds frees the runner's disk first, on
+// github.com and a GitHub-hosted runner only, before any image build.
 func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	for _, id := range jobIDs(t, ci) {
@@ -303,11 +349,11 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 			t.Errorf("job %s runs on %v, want %s (ci-template v1.66)", id, got, selectRunsOn(id)+selectRunsOnNote)
 		}
 	}
-	for _, id := range toolchainJobs {
+	for id := range freeDiskThresholds {
 		j := job(t, ci, id)
 		free := strings.Index(j, "- name: "+freeDiskStep+"\n")
 		if free < 0 {
-			t.Errorf("job %s builds a devcontainer image and has no %q step", id, freeDiskStep)
+			t.Errorf("job %s needs more than the stock disk and has no %q step", id, freeDiskStep)
 			continue
 		}
 		if build := strings.Index(j, "make docker-build"); build >= 0 && build < free {
@@ -323,36 +369,45 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	}
 }
 
-// TestFreeRunnerDiskOnlyUnder25G pins the v1.78 (pilot) disk gate: every
-// "Free runner disk" step reads the free space on /, prints it, and returns
-// before removing anything at 25G or more.
-func TestFreeRunnerDiskOnlyUnder25G(t *testing.T) {
+// TestFreeRunnerDiskOnlyUnderTheJobsNeed pins the disk gate: only the jobs in
+// freeDiskThresholds carry a "Free runner disk" step, and each reads the free
+// space on /, prints it with its threshold, and returns before removing
+// anything at its own threshold or more. The step never masks a failure: it
+// carries no continue-on-error, so a job that runs out of disk fails.
+func TestFreeRunnerDiskOnlyUnderTheJobsNeed(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	steps := 0
 	for _, id := range jobIDs(t, ci) {
 		j := job(t, ci, id)
 		free := strings.Index(j, "- name: "+freeDiskStep+"\n")
+		want, listed := freeDiskThresholds[id]
 		if free < 0 {
+			continue // a listed job without the step fails TestEveryCIJobRunsOnTheSelectedPool
+		}
+		if !listed {
+			t.Errorf("job %s has a %q step but is not in freeDiskThresholds: it fits the stock disk", id, freeDiskStep)
 			continue
 		}
 		steps++
 		block, _, _ := strings.Cut(j[free:], "\n\n")
 		df := strings.Index(block, "df --output=avail -BG /")
-		early := strings.Index(block, `[ "$avail" -ge 25 ]; then`)
+		early := strings.Index(block, fmt.Sprintf(`[ "$avail" -ge %d ]; then`, want))
 		rm := strings.Index(block, "sudo rm -rf")
 		switch {
 		case df < 0 || early < 0 || rm < 0:
-			t.Errorf("job %s's %q step has no 25G gate:\n%s", id, freeDiskStep, block)
+			t.Errorf("job %s's %q step has no %dG gate:\n%s", id, freeDiskStep, want, block)
 		case !(df < early && early < rm):
 			t.Errorf("job %s's %q step removes before it checks the free space:\n%s", id, freeDiskStep, block)
-		case !strings.Contains(block, `echo "free on /: ${avail:-unknown}G`):
-			t.Errorf("job %s's %q step does not print the free space:\n%s", id, freeDiskStep, block)
+		case !strings.Contains(block, fmt.Sprintf(`echo "free on /: ${avail:-unknown}G (threshold %dG)"`, want)):
+			t.Errorf("job %s's %q step does not print the free space and its %dG threshold:\n%s", id, freeDiskStep, want, block)
 		case !strings.Contains(block[early:rm], "exit 0"):
-			t.Errorf("job %s's %q step does not return early at 25G:\n%s", id, freeDiskStep, block)
+			t.Errorf("job %s's %q step does not return early at %dG:\n%s", id, freeDiskStep, want, block)
+		case strings.Contains(block, "continue-on-error"):
+			t.Errorf("job %s's %q step masks a failure:\n%s", id, freeDiskStep, block)
 		}
 	}
-	if steps == 0 {
-		t.Errorf("no %q step in ci.yml", freeDiskStep)
+	if steps != len(freeDiskThresholds) {
+		t.Errorf("ci.yml has %d %q steps, want %d (one per job in freeDiskThresholds)", steps, freeDiskStep, len(freeDiskThresholds))
 	}
 }
 
@@ -539,8 +594,10 @@ func strippedAtPublish(rel string) (bool, error) {
 // internal review workflow is stripped at publish, the public workflows are
 // not, so an absent public workflow still fails.
 func TestStrippedAtPublish(t *testing.T) {
-	if ok, err := strippedAtPublish(".github/workflows/code-review.yml"); err != nil || !ok {
-		t.Errorf("strippedAtPublish(code-review.yml) = %v, %v; want true, nil", ok, err)
+	for _, name := range []string{"code-review.yml", "codeql.yml"} {
+		if ok, err := strippedAtPublish(".github/workflows/" + name); err != nil || !ok {
+			t.Errorf("strippedAtPublish(%s) = %v, %v; want true, nil", name, ok, err)
+		}
 	}
 	for _, name := range labstrings.PublishedWorkflows {
 		if ok, err := strippedAtPublish(".github/workflows/" + name); err != nil || ok {
