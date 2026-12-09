@@ -348,7 +348,14 @@ func safeName(name string) (string, error) {
 }
 
 // extract writes a git archive tar into dir and returns its file entries.
-func extract(r io.Reader, dir string) ([]labstrings.Entry, error) {
+func extract(r io.Reader, dir string) (_ []labstrings.Entry, rerr error) {
+	// Every write goes through root, so an entry name or a symlink that
+	// would leave dir fails by construction, on top of the name checks.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { rerr = errors.Join(rerr, root.Close()) }()
 	var entries []labstrings.Entry
 	tr := tar.NewReader(r)
 	for {
@@ -366,17 +373,18 @@ func extract(r io.Reader, dir string) ([]labstrings.Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		target := filepath.Join(dir, filepath.FromSlash(name))
+		target := filepath.FromSlash(name)
+		parent := filepath.FromSlash(path.Dir(name))
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := root.MkdirAll(target, 0o755); err != nil {
 				return nil, err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := root.MkdirAll(parent, 0o755); err != nil {
 				return nil, err
 			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o755|0o600)
+			f, err := root.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o755|0o600)
 			if err != nil {
 				return nil, err
 			}
@@ -386,10 +394,13 @@ func extract(r io.Reader, dir string) ([]labstrings.Entry, error) {
 			}
 			entries = append(entries, labstrings.Entry{Path: name, Kind: labstrings.KindFile})
 		case tar.TypeSymlink:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := safeLink(name, hdr.Linkname); err != nil {
 				return nil, err
 			}
-			if err := os.Symlink(hdr.Linkname, target); err != nil {
+			if err := root.MkdirAll(parent, 0o755); err != nil {
+				return nil, err
+			}
+			if err := root.Symlink(hdr.Linkname, target); err != nil {
 				return nil, err
 			}
 			entries = append(entries, labstrings.Entry{Path: name, Kind: labstrings.KindSymlink})
@@ -397,6 +408,19 @@ func extract(r io.Reader, dir string) ([]labstrings.Entry, error) {
 			return nil, fmt.Errorf("%w: %q has tar type %q", ErrUnsafePath, hdr.Name, hdr.Typeflag)
 		}
 	}
+}
+
+// safeLink refuses a symlink entry name -> link whose target is absolute or,
+// resolved against the entry's directory, leaves the export.
+func safeLink(name, link string) error {
+	if link == "" || path.IsAbs(link) || filepath.IsAbs(link) {
+		return fmt.Errorf("%w: %q links to %q", ErrUnsafePath, name, link)
+	}
+	resolved := path.Clean(path.Join(path.Dir(name), link))
+	if resolved == ".." || strings.HasPrefix(resolved, "../") {
+		return fmt.Errorf("%w: %q links to %q", ErrUnsafePath, name, link)
+	}
+	return nil
 }
 
 // tail returns the last n lines of s.
