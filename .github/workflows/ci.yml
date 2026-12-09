@@ -1337,7 +1337,8 @@ jobs:
           # one on this head. Any read that fails holds nothing (any doubt
           # runs the tier). No PR read (off github.com, a failed read): no
           # review read, and the step goes on under bash -e (Tenant review F1).
-          changereq= head=
+          # local fix pending upstream, actionlint SC1007: the empty values are quoted.
+          changereq='' head=''
           if [ -n "$state" ]; then
             head=$(jq -r '.head.sha // empty' "$RUNNER_TEMP/pr.json") || head=
           fi
@@ -2119,9 +2120,26 @@ jobs:
           cp test/ci/workflows/testdata/code-review-v5140-tests.py "$t/testdata/"
           cp .github/workflows/code-review.yml "$t/"
           python3 -I "$t/testdata/code-review-v5140-tests.py"
-      # code-review v5.14.1 to v5.14.5 suites: not carried. Since v5.19.0 they
-      # read the template README's changelog, which the template repository
-      # runs them against.
+      # Re-arm auto-merge with and without a merge queue (code-review v5.14.1).
+      - name: Code review re-arm tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I test/ci/workflows/testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
+      # Every reader of review attempts knows the folded job (code-review v5.14.2).
+      - name: Code review attempt-reader tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I test/ci/workflows/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
+      # A review cancelled before its guard started is a failed attempt (code-review v5.14.3).
+      - name: Code review cancelled-attempt tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I test/ci/workflows/testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
+      # Reviews are never parked; Dependabot dependency updates need no Codex round (code-review v5.14.4).
+      - name: Code review no-park tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I test/ci/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
+      # Five review rounds, no needs-coordinator, the gate names the true cause (code-review v5.14.5).
+      - name: Code review five-round tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I test/ci/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
       # code-review v5.16.0 carrier (Tenant Agent order 2026-12-05 09:46Z): the
       # carried suites run against the workflow.
       - name: Code review workflow tests (v5.15.0)

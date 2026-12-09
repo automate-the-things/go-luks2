@@ -84,11 +84,3 @@ paths:
   .github/workflows/code-review.yml:
     ignore:
       - 'shellcheck reported issue in this script: SC2015:.+'
-  # ci.yml is the ci-template verbatim. From v1.83.0 its hold step
-  # initialises two variables empty with `a= b=`, which shellcheck notes as
-  # SC1007. There the empty values are intended, so the note is no defect.
-  # The note is ignored for that file and that check only; every other
-  # finding in ci.yml still fails Lint.
-  .github/workflows/ci.yml:
-    ignore:
-      - 'shellcheck reported issue in this script: SC1007:.+'

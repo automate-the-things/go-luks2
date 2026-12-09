@@ -1614,6 +1614,16 @@ jobs:
             echo "no skip: python3, timeout or a temporary file is missing"
           fi
           [ -z "$res" ] || rm -f "$res"
+          # CUSTOMIZE: local fix pending upstream (template v5.12.18): never skip
+          # a workflow change. The guard clears only a change of .github/workflows/
+          # files (Y-2; a .github/actions/ file is never cleared), but the gate
+          # exempts no-code changes of trusted authors only: an untrusted same-repo
+          # author's (dependabot's) workflow change needs a Codex approval there, and
+          # a skip here would suppress the review the gate waits for, red for ever.
+          if [ "$skip" = true ]; then
+            echo "no skip: the change touches .github/workflows/ or .github/actions/, which the gate reviews for an untrusted author"
+            skip=false
+          fi
           if [ "$skip" = true ]; then
             msg="CI/SDLC-only change: no review (owner 2026-11-10; InfoSec guard passed)"
             echo "$msg"
@@ -2435,6 +2445,16 @@ jobs:
             echo "no skip: python3, timeout or a temporary file is missing"
           fi
           [ -z "$res" ] || rm -f "$res"
+          # CUSTOMIZE: local fix pending upstream (template v5.12.18): never skip
+          # a workflow change. The guard clears only a change of .github/workflows/
+          # files (Y-2; a .github/actions/ file is never cleared), but the gate
+          # exempts no-code changes of trusted authors only: an untrusted same-repo
+          # author's (dependabot's) workflow change needs a Codex approval there, and
+          # a skip here would suppress the review the gate waits for, red for ever.
+          if [ "$skip" = true ]; then
+            echo "no skip: the change touches .github/workflows/ or .github/actions/, which the gate reviews for an untrusted author"
+            skip=false
+          fi
           if [ "$skip" = true ]; then
             msg="CI/SDLC-only change: no review (owner 2026-11-10; InfoSec guard passed)"
             echo "$msg"
