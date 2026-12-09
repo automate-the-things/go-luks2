@@ -124,24 +124,31 @@ func sameSet(a, b []string) bool {
 	return strings.Join(a, ",") == strings.Join(b, ",")
 }
 
-// TestOnlyNightlyIsScheduled: only nightly.yml has a schedule, exactly `45 5 * * *`, plus workflow_dispatch.
+// TestOnlyNightlyIsScheduled: only nightly.yml (`45 5 * * *`) and codeql.yml (`23 2 * * 1`) have a schedule, each with workflow_dispatch.
 func TestOnlyNightlyIsScheduled(t *testing.T) {
-	const nightly, wantCron = "nightly.yml", "45 5 * * *"
-	cronLine := regexp.MustCompile(`(?m)^\s*-\s*cron:\s*['"]?([^'"\n]*?)['"]?\s*$`)
+	// Each scheduled workflow and its one cron. codeql.yml (codeql-template
+	// v1.2) runs weekly at a minute and hour no other schedule here uses.
+	want := map[string]string{
+		"nightly.yml": "45 5 * * *",
+		"codeql.yml":  "23 2 * * 1",
+	}
+	cronLine := regexp.MustCompile(`(?m)^\s*-\s*cron:\s*['"]?([^'"\n#]*?)['"]?\s*(?:#.*)?$`)
 	dispatchOn := regexp.MustCompile(`(?m)^  workflow_dispatch:`)
 	entries, err := os.ReadDir(filepath.Join(repoRoot(t), ".github", "workflows"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var scheduled []string
-	sawNightly := false
+	seen := map[string]bool{}
+	slots := map[string]string{}
 	for _, e := range entries {
 		f := ".github/workflows/" + e.Name()
 		body := readFile(t, f)
-		if e.Name() == nightly {
-			sawNightly = true
+		wantCron, ok := want[e.Name()]
+		if ok {
+			seen[e.Name()] = true
 			if n := len(scheduleOn.FindAllString(body, -1)); n != 1 {
-				t.Errorf("%s: %d schedule: triggers, want 1", nightly, n)
+				t.Errorf("%s: %d schedule: triggers, want 1", e.Name(), n)
 			}
 			crons := cronLine.FindAllStringSubmatch(body, -1)
 			if len(crons) != 1 || crons[0][1] != wantCron {
@@ -149,10 +156,18 @@ func TestOnlyNightlyIsScheduled(t *testing.T) {
 				for _, c := range crons {
 					got = append(got, c[1])
 				}
-				t.Errorf("%s: cron %q, want exactly [%q]", nightly, got, wantCron)
+				t.Errorf("%s: cron %q, want exactly [%q]", e.Name(), got, wantCron)
 			}
 			if !dispatchOn.MatchString(body) {
-				t.Errorf("%s: no workflow_dispatch trigger, want it kept", nightly)
+				t.Errorf("%s: no workflow_dispatch trigger, want it kept", e.Name())
+			}
+			// No two scheduled workflows share a minute and hour.
+			if fields := strings.Fields(wantCron); len(fields) >= 2 {
+				slot := fields[0] + " " + fields[1]
+				if other, dup := slots[slot]; dup {
+					t.Errorf("%s and %s share the minute and hour %q", other, e.Name(), slot)
+				}
+				slots[slot] = e.Name()
 			}
 			continue
 		}
@@ -160,11 +175,13 @@ func TestOnlyNightlyIsScheduled(t *testing.T) {
 			scheduled = append(scheduled, fmt.Sprintf("%s:%d", e.Name(), n))
 		}
 	}
-	if !sawNightly {
-		t.Errorf("%s not found", nightly)
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("%s not found", name)
+		}
 	}
 	if len(scheduled) > 0 {
-		t.Errorf("schedule: triggers %v outside %s, want none", scheduled, nightly)
+		t.Errorf("schedule: triggers %v outside %v, want none", scheduled, want)
 	}
 }
 
