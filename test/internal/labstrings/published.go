@@ -66,7 +66,7 @@ var PublishedWorkflows = []string{"ci.yml", "nightly.yml", "release.yml", "signa
 // scan reads every stripped file like any other.
 //
 // So are the internal review workflows code-review.yml, code-review-on-ci.yml and
-// code-review-claude.yml. The workflow rule is an exact name: `code-review.yaml` or a nested
+// code-review-claude.yml, and code-review.yml's changelog beside them. The workflow rule is an exact name: `code-review.yaml` or a nested
 // copy is an unknown workflow and fails.
 //
 // A test file that reads only a stripped file is stripped with it, so
@@ -80,6 +80,8 @@ var DefaultStripAtPublish = []Unpublishable{
 	{Path: workflowDir + "code-review.yml", Reason: internalReviewWorkflow},
 	{Path: workflowDir + "code-review-on-ci.yml", Reason: internalReviewWorkflow},
 	{Path: workflowDir + "code-review-claude.yml", Reason: internalReviewWorkflow},
+	{Path: workflowDir + "CHANGELOG-code-review.md", Reason: "the internal review workflow's changelog, " +
+		"carried beside code-review.yml from the code-review template; stripped at publish with it"},
 	{Path: workflowDir + "scans.yml", Reason: "internal scans workflow: runs on a workflow_dispatch " +
 		"of main only; tracked on main, stripped from the public release (#211)"},
 	{Path: workflowDir + "toolchain-image.yml", Reason: "internal toolchain image workflow: publishes the CI " +
