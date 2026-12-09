@@ -267,9 +267,17 @@ func TestMainRunsCancelPerEvent(t *testing.T) {
 }
 
 // TestJobNamesAreLiteral: job names contain no expressions, since Gitea posts them verbatim as status contexts.
+// The one exception is codeql.yml's matrix job, named per language: CodeQL is
+// not a required check and stays out of CI Gate, so no status context pins it.
 func TestJobNamesAreLiteral(t *testing.T) {
+	matrixNames := map[string]string{
+		".github/workflows/codeql.yml": "CodeQL (${{ matrix.language }})",
+	}
 	for _, f := range workflowFiles(t) {
 		for _, m := range jobName.FindAllStringSubmatch(readFile(t, rel(t, f)), -1) {
+			if matrixNames[rel(t, f)] == m[1] {
+				continue
+			}
 			if strings.Contains(m[1], "${{") {
 				t.Errorf("%s: job name %q is an expression", rel(t, f), m[1])
 			}
