@@ -277,15 +277,27 @@ func TestCIGateRunsOnTheSelectedRunner(t *testing.T) {
 	}
 }
 
-// freeDiskStep is the step every image-building job runs before its build on
-// a hosted runner, whose stock free disk (about 14 GB) does not hold the
-// devcontainer images.
+// freeDiskStep is the step a job that needs more disk than a toolchain-only
+// job runs before its build on a hosted runner (stock free disk about 14 GB).
 const freeDiskStep = "Free runner disk"
+
+// freeDiskThresholds maps each job that runs freeDiskStep to its threshold in
+// GB: the job's estimated need plus a margin. image builds both devcontainer
+// images; integration and soak build them and run the suite under compose;
+// integration-coverage builds the toolchain image. The jobs that only build
+// the toolchain image and run Go in it (lint, merge-check, test-race, fips)
+// fit the stock disk and carry no such step.
+var freeDiskThresholds = map[string]int{
+	"image":                16,
+	"integration":          12,
+	"integration-coverage": 10,
+	"soak":                 12,
+}
 
 // TestEveryCIJobRunsOnTheSelectedPool: every ci.yml job runs on its
 // ci-template v1.66 runs-on line (TestCIJobsRunOnTheV166Selection pins each).
-// Every job that builds a devcontainer image frees the runner's disk first,
-// on github.com and a GitHub-hosted runner only, before any image build.
+// Every job in freeDiskThresholds frees the runner's disk first, on
+// github.com and a GitHub-hosted runner only, before any image build.
 func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	for _, id := range jobIDs(t, ci) {
@@ -303,11 +315,11 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 			t.Errorf("job %s runs on %v, want %s (ci-template v1.66)", id, got, selectRunsOn(id)+selectRunsOnNote)
 		}
 	}
-	for _, id := range toolchainJobs {
+	for id := range freeDiskThresholds {
 		j := job(t, ci, id)
 		free := strings.Index(j, "- name: "+freeDiskStep+"\n")
 		if free < 0 {
-			t.Errorf("job %s builds a devcontainer image and has no %q step", id, freeDiskStep)
+			t.Errorf("job %s needs more than the stock disk and has no %q step", id, freeDiskStep)
 			continue
 		}
 		if build := strings.Index(j, "make docker-build"); build >= 0 && build < free {
@@ -323,36 +335,45 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	}
 }
 
-// TestFreeRunnerDiskOnlyUnder25G pins the v1.78 (pilot) disk gate: every
-// "Free runner disk" step reads the free space on /, prints it, and returns
-// before removing anything at 25G or more.
-func TestFreeRunnerDiskOnlyUnder25G(t *testing.T) {
+// TestFreeRunnerDiskOnlyUnderTheJobsNeed pins the disk gate: only the jobs in
+// freeDiskThresholds carry a "Free runner disk" step, and each reads the free
+// space on /, prints it with its threshold, and returns before removing
+// anything at its own threshold or more. The step never masks a failure: it
+// carries no continue-on-error, so a job that runs out of disk fails.
+func TestFreeRunnerDiskOnlyUnderTheJobsNeed(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	steps := 0
 	for _, id := range jobIDs(t, ci) {
 		j := job(t, ci, id)
 		free := strings.Index(j, "- name: "+freeDiskStep+"\n")
+		want, listed := freeDiskThresholds[id]
 		if free < 0 {
+			continue // a listed job without the step fails TestEveryCIJobRunsOnTheSelectedPool
+		}
+		if !listed {
+			t.Errorf("job %s has a %q step but is not in freeDiskThresholds: it fits the stock disk", id, freeDiskStep)
 			continue
 		}
 		steps++
 		block, _, _ := strings.Cut(j[free:], "\n\n")
 		df := strings.Index(block, "df --output=avail -BG /")
-		early := strings.Index(block, `[ "$avail" -ge 25 ]; then`)
+		early := strings.Index(block, fmt.Sprintf(`[ "$avail" -ge %d ]; then`, want))
 		rm := strings.Index(block, "sudo rm -rf")
 		switch {
 		case df < 0 || early < 0 || rm < 0:
-			t.Errorf("job %s's %q step has no 25G gate:\n%s", id, freeDiskStep, block)
+			t.Errorf("job %s's %q step has no %dG gate:\n%s", id, freeDiskStep, want, block)
 		case !(df < early && early < rm):
 			t.Errorf("job %s's %q step removes before it checks the free space:\n%s", id, freeDiskStep, block)
-		case !strings.Contains(block, `echo "free on /: ${avail:-unknown}G`):
-			t.Errorf("job %s's %q step does not print the free space:\n%s", id, freeDiskStep, block)
+		case !strings.Contains(block, fmt.Sprintf(`echo "free on /: ${avail:-unknown}G (threshold %dG)"`, want)):
+			t.Errorf("job %s's %q step does not print the free space and its %dG threshold:\n%s", id, freeDiskStep, want, block)
 		case !strings.Contains(block[early:rm], "exit 0"):
-			t.Errorf("job %s's %q step does not return early at 25G:\n%s", id, freeDiskStep, block)
+			t.Errorf("job %s's %q step does not return early at %dG:\n%s", id, freeDiskStep, want, block)
+		case strings.Contains(block, "continue-on-error"):
+			t.Errorf("job %s's %q step masks a failure:\n%s", id, freeDiskStep, block)
 		}
 	}
-	if steps == 0 {
-		t.Errorf("no %q step in ci.yml", freeDiskStep)
+	if steps != len(freeDiskThresholds) {
+		t.Errorf("ci.yml has %d %q steps, want %d (one per job in freeDiskThresholds)", steps, freeDiskStep, len(freeDiskThresholds))
 	}
 }
 
