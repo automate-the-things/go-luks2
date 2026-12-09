@@ -7,7 +7,7 @@ import (
 
 // claudeReviewHeader is the first-line marker of the code-review-claude
 // template release this repository has adopted.
-const claudeReviewHeader = "# code-review-claude-template: v1.2.1"
+const claudeReviewHeader = "# code-review-claude-template: v1.3.1"
 
 // TestCodeReviewClaudeTemplateAdopted pins the Claude fallback review, which
 // the codex job of code-review.yml dispatches when Codex is unavailable, to
@@ -45,9 +45,9 @@ func TestCodeReviewClaudeGrantsNoPermission(t *testing.T) {
 			break
 		}
 	}
-	if post < 0 {
-		t.Fatal("code-review-claude.yml has no review-claude-post job")
-	}
+	// Template v1.3.0 removed the review-claude-post job (the host executor
+	// files the verdict, no reviewer token in a job); the job-level check
+	// below applies while such a job exists.
 	indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
 	// grantsNone reports whether a `permissions:` key at indent ind appears
 	// at or after from, before the next line at indent stop or less (stop < 0:
@@ -78,7 +78,7 @@ func TestCodeReviewClaudeGrantsNoPermission(t *testing.T) {
 	if !grantsNone(0, 0, -1) {
 		t.Error("code-review-claude.yml: top level does not grant `permissions:` `contents: none` alone")
 	}
-	if !grantsNone(post+1, 4, 2) {
+	if post >= 0 && !grantsNone(post+1, 4, 2) {
 		t.Error("code-review-claude.yml: job review-claude-post does not grant `permissions:` `contents: none` alone")
 	}
 	for i, l := range lines {
