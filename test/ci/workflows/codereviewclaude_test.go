@@ -7,7 +7,7 @@ import (
 
 // claudeReviewHeader is the first-line marker of the code-review-claude
 // template release this repository has adopted.
-const claudeReviewHeader = "# code-review-claude-template: v1.2.0"
+const claudeReviewHeader = "# code-review-claude-template: v1.2.1"
 
 // TestCodeReviewClaudeTemplateAdopted pins the Claude fallback review, which
 // the codex job of code-review.yml dispatches when Codex is unavailable, to
