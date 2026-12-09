@@ -573,7 +573,7 @@ const cacheClass = `CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.e
 func TestToolchainStagesCacheByTrustClass(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	if !strings.HasPrefix(ci, ciHeader+"\n") {
-		t.Errorf("ci.yml does not declare ci-template v1.81.1: %.70q", ci)
+		t.Errorf("ci.yml does not declare ci-template v1.83.0: %.70q", ci)
 	}
 	for _, name := range []string{"lint", "image", "merge-check", "test-race", "fips"} {
 		j := job(t, ci, name)

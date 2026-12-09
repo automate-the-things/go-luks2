@@ -1,10 +1,13 @@
 """Behavioural tests of ci-template v1.67's held pull request runs, as
 narrowed by v1.69 (HOLD_LABELS is needs-owner only) and v1.70 (a held gate
-passes only under the merge queue), and of automerge v13.6's restart.
+passes only under the merge queue), and of automerge v13.7's restart.
 
 merge-queue-tests.py M18 to M20 read the template's text. These run the
 steps themselves under bash:
 
+  H12-H26 (v1.83.0) a change request standing at the head, by REVIEW_APPROVERS
+          or CODEX_REVIEWER only, holds the run (H20-H26: Tenant review F2).
+  Every step runs under bash -e, as GitHub Actions runs it (Tenant review F1).
   H1-H11  preflight's `Hold a pull request run` step, with a fake curl on
           PATH that answers the PR read from a canned reply: the payload
           path off github.com, the live read on github.com, a failed read,
@@ -20,12 +23,14 @@ steps themselves under bash:
           the hold; it runs only on a pull_request whose preflight
           succeeded with verdict held; `Fail closed on any non-success`
           runs only when it skipped and has no held branch.
-  R0-R15  automerge v13.6's `Restart a held CI run` step, with a fake gh on
+  R0-R21  automerge v13.7's `Restart a held CI run` step, with a fake gh on
           PATH: the completion path (workflow_run) re-runs a held run whose
           PR no longer holds it, a hold removed while the run was in flight
           included; the unlabeled path leaves a run in flight to it; runs
           that were not held, a refused run, a PR still held, a moved head,
-          the attempt limit and a re-run race.
+          the attempt limit and a re-run race; v13.7: a newer CI run on the
+          head stops either path, and a run that names no PR takes the one
+          open PR at its branch and commit (none or several: no re-run).
 """
 import json
 import os
@@ -38,13 +43,6 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 CI = os.path.join(os.path.dirname(HERE), "ci.yml")
 AUTOMERGE = os.path.join(os.path.dirname(HERE), "automerge.yml")
-# CUSTOMIZE (go-luks2): `hold-tests.py CI [AUTOMERGE]`. This repository keeps
-# its workflows in .github/workflows/ and its suites in
-# test/ci/workflows/testdata/, so preflight names ci.yml. It carries no
-# automerge.yml (#341), so the R cases run only when AUTOMERGE is named.
-if len(sys.argv) > 1:
-    CI = sys.argv[1]
-    AUTOMERGE = sys.argv[2] if len(sys.argv) > 2 else None
 failures = []
 
 
@@ -74,10 +72,20 @@ def step_env(text, name, key):
 
 FAKE_CURL = r"""#!/bin/bash
 # Answers the PR read: writes the next canned reply to -o and prints its code.
-out=
+out= url=
 while [ $# -gt 0 ]; do
-  case "$1" in -o) out=$2; shift 2;; *) shift;; esac
+  case "$1" in -o) out=$2; shift 2;; -H|-w|--max-time) shift 2;; -*) shift;; *) url=$1; shift;; esac
 done
+# v1.83.0: a review read answers from rev.<page> (else rev: 200 []); it is
+# counted apart from the PR reads.
+case "$url" in
+  */reviews\?*)
+    page=${url##*page=}
+    echo "$url" >> "$FAKE_DIR/review-urls"
+    f="$FAKE_DIR/rev.$page"; [ -f "$f" ] || f="$FAKE_DIR/rev"
+    if [ -f "$f" ]; then code=$(head -1 "$f"); tail -n +2 "$f" > "${out:-/dev/null}"; else code=200; echo '[]' > "${out:-/dev/null}"; fi
+    printf '%s' "$code"; exit 0;;
+esac
 n=$(cat "$FAKE_DIR/calls" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$FAKE_DIR/calls"
 f="$FAKE_DIR/reply.$n"; [ -f "$f" ] || f="$FAKE_DIR/reply"
 code=$(head -1 "$f"); tail -n +2 "$f" > "${out:-/dev/null}"
@@ -86,7 +94,8 @@ printf '%s' "$code"
 
 
 def run_hold(script, hold_labels, server="https://github.com", ev_draft="false",
-             ev_labels=(), replies=None):
+             ev_labels=(), replies=None, reviews=None, urls=None,
+             approvers="tenant[bot], owner", reviewer="codex-bot"):
     """Runs the hold step. replies: list of (code, body dict); the last one
     repeats. Returns (reason, output, curl calls)."""
     with tempfile.TemporaryDirectory() as d:
@@ -100,6 +109,9 @@ def run_hold(script, hold_labels, server="https://github.com", ev_draft="false",
         for i, (code, body) in enumerate(replies or [(200, {})], 1):
             with open(os.path.join(d, f"reply.{i}"), "w") as f:
                 f.write(f"{code}\n{json.dumps(body)}\n")
+        for page, (code, body) in (reviews or {}).items():
+            with open(os.path.join(d, f"rev.{page}" if page else "rev"), "w") as f:
+                f.write(f"{code}\n{json.dumps(body)}\n")
         last = (replies or [(200, {})])[-1]
         with open(os.path.join(d, "reply"), "w") as f:
             f.write(f"{last[0]}\n{json.dumps(last[1])}\n")
@@ -110,10 +122,14 @@ def run_hold(script, hold_labels, server="https://github.com", ev_draft="false",
                "SERVER": server, "PR_API": "https://api.github.com/repos/o/r/pulls/1",
                "JOB_TOKEN": "placeholder",
                "EV_DRAFT": ev_draft, "EV_LABELS": json.dumps(list(ev_labels)),
-               "HOLD_LABELS": hold_labels}
-        r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+               "HOLD_LABELS": hold_labels, "REVIEW_APPROVERS": approvers, "CODEX_REVIEWER": reviewer}
+        # Under bash -e, as GitHub Actions runs a step (Tenant review F1).
+        r = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
         o = open(out).read()
         calls = int(open(os.path.join(d, "calls")).read()) if os.path.exists(os.path.join(d, "calls")) else 0
+        ru = os.path.join(d, "review-urls")
+        if urls is not None:
+            urls.extend(open(ru).read().split() if os.path.exists(ru) else [])
     m = re.search(r"^reason=(.*)$", o, re.M)
     return (m.group(1) if m else None), r.stdout + r.stderr, calls
 
@@ -127,14 +143,21 @@ def run_guard(script, event, hold, server="https://github.com", head_ref="featur
                "GITHUB_OUTPUT": out, "HOLD": hold, "EVENT": event, "SERVER": server,
                "REF": ref, "HEAD_REF": head_ref, "SHA": "0" * 40, "RUNS_API": "", "REPO_API": "",
                "JOB_TOKEN": "", "BOT": ""}
-        r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        r = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
         o = open(out).read()
     m = re.search(r"^verdict=(.*)$", o, re.M)
     return (m.group(1) if m else None), r.stdout + r.stderr
 
 
+HEAD_SHA, OLD_SHA = "a" * 40, "b" * 40
+
+
 def pr(labels=(), draft=False, state="clean"):
-    return {"draft": draft, "labels": [{"name": n} for n in labels], "mergeable_state": state}
+    return {"draft": draft, "labels": [{"name": n} for n in labels], "mergeable_state": state, "head": {"sha": HEAD_SHA}}
+
+
+def rev(login, uid, state, sha=HEAD_SHA, at="2026-12-09T05:00:00Z"):
+    return {"user": {"login": login, "id": uid}, "state": state, "commit_id": sha, "submitted_at": at}
 
 
 def main():
@@ -174,6 +197,59 @@ def main():
     check(reason.startswith("conflicts") and calls == 2, f"H10 a second read that settles to dirty holds: {reason!r} calls={calls}")
     reason, out, calls = run_hold(hold, hl, replies=[(200, pr(["needs-owner-later", "x-needs-owner", "do-not-finish", "needs-coordinator"]))])
     check(reason == "", f"H11 only the exact label needs-owner holds: {reason!r}")
+
+    # v1.83.0: a change request standing at the head.
+    urls = []
+    reason, out, _ = run_hold(hold, hl, replies=[(200, pr())], reviews={1: (200, [rev("codex-bot", 1, "CHANGES_REQUESTED")])}, urls=urls)
+    check(reason == "changes requested at the head by codex-bot", f"H12 a change request at the head holds: {reason!r}")
+    check(urls and all(u.startswith("https://api.github.com/repos/o/r/pulls/1/reviews?per_page=100&page=") for u in urls)
+          and urls[-1].endswith("page=2"), f"H13 the reviews are read page by page to an empty page: {urls}")
+    reason, _, _ = run_hold(hold, hl, replies=[(200, pr())], reviews={1: (200, [rev("codex-bot", 1, "CHANGES_REQUESTED", sha=OLD_SHA)])})
+    check(reason == "", f"H14 a change request on an older head holds nothing (a new head arrived): {reason!r}")
+    reason, _, _ = run_hold(hold, hl, replies=[(200, pr())], reviews={1: (200, [
+        rev("codex-bot", 1, "CHANGES_REQUESTED", at="2026-12-09T05:00:00Z"),
+        rev("codex-bot", 1, "APPROVED", at="2026-12-09T05:10:00Z")])})
+    check(reason == "", f"H15 a later approval by the same reviewer lifts it: {reason!r}")
+    reason, _, _ = run_hold(hold, hl, replies=[(200, pr())], reviews={1: (200, [
+        rev("codex-bot", 1, "CHANGES_REQUESTED", at="2026-12-09T05:00:00Z"),
+        rev("codex-bot", 1, "DISMISSED", at="2026-12-09T05:10:00Z"),
+        rev("tenant[bot]", 2, "COMMENTED")])})
+    check(reason == "", f"H16 a dismissed change request holds nothing, nor does a comment: {reason!r}")
+    reason, _, _ = run_hold(hold, hl, replies=[(200, pr())], reviews={1: (200, [rev("tenant[bot]", 2, "APPROVED")]),
+                                                                       2: (200, [rev("codex-bot", 1, "CHANGES_REQUESTED")])})
+    check(reason == "changes requested at the head by codex-bot", f"H17 a change request on the second page holds: {reason!r}")
+    reason, out, _ = run_hold(hold, hl, replies=[(200, pr())], reviews={1: (502, {"message": "x"})})
+    check(reason == "" and "review read got HTTP 502" in out, f"H18 a failed review read holds nothing and warns: {reason!r}")
+    urls = []
+    reason, _, _ = run_hold(hold, hl, replies=[(200, pr(draft=True, state="dirty"))],
+                            reviews={1: (200, [rev("codex-bot", 1, "CHANGES_REQUESTED")])}, urls=urls)
+    check(reason == "draft, conflicts with the base (mergeable_state dirty), changes requested at the head by codex-bot",
+          f"H19 every reason is named: {reason!r}")
+    urls = []
+    run_hold(hold, hl, server="https://gitea.example", urls=urls)
+    run_hold(hold, hl, ev_labels=["needs-owner"], replies=[(500, {})], urls=urls)
+    check(urls == [], f"H19a off github.com, or with no PR read, no review read is made: {urls}")
+
+    # Tenant review F2: only REVIEW_APPROVERS and CODEX_REVIEWER hold.
+    reason, _, _ = run_hold(hold, hl, replies=[(200, pr())], reviews={1: (200, [rev("stranger", 9, "CHANGES_REQUESTED")])})
+    check(reason == "", f"H20 another account's change request holds nothing: {reason!r}")
+    reason, _, _ = run_hold(hold, hl, replies=[(200, pr())], reviews={1: (200, [rev("owner", 3, "CHANGES_REQUESTED"),
+                                                                                rev("stranger", 9, "CHANGES_REQUESTED")])})
+    check(reason == "changes requested at the head by owner", f"H21 an allowlisted approver's change request holds, named alone: {reason!r}")
+    reason, _, _ = run_hold(hold, hl, replies=[(200, pr())], approvers="",
+                            reviews={1: (200, [rev("codex-bot", 1, "CHANGES_REQUESTED"), rev("owner", 3, "CHANGES_REQUESTED")])})
+    check(reason == "changes requested at the head by codex-bot", f"H22 with no approver list the Codex reviewer alone counts: {reason!r}")
+    reason, _, _ = run_hold(hold, hl, replies=[(200, pr())], approvers="", reviewer="",
+                            reviews={1: (200, [rev("codex-bot", 1, "CHANGES_REQUESTED")])})
+    check(reason == "", f"H23 with neither set no change request holds: {reason!r}")
+    reason, _, _ = run_hold(hold, hl, replies=[(200, pr())], reviews={1: (200, [rev("tenant[bot]", 2, "CHANGES_REQUESTED")])})
+    check(reason == "changes requested at the head by tenant[bot]", f"H24 a list entry after a comma and a space counts: {reason!r}")
+    hm = re.search(r"\n      - name: Hold a pull request run \(v1\.67\)\n((?:        [^\n]*\n)*?)        run: \|", text)
+    henv = dict(re.findall(r"^          (CODEX_REVIEWER|REVIEW_APPROVERS): (.*)$", hm.group(1) if hm else "", re.M))
+    text_env = henv.get("CODEX_REVIEWER")
+    check(text_env == "${{ vars.CODEX_REVIEWER }}", f"H25 the step reads vars.CODEX_REVIEWER: {text_env!r}")
+    ra = henv.get("REVIEW_APPROVERS") or ""
+    check(ra.startswith("${{ vars.REVIEW_APPROVERS || 'jeremyhahn,"), f"H26 the step reads vars.REVIEW_APPROVERS with code-review.yml's default: {ra[:60]!r}")
 
     # The guard.
     v, out = run_guard(guard, "pull_request", "label needs-owner")
@@ -254,8 +330,7 @@ def main():
     rc, out = run_gate({"preflight": "success"}, "run", "true")
     check(rc != 0 and "HELD" not in out, f"C9 a run verdict with every job skipped does not pass as HELD: rc={rc}")
 
-    if AUTOMERGE is not None:   # CUSTOMIZE (go-luks2): no automerge.yml here
-        restart_cases(open(AUTOMERGE).read())
+    restart_cases(open(AUTOMERGE).read())
 
 
 FAKE_GH = r"""#!/bin/bash
@@ -265,7 +340,7 @@ FAKE_GH = r"""#!/bin/bash
 method=GET path= jqx=
 shift
 while [ $# -gt 0 ]; do
-  case "$1" in -X) method=$2; shift 2;; --jq) jqx=$2; shift 2;; *) path=$1; shift;; esac
+  case "$1" in -X) method=$2; shift 2;; --jq) jqx=$2; shift 2;; --paginate) shift;; *) path=$1; shift;; esac
 done
 echo "$method $path" >> "$FAKE_DIR/calls"
 key="${method}_$(printf '%s' "${path%%\?*}" | tr '/' '_')"
@@ -281,7 +356,7 @@ REPO = "o/r"
 HEAD = "a" * 40
 
 
-def run_restart(script, event, replies, pr="7", head=HEAD, run_id="100"):
+def run_restart(script, event, replies, pr="7", head=HEAD, run_id="100", branch="feature"):
     """Runs automerge's restart step. replies: {(method, path): [(code, body), ...]};
     the last reply repeats. Returns (output, calls)."""
     with tempfile.TemporaryDirectory() as d:
@@ -302,8 +377,10 @@ def run_restart(script, event, replies, pr="7", head=HEAD, run_id="100"):
                "REPOSITORY": REPO, "EVENT": event, "PR": pr,
                "GH_TOKEN": "<REDACTED>",
                "HEAD_SHA": head, "RUN_ID": run_id if event == "workflow_run" else "",
+               "HEAD_BRANCH": branch if event == "workflow_run" else "",
                "HOLD_LABELS": "needs-owner", "MAX_ATTEMPT": "3"}
-        r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        # v13.8: the runner runs a step as `bash -e {0}`; so does this harness.
+        r = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
         calls = open(os.path.join(d, "calls")).read().splitlines() if os.path.exists(os.path.join(d, "calls")) else []
     return r.stdout + r.stderr, calls
 
@@ -326,7 +403,7 @@ def live_pr(labels=(), draft=False, state="clean", pr_state="open", head=HEAD):
 
 
 def restart_cases(am):
-    """R1-R14: automerge v13.6's `Restart a held CI run` step against a fake gh."""
+    """R1-R21: automerge v13.7's `Restart a held CI run` step against a fake gh."""
     script = step_script(am, "Re-run the head's held CI run")
     check(script is not None and "${{" not in script, "R0 the restart step's script is found and reads only env")
     if script is None:
@@ -337,8 +414,9 @@ def restart_cases(am):
     rerun = ("POST", run_api + "/rerun")
     list_api = f"repos/{REPO}/actions/workflows/ci.yml/runs"
 
-    def base(gate_step="success", attempt=1, status="completed", pr=None, **kw):
-        return {("GET", run_api): [(200, {"status": status, "run_attempt": attempt})],
+    def base(gate_step="success", attempt=1, status="completed", pr=None, runs=(100,), **kw):
+        return {("GET", list_api): [(200, {"workflow_runs": [{"id": i} for i in runs]})],
+                ("GET", run_api): [(200, {"status": status, "run_attempt": attempt})],
                 ("GET", jobs_api): [(200, jobs(gate_step, **kw))],
                 ("GET", pr_api): [(200, pr if pr is not None else live_pr())],
                 rerun: [(200, {})]}
@@ -366,8 +444,14 @@ def restart_cases(am):
     check(not reran(calls) and "not held" in out, f"R9 a refused run (held step skipped, every job skipped, gate failed) is not re-run: {out[-300:]}")
     out, calls = run_restart(script, "workflow_run", base("failure", attempt=3))
     check(not reran(calls) and "attempt 3" in out, f"R10 the completion path stops at the third attempt: {out[-300:]}")
-    out, calls = run_restart(script, "workflow_run", base("success"), pr="")
-    check(not calls and "names no pull request" in out, f"R11 a run that names no PR (a fork's) reads nothing: {calls}")
+    pulls_api = ("GET", f"repos/{REPO}/pulls")
+
+    def open_pr(n, sha=HEAD, ref="feature"):
+        return {"number": n, "head": {"sha": sha, "ref": ref}}
+
+    out, calls = run_restart(script, "workflow_run", {**base("success"), pulls_api: [(200, [open_pr(8, sha="b" * 40)])]}, pr="")
+    check(not reran(calls) and "0 open pull requests" in out and "::notice::" in out,
+          f"R11 a run that names no PR and matches no open PR is not re-run (notice): {out[-300:]}")
     lst = {("GET", list_api): [(200, {"workflow_runs": [{"id": 100}]})]}
     out, calls = run_restart(script, "pull_request_target", {**base("success", status="in_progress"), **lst})
     check(not reran(calls) and "its completion restarts it" in out, f"R12 needs-owner removed while the run is in progress leaves it to its completion: {out[-300:]}")
@@ -381,6 +465,34 @@ def restart_cases(am):
           f"R14 both paths racing: a refused re-run of a run already re-running is no warning: {out[-300:]}")
     out, calls = run_restart(script, "pull_request_target", {("GET", list_api): [(200, {"workflow_runs": []})]})
     check(not reran(calls) and "no CI run" in out, f"R15 needs-owner removed with no CI run on the head restarts nothing: {out[-300:]}")
+
+    # v13.7: only the newest CI run on the head is re-run.
+    out, calls = run_restart(script, "workflow_run", base("failure", runs=(100, 101)))
+    check(not reran(calls) and "CI run 101 is newer than held CI run 100" in out,
+          f"R16 a newer CI run on the head (draft marked ready) stops the completion path: {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run", base("failure", runs=(99, 100)))
+    lst_get = f"GET {list_api}?event=pull_request&head_sha={HEAD}&per_page=100"
+    check(reran(calls) and lst_get in calls and calls.index(lst_get) < calls.index(f"POST {run_api}/rerun"),
+          f"R17 a held run that is the newest on its head, its hold clear, is re-run after the runs are listed: {calls}")
+    b = base("failure")
+    b[("GET", list_api)] = [(200, {"workflow_runs": [{"id": 100}]}), (200, {"workflow_runs": [{"id": 100}, {"id": 102}]})]
+    out, calls = run_restart(script, "pull_request_target", b)
+    check(not reran(calls) and "CI run 102 is newer" in out,
+          f"R18 the unlabeled path checks again before the re-run: a run started since is left alone: {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run",
+                             {**base("failure"), pulls_api: [(200, [open_pr(7), open_pr(8, ref="other"), open_pr(9, sha="b" * 40)])]}, pr="")
+    check(reran(calls) and f"GET repos/{REPO}/pulls/7" in calls and "#7, resolved by its head" in out,
+          f"R19 a run with empty pull_requests is matched to the one open PR at its branch and commit, then re-run: {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run",
+                             {**base("failure"), pulls_api: [(200, [open_pr(7), open_pr(8)])]}, pr="")
+    check(not reran(calls) and "2 open pull requests" in out and "::notice::" in out,
+          f"R20 two open PRs at the run's branch and commit: no re-run (notice): {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run", {**base("failure"), pulls_api: [(500, {})]}, pr="")
+    check(not reran(calls) and "::warning::" in out and "could not be read" in out,
+          f"R21 the open PRs cannot be read: no re-run (warning): {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run", {**base("failure"), ("GET", list_api): [(500, {})]})
+    check(not reran(calls) and "::warning::" in out,
+          f"R21a the head's CI runs cannot be read before the re-run: no re-run (warning): {out[-300:]}")
 
 if __name__ == "__main__":
     main()
