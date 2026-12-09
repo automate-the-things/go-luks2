@@ -1102,7 +1102,12 @@ env:
   # (the packages they import, their compose files, the image inputs). The
   # default matches every file, so every ci:full PR runs Integration. The
   # merge_group run and main never read it: they are always the full tier.
-  INTEGRATION_PATTERN: '.'
+  # go-luks2: the integration tests (test/integration, test/internal) and
+  # every package they build or import (cmd, internal, pkg, go.mod, go.sum);
+  # the image and compose inputs (build/docker, .dockerignore); the Makefile;
+  # the tools the jobs run (test/tools docker-run, luks2-testreap, covergate)
+  # and the coverage floors; and this workflow.
+  INTEGRATION_PATTERN: '(^(cmd|internal|pkg|build/docker|test/integration|test/internal)/|^test/tools/(docker-run|luks2-testreap|covergate)/|^(go\.mod|go\.sum|Makefile|\.dockerignore|coverage-floors\.txt|\.github/workflows/ci\.yml)$)'
   # v1.24 (Tenant Agent m749, m751 (a)): the files a docs-only PR may touch. CUSTOMIZE: narrow it
   # in a repo that embeds or generates from docs/ (go:embed, OpenAPI, protos).
   DOCS_ONLY_PATTERN: '(\.md$|^docs/)'
