@@ -2469,9 +2469,10 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.gomod == 'true' }}
         env:
           IN_IMAGE_NETWORK: bridge
+        # CUSTOMIZE (go-luks2): no scripts/ shipped; make ci-toolchain-run stands in for scripts/in-toolchain-image.sh
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | tr -s ' ' ',')
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags '$tags' ./..."
+          make ci-toolchain-run CMD="govulncheck -tags '$tags' ./..."
 
       # v1.42 (ruling 742 (1)): `Base commit for deps-check (ruling 640)` and
       # `make deps-check` left this job. deps-check reads the module proxy and
