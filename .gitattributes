@@ -25,10 +25,13 @@
 # Internal workflows. The public ones are ci.yml, nightly.yml, release.yml and
 # signatures.yml.
 .github/workflows/code-review.yml export-ignore
+.github/workflows/code-review-on-ci.yml export-ignore
+.github/workflows/code-review-claude.yml export-ignore
 .github/workflows/scans.yml export-ignore
 .github/workflows/toolchain-image.yml export-ignore
 .github/workflows/failure-issue.yml export-ignore
 .github/workflows/pr-closed.yml export-ignore
+.github/workflows/codeql.yml export-ignore
 
 # The fleet pattern set and its tests: they name the values the gate bans.
 test/internal/labstrings/fleet.go export-ignore

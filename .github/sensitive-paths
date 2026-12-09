@@ -1,0 +1,2 @@
+# go-luks2: every internal package is key handling (areacipher, af, header, dm, ...).
+^internal/

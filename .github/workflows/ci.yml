@@ -1102,7 +1102,12 @@ env:
   # (the packages they import, their compose files, the image inputs). The
   # default matches every file, so every ci:full PR runs Integration. The
   # merge_group run and main never read it: they are always the full tier.
-  INTEGRATION_PATTERN: '.'
+  # go-luks2: the integration tests (test/integration, test/internal) and
+  # every package they build or import (cmd, internal, pkg, go.mod, go.sum);
+  # the image and compose inputs (build/docker, .dockerignore); the Makefile;
+  # the tools the jobs run (test/tools docker-run, luks2-testreap, covergate)
+  # and the coverage floors; and this workflow.
+  INTEGRATION_PATTERN: '(^(cmd|internal|pkg|build/docker|test/integration|test/internal)/|^test/tools/(docker-run|luks2-testreap|covergate)/|^(go\.mod|go\.sum|Makefile|\.dockerignore|coverage-floors\.txt|\.github/workflows/ci\.yml)$)'
   # v1.24 (Tenant Agent m749, m751 (a)): the files a docs-only PR may touch. CUSTOMIZE: narrow it
   # in a repo that embeds or generates from docs/ (go:embed, OpenAPI, protos).
   DOCS_ONLY_PATTERN: '(\.md$|^docs/)'
@@ -2080,6 +2085,18 @@ jobs:
       - name: Code review workflow tests (v5.16.2)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I test/ci/workflows/testdata/code-review-v5162-tests.py .github/workflows/code-review.yml
+      # code-review v5.18.0: the suite reads code-review.yml and
+      # code-review-on-ci.yml one directory above its own, the template's
+      # layout, so it runs from a copy.
+      - name: Code review workflow tests (v5.18.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: |
+          set -euo pipefail
+          t=$(mktemp -d "$RUNNER_TEMP/cr-v5180.XXXXXX")
+          mkdir "$t/testdata"
+          cp test/ci/workflows/testdata/code-review-v5180-tests.py "$t/testdata/"
+          cp .github/workflows/code-review.yml .github/workflows/code-review-on-ci.yml "$t/"
+          python3 -I "$t/testdata/code-review-v5180-tests.py"
       # CUSTOMIZE (go-luks2): held runs by behaviour (ci-template v1.69, v1.70):
       # the hold step against a fake PR read, the guard, the two chained, and
       # CI Gate's `Report a held run (v1.70)` and fail-closed steps, under bash.
@@ -2203,21 +2220,6 @@ jobs:
 
       - name: Reap stale CI stacks
         run: make ci-reap-stacks
-
-      # Company Agent m2077: a GitHub-hosted runner starts with about 14 GB
-      # free, which the devcontainer images this job builds outgrow. On
-      # github.com only, remove the preinstalled SDKs and images this
-      # pipeline never uses before the build. A runner elsewhere keeps its
-      # disk as it is.
-      - name: Free runner disk
-        if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
-        run: |
-          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
-          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
-          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-          df -h /
 
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
@@ -2554,17 +2556,21 @@ jobs:
       - name: Reap stale CI stacks
         run: make ci-reap-stacks
 
-      # Company Agent m2077: a GitHub-hosted runner starts with about 14 GB
-      # free, which the devcontainer images this job builds outgrow. On
-      # github.com only, remove the preinstalled SDKs and images this
-      # pipeline never uses before the build. A runner elsewhere keeps its
-      # disk as it is.
+      # A GitHub-hosted runner starts with about 14 GB free. This job builds
+      # both devcontainer images (toolchain and integration) and runs the
+      # build, cross-build, calibration and api-diff stages in the toolchain
+      # image with a bind-mounted Go cache: an estimated 11 GB at peak, read
+      # from the Dockerfile stages, not measured (no hosted run has logged
+      # its disk yet). Below 16G free (the estimate plus margin), on
+      # github.com only, remove the preinstalled SDKs this pipeline never
+      # uses before the build; a runner elsewhere keeps its disk as it is.
+      # A job that still runs out of disk fails.
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
           avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
-          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
-          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 16G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 16 ]; then echo "16G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
@@ -2866,21 +2872,6 @@ jobs:
       - name: Reap stale CI stacks
         run: make ci-reap-stacks
 
-      # Company Agent m2077: a GitHub-hosted runner starts with about 14 GB
-      # free, which the devcontainer images this job builds outgrow. On
-      # github.com only, remove the preinstalled SDKs and images this
-      # pipeline never uses before the build. A runner elsewhere keeps its
-      # disk as it is.
-      - name: Free runner disk
-        if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
-        run: |
-          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
-          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
-          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-          df -h /
-
       # Runs on push too, reporting success, rather than carrying an `if:` that
       # skips it: the gate counts a SKIPPED pr job as a failure on purpose.
       - name: Construct the merge
@@ -3041,17 +3032,21 @@ jobs:
       - name: Reap stale CI stacks
         run: make ci-reap-stacks
 
-      # Company Agent m2077: a GitHub-hosted runner starts with about 14 GB
-      # free, which the devcontainer images this job builds outgrow. On
-      # github.com only, remove the preinstalled SDKs and images this
-      # pipeline never uses before the build. A runner elsewhere keeps its
-      # disk as it is.
+      # A GitHub-hosted runner starts with about 14 GB free. This job builds
+      # both devcontainer images (toolchain and integration) and runs the
+      # integration suite in the integration image under docker compose,
+      # on loop-backed test files of at most 100 MB each: an estimated 8 GB
+      # at peak, read from the Dockerfile stages and the tests, not measured
+      # (no hosted run has logged its disk yet). Below 12G free (the
+      # estimate plus margin), on github.com only, remove the preinstalled
+      # SDKs this pipeline never uses before the build; a runner elsewhere
+      # keeps its disk as it is. A job that still runs out of disk fails.
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
           avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
-          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
-          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 12G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 12 ]; then echo "12G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
@@ -3238,12 +3233,20 @@ jobs:
       - name: Reap stale CI stacks
         run: make ci-reap-stacks
 
+      # A GitHub-hosted runner starts with about 14 GB free. This job builds
+      # the toolchain image alone and merges the unit and integration
+      # coverage profiles in it: an estimated 6 GB at peak, read from the
+      # Dockerfile's base, tools and toolchain stages, not measured (no
+      # hosted run has logged its disk yet). Below 10G free (the estimate
+      # plus margin), on github.com only, remove the preinstalled SDKs this
+      # pipeline never uses before the build; a runner elsewhere keeps its
+      # disk as it is. A job that still runs out of disk fails.
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
           avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
-          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
-          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 10G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 10 ]; then echo "10G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
@@ -3359,17 +3362,21 @@ jobs:
       - name: Reap stale CI stacks
         run: make ci-reap-stacks
 
-      # Company Agent m2077: a GitHub-hosted runner starts with about 14 GB
-      # free, which the devcontainer images this job builds outgrow. On
-      # github.com only, remove the preinstalled SDKs and images this
-      # pipeline never uses before the build. A runner elsewhere keeps its
-      # disk as it is.
+      # A GitHub-hosted runner starts with about 14 GB free. This job builds
+      # both devcontainer images (toolchain and integration) and runs the
+      # integration suite in the integration image under docker compose,
+      # on loop-backed test files of at most 100 MB each: an estimated 8 GB
+      # at peak, read from the Dockerfile stages and the tests, not measured
+      # (no hosted run has logged its disk yet). Below 12G free (the
+      # estimate plus margin), on github.com only, remove the preinstalled
+      # SDKs this pipeline never uses before the build; a runner elsewhere
+      # keeps its disk as it is. A job that still runs out of disk fails.
       - name: Free runner disk
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         run: |
           avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
-          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
-          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
+          echo "free on /: ${avail:-unknown}G (threshold 12G)"   # v1.78 (pilot)
+          if [ -n "$avail" ] && [ "$avail" -ge 12 ]; then echo "12G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
@@ -3569,21 +3576,6 @@ jobs:
       - name: Reap stale CI stacks
         run: make ci-reap-stacks
 
-      # Company Agent m2077: a GitHub-hosted runner starts with about 14 GB
-      # free, which the devcontainer images this job builds outgrow. On
-      # github.com only, remove the preinstalled SDKs and images this
-      # pipeline never uses before the build. A runner elsewhere keeps its
-      # disk as it is.
-      - name: Free runner disk
-        if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
-        run: |
-          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
-          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
-          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-          df -h /
-
       - name: Build the toolchain image
         if: needs.preflight.outputs.docs_only != 'true'
         run: |
@@ -3691,21 +3683,6 @@ jobs:
 
       - name: Reap stale CI stacks
         run: make ci-reap-stacks
-
-      # Company Agent m2077: a GitHub-hosted runner starts with about 14 GB
-      # free, which the devcontainer images this job builds outgrow. On
-      # github.com only, remove the preinstalled SDKs and images this
-      # pipeline never uses before the build. A runner elsewhere keeps its
-      # disk as it is.
-      - name: Free runner disk
-        if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
-        run: |
-          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')   # v1.78 (pilot)
-          echo "free on /: ${avail:-unknown}G (threshold 25G)"   # v1.78 (pilot)
-          if [ -n "$avail" ] && [ "$avail" -ge 25 ]; then echo "25G or more free: nothing removed"; exit 0; fi   # v1.78 (pilot)
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-          df -h /
 
       - name: Build the toolchain image
         run: |

@@ -65,7 +65,8 @@ var PublishedWorkflows = []string{"ci.yml", "nightly.yml", "release.yml", "signa
 // content: a script or a binary under .claude/ still fails, and the lab-value
 // scan reads every stripped file like any other.
 //
-// So is the internal review workflow code-review.yml. The workflow rule is an exact name: `code-review.yaml` or a nested
+// So are the internal review workflows code-review.yml, code-review-on-ci.yml and
+// code-review-claude.yml. The workflow rule is an exact name: `code-review.yaml` or a nested
 // copy is an unknown workflow and fails.
 //
 // A test file that reads only a stripped file is stripped with it, so
@@ -77,6 +78,8 @@ var DefaultStripAtPublish = []Unpublishable{
 	{Path: "**/.serena/**", Reason: "code-analysis tool state for the agents: gitignored whole, and " +
 		"stripped from the public release should any of it be committed"},
 	{Path: workflowDir + "code-review.yml", Reason: internalReviewWorkflow},
+	{Path: workflowDir + "code-review-on-ci.yml", Reason: internalReviewWorkflow},
+	{Path: workflowDir + "code-review-claude.yml", Reason: internalReviewWorkflow},
 	{Path: workflowDir + "scans.yml", Reason: "internal scans workflow: runs on a workflow_dispatch " +
 		"of main only; tracked on main, stripped from the public release (#211)"},
 	{Path: workflowDir + "toolchain-image.yml", Reason: "internal toolchain image workflow: publishes the CI " +
@@ -85,6 +88,8 @@ var DefaultStripAtPublish = []Unpublishable{
 		"issue when a main, nightly or release run fails; tracked on main, stripped from the public release (#211)"},
 	{Path: workflowDir + "pr-closed.yml", Reason: "internal pr-closed workflow (ci-template v1.81): cancels a closed " +
 		"pull request's runs; tracked on main, stripped from the public release (#211)"},
+	{Path: workflowDir + "codeql.yml", Reason: "internal CodeQL workflow (codeql template v1.2): runs on main, " +
+		"the merge queue and weekly; tracked on main, stripped from the public release (#564)"},
 	{Path: fleetPatterns, Reason: "the fleet pattern set: shapes and digests of the fleet's values, " +
 		"which a short value's digest does not keep secret (#211)"},
 	{Path: fleetTests, Reason: "the fleet pattern set's tests, which pin its digest table; stripped " +

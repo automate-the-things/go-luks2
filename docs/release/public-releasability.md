@@ -40,6 +40,12 @@ recorded on issue #533:
   v1. The candidate is cut with `make release-candidate`; no `make release`
   and no further tag follows it, and the public tag on the mirror carries the
   same version.
+- **The candidate is checked as a consumer would use it** once the tag
+  exists: `make consumer-check VERSION=v1.0.3-rc.N` builds, vets and runs a
+  fresh module against the tag's archive export and fails on any path the
+  export should not carry; with `ASSETS=<dir>` (the tag's downloaded release
+  assets) it also verifies `checksums.txt` for both binaries and that the
+  amd64 binary's `version` names the tag.
 - **The release goes only to the public mirror.** The owner has approved the
   publish: the archive export of the candidate tag's commit, tagged there.
 - **A joint staging run on the candidate comes first.** The owner runs it on
@@ -67,10 +73,13 @@ The strip-at-publish set is:
 | `**/CLAUDE.md`, `**/AGENTS.md`, `**/.claude/**` | Agent instructions and agent tool settings, at any depth |
 | `**/.serena/**` | Code-analysis tool state, at any depth; gitignored whole |
 | `.github/workflows/code-review.yml` | The internal code-review workflow |
+| `.github/workflows/code-review-on-ci.yml` | The internal workflow that restarts a review held for CI |
+| `.github/workflows/code-review-claude.yml` | The internal workflow that runs a Claude code review on a pull request |
 | `.github/workflows/scans.yml` | The internal scans workflow (a workflow_dispatch of main only) |
 | `.github/workflows/failure-issue.yml` | The internal failure-issue workflow (opens an issue when a scheduled main run fails) |
 | `.github/workflows/pr-closed.yml` | The internal pr-closed workflow (cancels a closed pull request's runs) |
 | `.github/workflows/toolchain-image.yml` | The internal toolchain image workflow (publishes the CI toolchain image from main) |
+| `.github/workflows/codeql.yml` | The CodeQL workflow (runs on main, the merge queue and weekly; never on a pull request) |
 | `test/internal/labstrings/fleet.go`, `test/internal/labstrings/fleet_test.go` | The fleet pattern set and its tests: generic shapes plus SHA-256 digests of the values the gate bans, never the values themselves. Digests of short values are hygiene, not secrecy, so the set stays out of the release |
 | `docs/plans/**` | The row plans: working documents for a row's own lanes, tracked on main and not part of the published library |
 

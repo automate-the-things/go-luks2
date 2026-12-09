@@ -699,9 +699,9 @@ func TestImageJobTrimsTheCachesBeforeTheStages(t *testing.T) {
 	}
 }
 
-// toolchainJobs are the jobs that build the devcontainer images (each frees
-// the hosted runner's disk first: TestEveryCIJobRunsOnTheHostedRunner)
-// and run their stages in them.
+// toolchainJobs are the jobs that build the devcontainer images and run their
+// stages in them (those that need more than the hosted runner's stock disk
+// free it first: freeDiskThresholds).
 var toolchainJobs = []string{"lint", "image", "integration", "soak", "test-race", "fips", "merge-check"}
 
 // TestNoStepPrintsTheCredentials: ci-template v1.21.1 after a forge token

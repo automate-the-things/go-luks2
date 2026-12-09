@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-pull ci-image-cache-publish
+.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-pull ci-image-cache-publish
 
 # Default target
 .DEFAULT_GOAL := help
@@ -182,6 +182,12 @@ test-unit-norace: ## Run the unit tests with coverage but without -race (CI's PR
 releasability: ## Run the public-releasability gate over the tracked tree (needs a git checkout)
 	@$(GO) run ./test/tools/releasability-gate .
 
+# Consumer check of a release tag (docs/release/public-releasability.md): its archive export, outside the checkout, required by a fresh module through a replace; go mod tidy, build, vet and a run there.
+consumer-check: export CC_VERSION := $(value VERSION)
+consumer-check: export CC_ASSETS := $(value ASSETS)
+consumer-check: ## Check a release tag as a consumer would (VERSION=vX.Y.Z-rc.N, default the newest v* tag; ASSETS=<dir> also checks its downloaded release assets)
+	@$(GO) run ./test/tools/consumercheck $${CC_ASSETS:+-assets "$$CC_ASSETS"} "$$CC_VERSION"
+
 # PBKDF2 calibration tests without -race: the uninstrumented build ships, and -race hides calibration defects.
 CALIBRATION_TESTS := TestBenchmarkPBKDF2|TestCalibratePBKDF2|TestPBKDF2IterationFloor|TestScalePBKDF2Iterations|TestCreateKDFPBKDF2|TestDigestCalibration
 CALIBRATION_BENCHMARKS := BenchmarkDigestCalibrationCostsItsBudget|BenchmarkPBKDF2CalibrationCostsItsBudget
@@ -324,10 +330,16 @@ CONTENT_IMAGE_BUILD = imgtmp="$$(mktemp -d -t imagebuild.XXXXXX)"; \
 	fi
 
 # Builds the integration image with module credentials and GO_BUILD_PROXY as BuildKit secrets, staged outside the build context; never build args.
+export GO_BUILD_PROXY
 GO_BUILD_PROXY_SECRET = $(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY)
 
+# The runner's apt cache (an http URL), a BuildKit secret like GO_BUILD_PROXY so no address enters image history; unset, apt goes direct.
+APT_PROXY ?= $(DEVCACHE_APT_PROXY)
+export APT_PROXY
+APT_PROXY_SECRET = $(if $(APT_PROXY),--secret id=aptproxy$(comma)env=APT_PROXY)
+
 ITEST_BUILD_ARGS = --secret id=gomodauth$(comma)src="$$stage" \
-	$(GO_BUILD_PROXY_SECRET) --build-arg APK_INDEX_SUM --build-arg APT_INDEX_SUM --label $(ITEST_LABEL) \
+	$(GO_BUILD_PROXY_SECRET) $(APT_PROXY_SECRET) --build-arg APK_INDEX_SUM --build-arg APT_INDEX_SUM --label $(ITEST_LABEL) \
 	-f $(DEVCONTAINER_DOCKERFILE) --target integration
 
 docker-build-integration:
@@ -520,6 +532,7 @@ docker-build-cli: ## Build the CLI image from build/docker/cli
 	fi; \
 	DOCKER_BUILDKIT=1 docker build \
 		--secret id=gomodauth,src="$$stage" \
+		$(APT_PROXY_SECRET) \
 		-f build/docker/cli/Dockerfile \
 		-t $(CLI_IMAGE) .
 	@echo "$(COLOR_GREEN)✓ CLI image built: $(CLI_IMAGE)$(COLOR_RESET)"
@@ -969,7 +982,7 @@ devcontainer: ## Build and run the devcontainer
 	$(GOMODAUTH_STAGE); \
 	DOCKER_BUILDKIT=1 docker build \
 		--secret id=gomodauth,src="$$stage" \
-		$(GO_BUILD_PROXY_SECRET) \
+		$(GO_BUILD_PROXY_SECRET) $(APT_PROXY_SECRET) \
 		-f $(DEVCONTAINER_DOCKERFILE) --target toolchain \
 		-t $(DEVCONTAINER_IMAGE) .
 	@echo "$(COLOR_GREEN)✓ Devcontainer built$(COLOR_RESET)"
@@ -998,7 +1011,7 @@ TOOLCHAIN_IMAGE ?= $(TOOLCHAIN_CONTENT_TAG)
 # (CONTENT_IMAGE_BUILD) covers only the tag computed from TOOLCHAIN_INPUTS: a
 # TOOLCHAIN_IMAGE set by name is not known to be a hash of the inputs.
 TOOLCHAIN_BUILD_ARGS = --secret id=gomodauth$(comma)src="$$stage" \
-	$(GO_BUILD_PROXY_SECRET) -f $(DEVCONTAINER_DOCKERFILE) --target toolchain
+	$(GO_BUILD_PROXY_SECRET) $(APT_PROXY_SECRET) -f $(DEVCONTAINER_DOCKERFILE) --target toolchain
 
 toolchain-image: ## Print the content-hashed tag of the toolchain image
 	@echo $(TOOLCHAIN_IMAGE)
@@ -1703,7 +1716,10 @@ endef
 ci-image-cache-pull ci-image-cache-publish: SHELL := /bin/bash
 ci-image-cache-pull ci-image-cache-publish: .SHELLFLAGS := -euo pipefail -c
 ci-image-cache-pull ci-image-cache-publish: export CI_IMAGE_CACHE_SH := $(value CI_IMAGE_CACHE_RECIPE)
-ci-image-cache-publish: export CIC_BUILD_ARGS := $(strip $(if $(MODULE_ENV_FILE),MODULE_ENV_FILE=$(MODULE_ENV_FILE)) $(if $(GO_BUILD_PROXY),GO_BUILD_PROXY="$(GO_BUILD_PROXY)"))
+# GO_BUILD_PROXY and APT_PROXY reach the sub-make through the environment (both
+# exported), never through CIC_BUILD_ARGS: its unquoted expansion word-splits
+# but keeps any quotes, which would end up inside the BuildKit secret.
+ci-image-cache-publish: export CIC_BUILD_ARGS := $(strip $(if $(MODULE_ENV_FILE),MODULE_ENV_FILE=$(MODULE_ENV_FILE)))
 ci-image-cache-pull: ## Pull the ghcr.io toolchain image for this hash by digest, or fail so the job builds it (CI, ci-template v1.77)
 	@mode=pull; eval "$$CI_IMAGE_CACHE_SH"
 ci-image-cache-publish: ## Build, scan and push the toolchain image to ghcr.io when it lacks this hash (toolchain-image.yml)
