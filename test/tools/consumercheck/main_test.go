@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -184,6 +185,109 @@ func TestExtractRefusesOtherEntryTypesAndBadArchives(t *testing.T) {
 	}
 	if _, err := extract(strings.NewReader("not a tar archive at all, but long enough to be read as a header block"+strings.Repeat("x", 600)), t.TempDir()); err == nil {
 		t.Fatal("garbage archive: no error")
+	}
+}
+
+// tarEntries builds a tar of headers; a TypeReg header gets body "x".
+func tarEntries(t *testing.T, hdrs ...*tar.Header) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, h := range hdrs {
+		body := ""
+		if h.Typeflag == tar.TypeReg {
+			body = "x"
+		}
+		h.Size = int64(len(body))
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &buf
+}
+
+// onlyExport fails when the parent of export holds anything but export.
+func onlyExport(t *testing.T, parent string) {
+	t.Helper()
+	got, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name() != "export" {
+		names := make([]string, 0, len(got))
+		for _, e := range got {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("outside the export: %v", names)
+	}
+}
+
+func TestExtractRefusesEscapingEntries(t *testing.T) {
+	reg := func(name string) *tar.Header { return &tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644} }
+	sym := func(name, link string) *tar.Header {
+		return &tar.Header{Typeflag: tar.TypeSymlink, Name: name, Linkname: link}
+	}
+	cases := map[string][]*tar.Header{
+		"dot-dot name":         {reg("../x")},
+		"absolute name":        {reg("/x")},
+		"symlink to /etc":      {sym("etc", "/etc")},
+		"symlink up two":       {sym("a", "../..")},
+		"nested symlink up":    {sym("sub/a", "../../x")},
+		"empty symlink target": {sym("a", "")},
+		"through a symlink":    {&tar.Header{Typeflag: tar.TypeDir, Name: "sub/", Mode: 0o755}, sym("a", "sub"), reg("a/../../x")},
+	}
+	for name, hdrs := range cases {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			export := filepath.Join(parent, "export")
+			if err := os.Mkdir(export, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := extract(tarEntries(t, hdrs...), export); !errors.Is(err, ErrUnsafePath) {
+				t.Fatalf("err = %v, want ErrUnsafePath", err)
+			}
+			onlyExport(t, parent)
+		})
+	}
+}
+
+func TestExtractNeverWritesThroughAnEscapingSymlink(t *testing.T) {
+	// A symlink out of the export that is already on disk (the name checks
+	// cannot see it) must not carry a later entry's write out of the export.
+	parent := t.TempDir()
+	export := filepath.Join(parent, "export")
+	outside := filepath.Join(parent, "outside")
+	for _, d := range []string{export, outside} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(export, "out")); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []*tar.Header{
+		{Typeflag: tar.TypeReg, Name: "out/x", Mode: 0o644},
+		{Typeflag: tar.TypeDir, Name: "out/d/", Mode: 0o755},
+		{Typeflag: tar.TypeSymlink, Name: "out/l", Linkname: "x"},
+	} {
+		if _, err := extract(tarEntries(t, h), export); err == nil {
+			t.Fatalf("%s through an escaping symlink: no error", h.Name)
+		}
+	}
+	if got, err := os.ReadDir(outside); err != nil || len(got) != 0 {
+		t.Fatalf("outside dir = %v, %v; want empty", got, err)
+	}
+}
+
+func TestExtractNeedsTheExportDir(t *testing.T) {
+	if _, err := extract(tarEntries(t), filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("missing export dir: no error")
 	}
 }
 
