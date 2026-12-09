@@ -18,7 +18,7 @@ code-review-claude.yml, whatever REVIEW_GPU says, and the local model never
 stands in; U and C then check that replacement (V, E and J stand unchanged).
 The v5.17.0 behaviour itself is tested in code-review-v5170p1-tests.py.
 
-Run: python3 -I test/ci/workflows/testdata/code-review-v5162-tests.py [code-review.yml]
+Run: python3 -I software/templates/github-actions/testdata/code-review-v5162-tests.py [code-review.yml]
 """
 import os
 import pathlib
@@ -132,7 +132,7 @@ def section_c17(review):
 def section_u(review):
     cu = fn(review, "codex_unavailable")
     rc, o, gho, why = run_unavailable(cu, "off", False)
-    check(rc == 0 and "RETURNED" in o and "::error::" in o and NEEDS in o and "abc123" in o,
+    check(rc == 0 and "RETURNED" in o and f"::error::" in o and NEEDS in o and "abc123" in o,
           "U1 off: the error annotation names the head and the Claude or Tenant review")
     check("review-opencode job reviews this head" not in o, "U2 off: no claim that the local model reviews it")
     check("unavailable=true" in gho and "skip=" not in gho and "usage limit" in why,
