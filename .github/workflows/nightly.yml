@@ -1,6 +1,12 @@
+# nightly-template: v1.14 (customized) — the known-red and long-horizon jobs, off the push path.
+# LOCAL (go-luks2): the template's `fips` job is not here (FIPS runs in
+# ci.yml's full tier on every push to main; TestFIPSGateIsStrictAndInCI holds
+# it), nor its `lint-sweeps` job (the Makefile has no lint-sweeps target and
+# the repository ships no scripts/), and `trivy` installs and runs the
+# Makefile's pinned trivy. Everything else is the template's v1.14.
+
 name: Nightly
 
-# nightly-template v1.0 — the known-red and long-horizon jobs, off the push path.
 # nightly-template v1.14 changes taken (2026-12-04, Tenant Agent order 12:40Z,
 # ci-template v1.81): a failed job is never silent. The new `failure-issue`
 # job needs every other job and, on every schedule or dispatch run on main on
