@@ -202,14 +202,14 @@ func TestLintGatesJob(t *testing.T) {
 	}
 }
 
-// ciHeader is line 1 of ci.yml: ci-template v1.81.1's header, verbatim.
-const ciHeader = "# ci-template: v1.81.1 — canonical CI for all first-party Go repos."
+// ciHeader is line 1 of ci.yml: ci-template v1.83.0's header, verbatim.
+const ciHeader = "# ci-template: v1.83.0 — canonical CI for all first-party Go repos."
 
 // TestCIHeaderNamesTheTemplateVersion: line 1 names the template revision the
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	if first, _, _ := strings.Cut(ci, "\n"); first != ciHeader {
-		t.Errorf("ci.yml's first line is %q, want the v1.81.1 header %q", first, ciHeader)
+		t.Errorf("ci.yml's first line is %q, want the v1.83.0 header %q", first, ciHeader)
 	}
 }
