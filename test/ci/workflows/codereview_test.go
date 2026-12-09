@@ -246,13 +246,12 @@ func TestScopeSkipNeverSuppressesAWorkflowReview(t *testing.T) {
 	if _, err := exec.LookPath("timeout"); err != nil {
 		t.Skip("timeout not installed")
 	}
-	// The go-luks2 local scope fix (never skip a workflow change's review)
-	// went with the byte-for-byte adoption of code-review v5.19.0. Whatever
-	// the scope step decides, the gate below must never pass a workflow
-	// change without a review: it fails closed.
+	// A go-luks2 local fix pending upstream (template v5.12.18): the real
+	// scope step never skips the review of a change the guard cleared under
+	// .github/workflows/ or .github/actions/.
 	skip := runScope(t)
-	if skip != "true" && skip != "false" {
-		t.Errorf("the scope step gives no skip verdict: skip=%q", skip)
+	if skip != "false" {
+		t.Errorf("the scope step skips the review of a workflow change: skip=%q, want false", skip)
 	}
 	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	fix := map[string]string{
