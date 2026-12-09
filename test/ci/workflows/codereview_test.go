@@ -58,6 +58,35 @@ func workflowEnvBlock(t *testing.T, name string) string {
 	return v
 }
 
+// workflowEnvAll returns NAME=value for every literal entry of the workflow's
+// top-level env (a single-quoted value or a `|` block; an expression is left
+// out), plus CR_DEFAULT_BRANCH=main. v5.19.0's gate reads several of them
+// (SENSITIVE_REPO_SH, HEAD_APPROVAL_JQ, SENSITIVE_PATHS and the others), so
+// an extracted step runs with the env the workflow gives it.
+func workflowEnvAll(t *testing.T) []string {
+	t.Helper()
+	cr := codeReview(t)
+	i := strings.Index(cr, "\nenv:\n")
+	if i < 0 {
+		t.Fatalf("%s: no top-level env", codeReviewWorkflow)
+	}
+	var out []string
+	for _, l := range strings.Split(cr[i+len("\nenv:\n"):], "\n") {
+		if l != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "#") {
+			break
+		}
+		if m := regexp.MustCompile(`^  ([A-Z][A-Z0-9_]*): '([^']*)'$`).FindStringSubmatch(l); m != nil {
+			out = append(out, m[1]+"="+m[2])
+		} else if m := regexp.MustCompile(`^  ([A-Z][A-Z0-9_]*): \|$`).FindStringSubmatch(l); m != nil {
+			out = append(out, m[1]+"="+workflowEnvBlock(t, m[1]))
+		}
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s: the top-level env has no literal entry", codeReviewWorkflow)
+	}
+	return append(out, "CR_DEFAULT_BRANCH=main")
+}
+
 // nonCodePaths is NON_CODE_PATHS, compiled as the extended regex `grep -E`
 // reads it.
 func nonCodePaths(t *testing.T) *regexp.Regexp {
@@ -73,6 +102,43 @@ func nonCodePaths(t *testing.T) *regexp.Regexp {
 func livePR(head, author, repo string) string {
 	return `{"base":{"ref":"main","repo":{"full_name":"o/r"}},"head":{"sha":"` + head + `","repo":{"full_name":"` + repo +
 		`"}},"user":{"login":"` + author + `"},"labels":[]}`
+}
+
+// prFiles gives the gate's v5.19.0 read of the PR's changed files
+// (`/pulls/1/files`, counted against the PR's changed_files) the same files
+// as the compare fixture, unless the case sets its own.
+func prFiles(t *testing.T, all map[string]string, base, head string) {
+	t.Helper()
+	cmp, ok := all["_compare_"+base+"..."+head]
+	if !ok {
+		return
+	}
+	var c struct {
+		Files []map[string]any `json:"files"`
+	}
+	if err := json.Unmarshal([]byte(cmp), &c); err != nil {
+		t.Fatalf("compare fixture: %v", err)
+	}
+	if _, set := all["_pulls_1_files"]; !set {
+		b, err := json.Marshal(c.Files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all["_pulls_1_files"] = string(b)
+	}
+	var pr map[string]any
+	if err := json.Unmarshal([]byte(all["_pulls_1"]), &pr); err != nil {
+		return
+	}
+	if _, set := pr["changed_files"]; set {
+		return
+	}
+	pr["changed_files"] = len(c.Files)
+	b, err := json.Marshal(pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all["_pulls_1"] = string(b)
 }
 
 // Codex P1: a workflow controls credentials and merge enforcement. Workflows
@@ -392,9 +458,10 @@ func gateVerdict(t *testing.T, reviews string) string {
 		t.Fatalf("gate: no approval_of")
 	}
 	script := "set -euo pipefail\nfail() { echo \"fail: $*\" >&2; exit 3; }\n" + fn +
-		"\napproval_of \"$(cat)\" abc 'go-luks2-agent[bot]' | jq -r '.state'\n"
+		"\napproval_of \"$(cat)\" abc 'go-luks2-agent[bot]' '[\"main.go\"]' | jq -r '.state'\n"
 	cmd := exec.Command("bash", "-c", script)
-	cmd.Env = append(os.Environ(), "REVIEWER=codex", "REVIEW_APPROVERS=")
+	cmd.Env = append(append(os.Environ(), workflowEnvAll(t)...), "REVIEWER=codex", "REVIEW_APPROVERS=",
+		"SENSITIVE_REPO_PATHS=") // v5.19.0: the default branch's .github/sensitive-paths, read as absent
 	cmd.Stdin = strings.NewReader(reviews)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -649,6 +716,7 @@ func runGateWith(t *testing.T, head string, fix map[string]string, extra ...stri
 	for k, v := range fix {
 		all[k] = v
 	}
+	prFiles(t, all, base, head)
 	for k, v := range all {
 		if err := os.WriteFile(filepath.Join(fixDir, k), []byte(v), 0o600); err != nil {
 			t.Fatal(err)
@@ -660,7 +728,7 @@ func runGateWith(t *testing.T, head string, fix map[string]string, extra ...stri
 	}
 	cmd := exec.Command("bash", path)
 	cmd.Dir = work
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(append(os.Environ(), workflowEnvAll(t)...),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"FIX="+fixDir, "GITHUB_RUN_ID=42", "GH_API_TOKEN=x", "FORGE=github", "REVIEWER=codex",
 		"REPO_API=https://api.example/repos/o/r", "PR_NUM=1", "EVENT_SHA="+head,
@@ -739,8 +807,8 @@ func reviewRuns(fix map[string]string, head string, runs [][3]string) {
 // is 10 minutes, since no wait is left to budget for.
 func TestGateNeverWaitsForATwinReview(t *testing.T) {
 	cr := codeReview(t)
-	if !strings.Contains(cr, "# code-review-template: v5.18.0 ") {
-		t.Errorf("%s: not template v5.18.0", codeReviewWorkflow)
+	if !strings.Contains(cr, "# code-review-template: v5.19.0 ") {
+		t.Errorf("%s: not template v5.19.0", codeReviewWorkflow)
 	}
 	gate := regexp.MustCompile(`(?ms)^  gate:\n.*?(?:^  [a-z]|\z)`).FindString(cr)
 	if gate == "" {
@@ -1034,7 +1102,7 @@ func runRearmQueue(t *testing.T, labels, base, queue string) (int, string, []str
 	}
 	cmd := exec.Command("bash", filepath.Join(dir, "step.sh"))
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(append(os.Environ(), workflowEnvAll(t)...),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"STUB_DIR="+dir, "WORK="+work, "PR_NUM=7", "EVENT_SHA="+head, "BASE_REF=main",
 		"REPO_API=https://api.example/repos/o/r", "FORGE_API=https://api.example")

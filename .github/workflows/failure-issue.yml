@@ -1,4 +1,4 @@
-# failure-issue-template: v1 — ONE issue per failed workflow per repository,
+# failure-issue-template: v1.1 — ONE issue per failed workflow per repository,
 # closed by the workflow's next green run. Copy to
 # .github/workflows/failure-issue.yml.
 # v1 (2026-12-04, ci-template v1.81, Tenant Agent order 12:40Z; reworked on
@@ -50,6 +50,10 @@
 # pull_request, pull_request_target or merge_group run: the job's `if:` and
 # the step both refuse those events. It checks out nothing.
 # testdata/ci-v181-tests.py part F runs the step against a fake `gh`.
+# v1.1: the workflow-level permissions grant nothing, in block form
+# (`contents: none`, as code-review-claude.yml v1.1.2): v1's `contents: read`
+# asked for a scope no caller grants (callers give `issues: write` alone),
+# and GitHub refused the calling workflow at startup (go-quicbaas #3048).
 name: Failure issue
 
 on:

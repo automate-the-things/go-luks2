@@ -32,14 +32,16 @@ const (
 	// diffJobIf is a diff job's (ci-template v1.80 gitleaks): pull_request
 	// and merge_group only, never on a draft.
 	diffJobIf   = "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && " + guardRun + " }}"
-	codeJobIf   = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' }}"
+	codeJobIf   = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}"
 	scopedJobIf = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.lint_gates != 'false' }}"
 	fullJobIf   = "${{ " + fullJobCond + " }}"
 	fullJobCond = fullTierCond + " && !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true'"
 	// integrationJobIf is the integration job's (ci-template v1.76 (a)):
 	// fullJobIf, and a ci:full pull request whose changed files match no
-	// INTEGRATION_PATTERN skips it (preflight's integration_paths).
-	integrationJobIf = "${{ " + fullJobCond + " && needs.preflight.outputs.integration_paths != 'false' }}"
+	// INTEGRATION_PATTERN skips it (preflight's integration_paths); v1.84.0:
+	// so does a pull request under the merge queue that misses CODE_PATTERN
+	// (preflight's code_paths).
+	integrationJobIf = "${{ " + fullJobCond + " && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.integration_paths != 'false' }}"
 	nightlyJobIf     = "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && " + guardRun + " }}"
 	// fullTierCond is CI_FULL_TIER's condition (v1.67: a pull_request only
 	// when it carries ci:full); fullJobIf adds no draft, the guard and no
@@ -202,14 +204,14 @@ func TestLintGatesJob(t *testing.T) {
 	}
 }
 
-// ciHeader is line 1 of ci.yml: ci-template v1.81.1's header, verbatim.
-const ciHeader = "# ci-template: v1.81.1 — canonical CI for all first-party Go repos."
+// ciHeader is line 1 of ci.yml: ci-template v1.84.1's header, verbatim.
+const ciHeader = "# ci-template: v1.84.1 — canonical CI for all first-party Go repos."
 
 // TestCIHeaderNamesTheTemplateVersion: line 1 names the template revision the
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	if first, _, _ := strings.Cut(ci, "\n"); first != ciHeader {
-		t.Errorf("ci.yml's first line is %q, want the v1.81.1 header %q", first, ciHeader)
+		t.Errorf("ci.yml's first line is %q, want the v1.84.1 header %q", first, ciHeader)
 	}
 }

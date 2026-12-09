@@ -146,8 +146,15 @@ def body(log, name):
 check(re.match(r"# code-review-template: v5\.(14\.([1-9]|\d\d+)|(1[5-9]|[2-9]\d)\.\d+) ", SRC) is not None,
       "V1 line 1 is v5.14.1 or later")
 head = SRC.split("\njobs:\n", 1)[0]
-check('\n# v5.14.1 (2026-12-01, owner order: "Require merge queue" on every main' in head,
-      "V2 the header has the v5.14.1 entry")
+# v5.19.0 moved the v5.14.1 entry to README.md's code-review.yml changelog.
+_readme = HERE.parent / "README.md"
+_log = _readme.read_text().partition("\n## code-review.yml changelog\n")[2] if _readme.is_file() else ""
+head += _log
+# Local: this repository's README.md is not the handbook's and carries no
+# changelog; the header must then point at the handbook's.
+check('\n# v5.14.1 (2026-12-01, owner order: "Require merge queue" on every main' in head
+      or (not _log and "\n# software/templates/github-actions/README.md, \"code-review.yml changelog\";" in head),
+      "V2 the header has the v5.14.1 entry, or names the handbook changelog that holds it")
 
 # S
 check("        if: env.FORGE == 'github' && steps.confirm.outcome == 'success'\n        continue-on-error: true\n" in STEP,

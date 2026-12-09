@@ -1,4 +1,4 @@
-# signatures-template: v2 (ci-template v1.81) — the commit signature gate.
+# signatures-template: v2.1 (ci-template v1.81) — the commit signature gate.
 #
 # v2 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81):
 # cancel-in-progress is false on a push to main, so a push run is never
