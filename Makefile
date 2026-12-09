@@ -184,8 +184,9 @@ releasability: ## Run the public-releasability gate over the tracked tree (needs
 
 # Consumer check of a release tag (docs/release/public-releasability.md): its archive export, outside the checkout, required by a fresh module through a replace; go mod tidy, build, vet and a run there.
 consumer-check: export CC_VERSION := $(value VERSION)
-consumer-check: ## Check a release tag as a consumer would (VERSION=vX.Y.Z-rc.N, default the newest v* tag)
-	@$(GO) run ./test/tools/consumercheck "$$CC_VERSION"
+consumer-check: export CC_ASSETS := $(value ASSETS)
+consumer-check: ## Check a release tag as a consumer would (VERSION=vX.Y.Z-rc.N, default the newest v* tag; ASSETS=<dir> also checks its downloaded release assets)
+	@$(GO) run ./test/tools/consumercheck $${CC_ASSETS:+-assets "$$CC_ASSETS"} "$$CC_VERSION"
 
 # PBKDF2 calibration tests without -race: the uninstrumented build ships, and -race hides calibration defects.
 CALIBRATION_TESTS := TestBenchmarkPBKDF2|TestCalibratePBKDF2|TestPBKDF2IterationFloor|TestScalePBKDF2Iterations|TestCreateKDFPBKDF2|TestDigestCalibration

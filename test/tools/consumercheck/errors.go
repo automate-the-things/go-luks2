@@ -24,6 +24,10 @@ var ErrUnsafePath = errors.New("archive entry outside the export")
 // ErrCheckFailed is a consumer check that ran and found failures.
 var ErrCheckFailed = errors.New("consumer check failed")
 
+// ErrBadAssets is a release asset directory that fails its checksums or
+// whose binary does not report the tag.
+var ErrBadAssets = errors.New("release assets")
+
 // StepError is one failed step of the check, with the tail of its output.
 type StepError struct {
 	Step   string
