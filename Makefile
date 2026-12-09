@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-pull ci-image-cache-publish
+.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-pull ci-image-cache-publish
 
 # Default target
 .DEFAULT_GOAL := help
@@ -181,6 +181,12 @@ test-unit-norace: ## Run the unit tests with coverage but without -race (CI's PR
 # Releasability gate over the git index: no internal address, hostname or owner path in a tracked file.
 releasability: ## Run the public-releasability gate over the tracked tree (needs a git checkout)
 	@$(GO) run ./test/tools/releasability-gate .
+
+# Consumer check of a release tag (docs/release/public-releasability.md): its archive export, outside the checkout, required by a fresh module through a replace; go mod tidy, build, vet and a run there.
+consumer-check: export CC_VERSION := $(value VERSION)
+consumer-check: export CC_ASSETS := $(value ASSETS)
+consumer-check: ## Check a release tag as a consumer would (VERSION=vX.Y.Z-rc.N, default the newest v* tag; ASSETS=<dir> also checks its downloaded release assets)
+	@$(GO) run ./test/tools/consumercheck $${CC_ASSETS:+-assets "$$CC_ASSETS"} "$$CC_VERSION"
 
 # PBKDF2 calibration tests without -race: the uninstrumented build ships, and -race hides calibration defects.
 CALIBRATION_TESTS := TestBenchmarkPBKDF2|TestCalibratePBKDF2|TestPBKDF2IterationFloor|TestScalePBKDF2Iterations|TestCreateKDFPBKDF2|TestDigestCalibration

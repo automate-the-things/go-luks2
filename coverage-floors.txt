@@ -70,3 +70,4 @@ github.com/jeremyhahn/go-luks2/test/tools/require-tool            unit      90
 github.com/jeremyhahn/go-luks2/test/tools/release-gate            unit      90
 github.com/jeremyhahn/go-luks2/test/ci/workflows                 unit      none
 github.com/jeremyhahn/go-luks2/test/tools/docker-run              unit      90
+github.com/jeremyhahn/go-luks2/test/tools/consumercheck           unit      90

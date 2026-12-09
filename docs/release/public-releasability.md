@@ -40,6 +40,12 @@ recorded on issue #533:
   v1. The candidate is cut with `make release-candidate`; no `make release`
   and no further tag follows it, and the public tag on the mirror carries the
   same version.
+- **The candidate is checked as a consumer would use it** once the tag
+  exists: `make consumer-check VERSION=v1.0.3-rc.N` builds, vets and runs a
+  fresh module against the tag's archive export and fails on any path the
+  export should not carry; with `ASSETS=<dir>` (the tag's downloaded release
+  assets) it also verifies `checksums.txt` for both binaries and that the
+  amd64 binary's `version` names the tag.
 - **The release goes only to the public mirror.** The owner has approved the
   publish: the archive export of the candidate tag's commit, tagged there.
 - **A joint staging run on the candidate comes first.** The owner runs it on
