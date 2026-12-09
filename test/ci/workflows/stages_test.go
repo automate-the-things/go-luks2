@@ -81,8 +81,9 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 	// Every step after the image build runs in the toolchain image and runs
 	// after a failed one, so one run reports every stage (ci-template v1.21).
 	// v1.24 may narrow a step further: off on a docs-only change, or on the
-	// full tier only; never wider.
-	keepsRunning := regexp.MustCompile(`\n        if: \$\{\{ !cancelled\(\) && env\.TOOLCHAIN_IMAGE != ''( && [^\n]*)? \}\}(   # v1\.78 \(pilot\))?\n`) //nolint:misspell // the Actions function's spelling, not prose
+	// full tier only; never wider. The template may close the line with its
+	// version marker (`# v1.78 (pilot)`, `# v1.84.0`).
+	keepsRunning := regexp.MustCompile(`\n        if: \$\{\{ !cancelled\(\) && env\.TOOLCHAIN_IMAGE != ''( && [^\n]*)? \}\}(   # v1\.[0-9]+(\.[0-9]+)?( \(pilot\))?)?\n`) //nolint:misspell // the Actions function's spelling, not prose
 	for _, jobText := range []string{image, lint} {
 		built := false
 		for _, block := range strings.Split(jobText, "\n      - ")[1:] {
