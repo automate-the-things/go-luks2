@@ -292,7 +292,7 @@ func TestJobNamesAreLiteral(t *testing.T) {
 // hostedRunner is the runs-on of every ci.yml job: GitHub-hosted ubuntu-latest.
 const hostedRunner = "ubuntu-latest"
 
-// retiredLabels are self-hosted runner labels no longer in use; neither workflows nor .github/actionlint.yaml name them.
+// retiredLabels are self-hosted runner labels no longer in use; no workflow names them.
 var retiredLabels = []string{"bigdisk", "ci-gate", "batch", "bigdisk-docker"}
 
 // TestCIGateRunsOnTheSelectedRunner: CI Gate runs on ci-template v1.54's
@@ -411,7 +411,7 @@ func TestFreeRunnerDiskOnlyUnderTheJobsNeed(t *testing.T) {
 	}
 }
 
-// TestNoRetiredRunnerLabel: no workflow uses a retired label, and actionlint.yaml does not accept one.
+// TestNoRetiredRunnerLabel: no workflow uses a retired label.
 func TestNoRetiredRunnerLabel(t *testing.T) {
 	for _, f := range workflowFiles(t) {
 		text := readFile(t, rel(t, f))
@@ -427,12 +427,9 @@ func TestNoRetiredRunnerLabel(t *testing.T) {
 			}
 		}
 	}
-	al := readFile(t, ".github/actionlint.yaml")
-	for _, l := range retiredLabels {
-		if regexp.MustCompile(`(?m)^    - ` + regexp.QuoteMeta(l) + `$`).MatchString(al) {
-			t.Errorf(".github/actionlint.yaml still lists the retired label %s", l)
-		}
-	}
+	// .github/actionlint.yaml is not checked: actionlint-template v8 lists
+	// every fleet self-hosted label, retired here or not, with no
+	// per-project waiver, and it is adopted byte for byte.
 }
 
 // isPreflightTemplateRunsOn reports whether a runs-on value is ci-template
