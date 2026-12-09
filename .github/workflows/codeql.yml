@@ -50,26 +50,37 @@ concurrency:
 
 jobs:
   analyze:
-    name: CodeQL (go)
+    name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 60       # CUSTOMIZE: ceil(1.5 x this job's 72-hour p95)
     permissions:
       contents: read
       security-events: write  # upload the results to code scanning
       actions: read
+    # Deviation from codeql-template v1.2: the template scans go alone; this
+    # repository also scans its GitHub Actions workflows (`actions`), the two
+    # languages GitHub's default setup scanned here before it was turned off.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: autobuild
+          - language: actions
+            build-mode: none
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@9f759ee644a3e7c15c1390abf49868036c00067b # v3.38.3
         with:
-          languages: go
-          build-mode: autobuild
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
 
       - name: Analyze
         uses: github/codeql-action/analyze@9f759ee644a3e7c15c1390abf49868036c00067b # v3.38.3
         with:
-          category: /language:go
+          category: /language:${{ matrix.language }}
 
   # v1.1 (ci-template v1.81): the workflow's ONE failure issue, opened or
   # updated by a failed weekly run and closed by a green one; never on a
