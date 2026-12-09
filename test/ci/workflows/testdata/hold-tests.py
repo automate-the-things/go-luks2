@@ -43,6 +43,13 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 CI = os.path.join(os.path.dirname(HERE), "ci.yml")
 AUTOMERGE = os.path.join(os.path.dirname(HERE), "automerge.yml")
+# CUSTOMIZE (go-luks2): `hold-tests.py CI [AUTOMERGE]`. This repository keeps
+# its workflows in .github/workflows/ and its suites in
+# test/ci/workflows/testdata/, so preflight names ci.yml. It carries no
+# automerge.yml (#341), so the R cases run only when AUTOMERGE is named.
+if len(sys.argv) > 1:
+    CI = sys.argv[1]
+    AUTOMERGE = sys.argv[2] if len(sys.argv) > 2 else None
 failures = []
 
 
@@ -330,7 +337,8 @@ def main():
     rc, out = run_gate({"preflight": "success"}, "run", "true")
     check(rc != 0 and "HELD" not in out, f"C9 a run verdict with every job skipped does not pass as HELD: rc={rc}")
 
-    restart_cases(open(AUTOMERGE).read())
+    if AUTOMERGE is not None:   # CUSTOMIZE (go-luks2): no automerge.yml here
+        restart_cases(open(AUTOMERGE).read())
 
 
 FAKE_GH = r"""#!/bin/bash
