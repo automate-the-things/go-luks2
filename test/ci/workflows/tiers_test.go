@@ -176,7 +176,16 @@ func TestOnlyNightlyIsScheduled(t *testing.T) {
 		}
 	}
 	for name := range want {
-		if !seen[name] {
+		if seen[name] {
+			continue
+		}
+		// The published tree strips codeql.yml (export-ignore); a workflow no
+		// strip-at-publish rule names must be in every tree.
+		stripped, err := strippedAtPublish(".github/workflows/" + name)
+		if err != nil {
+			t.Fatalf("matching %s against the strip-at-publish rules: %v", name, err)
+		}
+		if !stripped {
 			t.Errorf("%s not found", name)
 		}
 	}
@@ -556,8 +565,10 @@ func strippedAtPublish(rel string) (bool, error) {
 // internal review workflow is stripped at publish, the public workflows are
 // not, so an absent public workflow still fails.
 func TestStrippedAtPublish(t *testing.T) {
-	if ok, err := strippedAtPublish(".github/workflows/code-review.yml"); err != nil || !ok {
-		t.Errorf("strippedAtPublish(code-review.yml) = %v, %v; want true, nil", ok, err)
+	for _, name := range []string{"code-review.yml", "codeql.yml"} {
+		if ok, err := strippedAtPublish(".github/workflows/" + name); err != nil || !ok {
+			t.Errorf("strippedAtPublish(%s) = %v, %v; want true, nil", name, ok, err)
+		}
 	}
 	for _, name := range labstrings.PublishedWorkflows {
 		if ok, err := strippedAtPublish(".github/workflows/" + name); err != nil || ok {
