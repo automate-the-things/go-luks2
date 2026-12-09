@@ -301,7 +301,7 @@ func TestCheckReportsEveryFailure(t *testing.T) {
 func TestCheckStopsAfterAFailedBuild(t *testing.T) {
 	f, c, _ := newFake(t)
 	f.fail["build"] = "undefined: luks2.Volume.Enroll"
-	err := c.check("v1.0.3-rc.1")
+	err := c.check("v1.0.3-rc.1", "")
 	if !errors.Is(err, ErrCheckFailed) || !strings.Contains(err.Error(), "undefined") {
 		t.Fatalf("err = %v", err)
 	}
@@ -314,35 +314,35 @@ func TestCheckStopsAfterAFailedBuild(t *testing.T) {
 
 func TestCheckRefusesWhatItCannotCheck(t *testing.T) {
 	f, c, _ := newFake(t)
-	if err := c.check("v9.9.9"); !errors.Is(err, ErrUsage) {
+	if err := c.check("v9.9.9", ""); !errors.Is(err, ErrUsage) {
 		t.Errorf("missing tag: err = %v, want ErrUsage", err)
 	}
 	f.tags = ""
-	if err := c.check(""); !errors.Is(err, ErrNoTag) {
+	if err := c.check("", ""); !errors.Is(err, ErrNoTag) {
 		t.Errorf("no tags: err = %v, want ErrNoTag", err)
 	}
 	f.tags = "v1.0.3-rc.1"
 	f.archErr = true
-	if err := c.check(""); err == nil || !strings.Contains(err.Error(), "git archive") {
+	if err := c.check("", ""); err == nil || !strings.Contains(err.Error(), "git archive") {
 		t.Errorf("archive failure: err = %v", err)
 	}
 	f.archErr = false
 	delete(f.files, "go.mod")
-	if err := c.check(""); !errors.Is(err, ErrCheckFailed) {
+	if err := c.check("", ""); !errors.Is(err, ErrCheckFailed) {
 		t.Errorf("no go.mod: err = %v, want ErrCheckFailed", err)
 	}
 	f.files["go.mod"] = "go 1.27\n"
-	if err := c.check(""); !errors.Is(err, ErrBadModule) {
+	if err := c.check("", ""); !errors.Is(err, ErrBadModule) {
 		t.Errorf("go.mod without module: err = %v, want ErrBadModule", err)
 	}
 	f.files["go.mod"] = "module m\ngo 1.27\n"
 	f.files["../escape"] = "x"
-	if err := c.check(""); !errors.Is(err, ErrUnsafePath) {
+	if err := c.check("", ""); !errors.Is(err, ErrUnsafePath) {
 		t.Errorf("escaping entry: err = %v, want ErrUnsafePath", err)
 	}
 	delete(f.files, "../escape")
 	c.tmp = f.root
-	if err := c.check(""); !errors.Is(err, ErrInsideRepo) {
+	if err := c.check("", ""); !errors.Is(err, ErrInsideRepo) {
 		t.Errorf("temp dir in the repository: err = %v, want ErrInsideRepo", err)
 	}
 }

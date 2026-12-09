@@ -1,6 +1,6 @@
 // Command consumercheck checks a release tag from a consumer's point of view.
 //
-//	go run ./test/tools/consumercheck [vX.Y.Z[-pre]]
+//	go run ./test/tools/consumercheck [-assets DIR] [vX.Y.Z[-pre]]
 //
 // With no argument it takes the newest v* tag of the repository in the
 // current directory. It makes the git archive export of the tag (the tree the
@@ -15,6 +15,12 @@
 // unprivileged. go mod tidy, go build and go vet run in the consumer with
 // -mod=mod and GOWORK=off, then the built program runs.
 //
+// With -assets DIR it also checks the release assets release.yml attaches
+// to the tag, downloaded into DIR beforehand (it downloads nothing): every
+// line of DIR/checksums.txt matches its file, both binaries
+// (luks-TAG-linux-amd64 and luks-TAG-linux-arm64) are listed, and, on a
+// linux/amd64 host, the amd64 binary's version subcommand names the tag.
+//
 // Every failure is reported, each with its output, and the command exits 1;
 // a usage error exits 2.
 package main
@@ -23,6 +29,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +37,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/jeremyhahn/go-luks2/test/internal/labstrings"
@@ -91,7 +99,7 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	return checker{exec: systemExec, stdout: stdout}.main(args, stderr)
+	return checker{exec: systemExec, stdout: stdout, goos: runtime.GOOS, goarch: runtime.GOARCH}.main(args, stderr)
 }
 
 // execFunc runs argv in dir. With combined it returns stdout and stderr
@@ -104,15 +112,28 @@ type checker struct {
 	exec   execFunc
 	tmp    string
 	stdout io.Writer
+	// goos and goarch are the host's: the release binary's version runs
+	// only on linux/amd64.
+	goos, goarch string
 }
 
 func (c checker) main(args []string, stderr io.Writer) int {
-	tag, err := parseArgs(args)
+	const usage = "usage: consumercheck [-assets DIR] [vX.Y.Z[-pre]]"
+	flags := flag.NewFlagSet("consumercheck", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	assets := flags.String("assets", "", "directory holding the tag's release assets (binaries and checksums.txt)")
+	var tag string
+	err := flags.Parse(args)
 	if err != nil {
-		fmt.Fprintf(stderr, "consumercheck: %v\nusage: consumercheck [vX.Y.Z[-pre]]\n", err)
+		err = fmt.Errorf("%w: %w", ErrUsage, err)
+	} else {
+		tag, err = parseArgs(flags.Args())
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "consumercheck: %v\n%s\n", err, usage)
 		return 2
 	}
-	if err := c.check(tag); err != nil {
+	if err := c.check(tag, *assets); err != nil {
 		fmt.Fprintf(stderr, "consumercheck: %v\n", err)
 		return 1
 	}
@@ -148,7 +169,7 @@ func newestTag(listing string) (string, error) {
 	return "", ErrNoTag
 }
 
-func (c checker) check(tag string) error {
+func (c checker) check(tag, assets string) error {
 	root, err := c.git(".", "rev-parse", "--show-toplevel")
 	if err != nil {
 		return err
@@ -241,6 +262,9 @@ func (c checker) check(tag string) error {
 			continue
 		}
 		fmt.Fprintf(c.stdout, "ok: %s\n", step.name)
+	}
+	if assets != "" {
+		failures = append(failures, c.checkAssets(assets, tag)...)
 	}
 	if len(failures) > 0 {
 		return fmt.Errorf("%w: %s\n%w", ErrCheckFailed, tag, errors.Join(failures...))
