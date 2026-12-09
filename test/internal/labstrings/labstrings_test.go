@@ -5,6 +5,8 @@
 package labstrings
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -25,6 +27,75 @@ var fixturePatterns = []Pattern{
 	{Class: ClassLabHost, Expr: regexp.MustCompile(`(?i)\b(node)-\d{2}\.example\b`), Digests: []string{Digest("node")}, Guidance: "name the role"},
 	{Class: ClassOwnerPath, Expr: regexp.MustCompile(`/Users/(example-owner)\b`), Digests: []string{Digest("example-owner")}, Guidance: "use a repository-relative path"},
 	{Class: ClassOwnerAccount, Expr: regexp.MustCompile(`(?i)\b(example-owner)\b`), Digests: []string{Digest("example-owner")}, Guidance: "name the role", YieldsTo: ClassOwnerPath},
+}
+
+// placeholderHosts are neutral host names no fleet uses; the digest tests
+// hash them, never a fleet value.
+var placeholderHosts = []string{"host-a", "host-b", "ci-runner-01", "gpu-host.internal", "luks.example.com"}
+
+// plainDigest is the unsalted hex SHA-256 of key folded to lower case: the
+// form Digest must not return.
+func plainDigest(key string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(key)))
+	return hex.EncodeToString(sum[:])
+}
+
+// TestDigest_IsTheSaltedFormula recomputes Digest independently:
+// hex(SHA-256(salt || hex(SHA-256(lower(key))))), with the salt's hex string
+// as the prefix, and proves case folding.
+func TestDigest_IsTheSaltedFormula(t *testing.T) {
+	salt, err := hex.DecodeString(digestSalt)
+	if err != nil || len(salt) != 32 {
+		t.Fatalf("digestSalt is not 32 hex-encoded bytes (%d bytes, %v)", len(salt), err)
+	}
+	for _, host := range placeholderHosts {
+		inner := sha256.Sum256([]byte(strings.ToLower(host)))
+		outer := sha256.Sum256([]byte(digestSalt + hex.EncodeToString(inner[:])))
+		want := hex.EncodeToString(outer[:])
+		if got := Digest(host); got != want {
+			t.Errorf("Digest(%q) = %s, want %s", host, got, want)
+		}
+		if got := Digest(strings.ToUpper(host)); got != want {
+			t.Errorf("Digest(%q) does not fold case", strings.ToUpper(host))
+		}
+		if got := saltedFromPlain(plainDigest(host)); got != want {
+			t.Errorf("saltedFromPlain(plain digest of %q) = %s, want %s", host, got, want)
+		}
+	}
+}
+
+// TestDigest_IsNotThePlainHash proves Digest is not the plain SHA-256 of the
+// lower-cased key, so no Digests value -- the fleet's included, which are
+// written in Digest's form -- is reversed by hashing a word list, and that no
+// fleet digest is the plain hash of a placeholder.
+func TestDigest_IsNotThePlainHash(t *testing.T) {
+	for _, host := range placeholderHosts {
+		if Digest(host) == plainDigest(host) {
+			t.Errorf("Digest(%q) is the plain SHA-256 of the key", host)
+		}
+	}
+	for i, p := range Fleet() {
+		for _, d := range p.Digests {
+			for _, host := range placeholderHosts {
+				if d == plainDigest(host) {
+					t.Errorf("fleet pattern %d carries a plain SHA-256 digest", i)
+				}
+			}
+		}
+	}
+}
+
+// TestDigest_APlaceholderPatternMatchesAtRunTime builds a pattern from the
+// digest of a placeholder at run time, and proves it reports that host and
+// no other.
+func TestDigest_APlaceholderPatternMatchesAtRunTime(t *testing.T) {
+	p := Pattern{Class: ClassLabHost, Expr: regexp.MustCompile(`(?i)\b([a-z]+)-\d{2}\b`), Digests: []string{Digest("runner")}}
+	if got := p.find("job ran on RUNNER-07"); len(got) != 1 {
+		t.Errorf("a placeholder pattern found %d matches, want 1", len(got))
+	}
+	if got := p.find("job ran on builder-07"); len(got) != 0 {
+		t.Errorf("a placeholder pattern found %d matches of another host, want 0", len(got))
+	}
 }
 
 // entriesOf turns a path-to-content map into regular-file index entries,

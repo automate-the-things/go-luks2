@@ -107,13 +107,15 @@
 // and a set of digests: the shape is a generic regexp that names no fleet
 // value (any IPv4 address, a port after a colon, a /home/<name> path
 // component, a <word>-<2 digits> host name, a bare word), and the digests are
-// the hex SHA-256 of the fleet values that shape may match. A match of the
+// the salted SHA-256 digests (Digest) of the fleet values that shape may
+// match. A match of the
 // shape is a finding only when the digest of its key is in the set. The key
 // is the shape's first submatch -- for an address, its /24 prefix, the first
 // three octets -- folded to lower case (Digest). So the gate's source and its
 // tests spell no fleet value, and fleet_test.go proves each shape with
-// synthetic values whose digests it computes. This is hygiene, not secrecy:
-// a short value's digest is brute-forced in seconds. The published scanner
+// placeholder values whose digests it computes at run time. The
+// salt (digestSalt) means a word list hashed with plain SHA-256 does not
+// reverse a digest; it is hygiene, and the salt is public. The published scanner
 // tests use documentation values, and a test in fleet_test.go requires that
 // `git archive HEAD` names no value of the set anywhere, waiver or not. A tree
 // with no pattern set refuses to scan (NoPatternsError); the releasability
@@ -174,7 +176,7 @@ type Pattern struct {
 	// key; otherwise the whole match is.
 	Expr *regexp.Regexp
 
-	// Digests are the hex SHA-256 digests (Digest) of the keys this pattern
+	// Digests are the salted hex SHA-256 digests (Digest) of the keys this pattern
 	// reports. A match of Expr whose key's digest is not listed is not a
 	// finding, so the values the gate hunts are never spelled in its source.
 	Digests []string
@@ -221,10 +223,26 @@ func mayContainLabValue(set []Pattern, content []byte) bool {
 	return false
 }
 
-// Digest returns the hex SHA-256 digest of key folded to lower case: the form
-// a Pattern's Digests are written in.
+// digestSalt salts every Digest. It is a 32-byte random value, generated once
+// with a cryptographic random source and hex encoded here. Its hex string is
+// hashed in front of the plain digest of a key, so a Digests value is not the
+// plain SHA-256 of a key, and hashing a word list no longer reverses one. It
+// never changes without every Digests value being rewritten with it.
+const digestSalt = "af56e963e7a6fe13bf1e0e737121b574992fde28710799ca0aad9330eab45099"
+
+// Digest returns the salted digest of key folded to lower case: the form a
+// Pattern's Digests are written in. It is
+// hex(SHA-256(digestSalt || hex(SHA-256(lower(key))))).
 func Digest(key string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(key)))
+	return saltedFromPlain(hex.EncodeToString(sum[:]))
+}
+
+// saltedFromPlain returns the salted digest of the key whose plain hex SHA-256
+// digest is plainHex: hex(SHA-256(digestSalt || plainHex)). It turns a plain
+// digest into a salted one without the key.
+func saltedFromPlain(plainHex string) string {
+	sum := sha256.Sum256([]byte(digestSalt + plainHex))
 	return hex.EncodeToString(sum[:])
 }
 
