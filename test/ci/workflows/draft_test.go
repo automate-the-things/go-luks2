@@ -79,6 +79,9 @@ const (
 	// integrationImageMQSkip skips integration-image on a merge_group run
 	// only when a pull_request run proved both it and integration.
 	integrationImageMQSkip = " && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,'))"
+	// coverageNeedsTerms are integration-coverage's own: it merges Race's
+	// and the shards' profiles, so it runs only on both successes.
+	coverageNeedsTerms = " && needs.test-race.result == 'success' && needs.integration.result == 'success'"
 	// publishIntegrationImageIf is the integration image's one writer's: a
 	// push or dispatch on main whose integration-image job built the image.
 	publishIntegrationImageIf = "${{ !" + cancelFunc + " && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.integration-image.result == 'success' && needs.integration-image.outputs.artifact != '' }}"
@@ -98,6 +101,14 @@ func tierCondOf(t *testing.T, id, text string) string {
 		cond = strings.Replace(cond, integrationImageMQSkip, "", 1)
 	} else if contains(mqProofJobs, id) {
 		cond = strings.Replace(cond, mqSkipTerm(id), "", 1)
+	}
+	if id == "integration-coverage" {
+		// The handover terms' status function would run it after a skipped
+		// or failed Race or Integration, so it names both successes.
+		if strings.Count(cond, coverageNeedsTerms) != 1 {
+			t.Errorf("job %s lacks %q", id, coverageNeedsTerms)
+		}
+		cond = strings.Replace(cond, coverageNeedsTerms, "", 1)
 	}
 	takes := contains(needs(t, text), "toolchain")
 	switch n := strings.Count(cond, handoverTerms); {

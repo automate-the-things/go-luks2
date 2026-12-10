@@ -713,7 +713,7 @@ func TestHostedGoCache(t *testing.T) {
 		if !strings.Contains(bblock, fmt.Sprintf("CI_GO_CACHE_MAX_MB: %d   # ", hostedGoCacheMaxMB)) {
 			t.Errorf("job %s's bound is not CI_GO_CACHE_MAX_MB %d:\n%s", id, hostedGoCacheMaxMB, bblock)
 		}
-		if !strings.Contains(sblock, hostedGoCacheSave) || !strings.Contains(sblock, hostedGoCacheKey) || !strings.Contains(sblock, "steps.gobound.outputs.save == 'true'") {
+		if !strings.Contains(sblock, hostedGoCacheSave) || !strings.Contains(sblock+"\n", hostedGoCacheKey) || !strings.Contains(sblock, "steps.gobound.outputs.save == 'true'") {
 			t.Errorf("job %s's save is not the bounded actions/cache/save under the restore's key:\n%s", id, sblock)
 		}
 		if teardown := strings.Index(j, "- name: Tear down\n"); teardown < save {

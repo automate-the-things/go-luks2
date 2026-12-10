@@ -91,15 +91,16 @@ func TestImageCachePullTakesOnlyTheBuildersImage(t *testing.T) {
 }
 
 // TestImageCacheSavePrintsTheImageID: save writes the family's image to
-// IMAGE_FILE and prints its id, which the consumers check.
+// IMAGE_FILE and prints its id, which the consumers check. The toolchain
+// family's tag needs no git checkout, so the test runs in the published tree.
 func TestImageCacheSavePrintsTheImageID(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "it.tar")
-	log, calls, err := runImageCache(t, map[string]string{"STUB_ID": "sha256:cc"}, "ci-image-cache-save", "IMAGE_FAMILY=it", "IMAGE_FILE="+file)
+	file := filepath.Join(t.TempDir(), "toolchain.tar")
+	log, calls, err := runImageCache(t, map[string]string{"STUB_ID": "sha256:cc"}, "ci-image-cache-save", "IMAGE_FAMILY=toolchain", "IMAGE_FILE="+file)
 	if err != nil || strings.TrimSpace(log) != "sha256:cc" {
 		t.Fatalf("save printed %q (%v), want the image id alone", log, err)
 	}
-	if !regexp.MustCompile(`(?m)^save -o ` + regexp.QuoteMeta(file) + ` go-luks2-ci-it:[0-9a-f]{16}$`).MatchString(calls) {
-		t.Errorf("save did not write the integration image to IMAGE_FILE:\n%s", calls)
+	if !regexp.MustCompile(`(?m)^save -o ` + regexp.QuoteMeta(file) + ` go-luks2-toolchain:[0-9a-f]{16}$`).MatchString(calls) {
+		t.Errorf("save did not write the toolchain image to IMAGE_FILE:\n%s", calls)
 	}
 	if _, _, err := runImageCache(t, map[string]string{"STUB_ID": "sha256:cc"}, "ci-image-cache-save"); err == nil {
 		t.Error("save without IMAGE_FILE succeeded")
