@@ -55,7 +55,9 @@
 # CUSTOMIZE (go-luks2): the script is .github/scripts/ci-budget.py, not
 # scripts/ci-budget.py. This repository has no scripts/ directory (the public
 # release ships no scripts, #211; TestApkIndexSumBeforeTheImageName), and
-# .github/scripts/ holds the workflows' own Python. ci-budget.yml and
+# .github/scripts/ holds the workflows' own Python. The copy has no `#!`
+# line and no exec bit (the releasability gate refuses any file that opens
+# with #!); this file runs it as `python3 -I`. ci-budget.yml and
 # ci-budget.py are stripped at publish (DefaultStripAtPublish).
 name: CI Budget
 

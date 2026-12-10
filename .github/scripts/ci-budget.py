@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """ci-budget.py v1: the CI time budget of one repository (ci-budget-template v1).
 
 A pull request's CI completes in under 30 minutes. What a repository controls,
