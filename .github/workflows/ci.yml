@@ -3277,9 +3277,10 @@ jobs:
 
       # Ruling 901: the image this job built carries no private address in
       # its history or config, on a pool runner.
+      # CUSTOMIZE (go-luks2): this job builds the integration image alone.
       - name: Check the images carry no private address
         if: ${{ !cancelled() && env.IT_BUILT == 'true' && runner.environment != 'github-hosted' }}
-        run: make ci-image-history IMAGES="$IT_IMAGE"   # CUSTOMIZE (go-luks2): this job builds the integration image alone
+        run: make ci-image-history IMAGES="$IT_IMAGE"
 
       - name: Hand the integration image to the run's jobs
         id: save
