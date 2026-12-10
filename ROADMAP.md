@@ -54,7 +54,7 @@ Shipped features, with the release or closing issues that shipped them.
 
 ## Later
 
-No planned feature. SPEC.md lists none.
+- **public-surface-stability** — exported API, CLI and token types listed with versions; additive-only from the platform's version 1 freeze; guarded by the API gate, the interop matrix and golden headers — [docs/SPEC.md](docs/SPEC.md#features) — open
 
 ## Future
 

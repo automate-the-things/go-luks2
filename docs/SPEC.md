@@ -87,6 +87,7 @@ Status is one of shipped, in progress, planned or future.
 | release | in progress | Publish the project to its public mirror as the archive export of a signed, annotated release tag; the published tree carries no fleet value and no internal-only file; versions follow the [versioning policy](README.md#versioning-policy). The public release is a release candidate, published to the public mirror only (owner decision on #533). See [Release criteria](#release-criteria). Row issue #533. | [docs/release/](release/) |
 | integrity | future | Format and activate a LUKS2 volume with an authenticated segment, dm-crypt authenticated encryption over dm-integrity as cryptsetup writes it, so a modified or replayed sector fails to read instead of returning altered data. The integrity key is held and handed to the kernel exactly as the volume key is. Interop with cryptsetup runs both ways, and FIPS mode admits only approved authenticated modes. | none |
 | online-key-rotation | future | Replace a volume's key while the volume stays open and mounted: data is re-encrypted in place under the new key, the operation resumes after an interruption or a crash with no data loss, and every keyslot ends bound to the new key. The on-disk reencryption state is cryptsetup's, so either tool resumes what the other started. | none |
+| public-surface-stability | planned | Every public surface is listed with its version: the exported API of `pkg/luks2`, `pkg/dmcrypt`, `pkg/keyprovider`, `pkg/loop`, `pkg/filesystem` and `pkg/wipe` (semantic versioning), the `luks2` command's verbs, flags and output, and the token types this library writes into a header. The on-disk format is cryptsetup's and is never versioned here. Until the platform's version 1 release-candidate freeze any surface may change with no compatibility or migration code. From the freeze: no removal or incompatible change within a major version, additive change only, a deprecation period stated in the release notes, and an upgrade from the previous release tested in CI. Guards, each failing the build on an incompatible change: the exported-API gate (`make api-diff`, today over `pkg/luks2`, extended to every public package), the two-way cryptsetup interop matrix, and golden headers written by earlier releases that the current code opens. | none |
 | maintenance | standing | Dependency updates (Dependabot and manual) and CI-configuration changes (`ci.yml` template adoptions, workflow fixes) are worked on `row/564-maintenance` and land as pull requests from that branch, so no such change sits on a branch outside a row. The row stays open and carries no dev-complete milestone, so it never gates a release. [#564](../../issues/564). | none |
 
 ## Interfaces
@@ -115,8 +116,9 @@ Dev complete:
 
 - Every feature row in [Features](#features) is shipped, apart from release,
   whose publish steps are the second list, the standing maintenance row,
-  which never gates a release, and the future rows, which belong to no
-  milestone. Done.
+  which never gates a release, the future rows, which belong to no
+  milestone, and public-surface-stability, which closes at the platform's
+  version 1 freeze. Done.
 - Every seam row that a consumer's SPEC names on go-luks2 is shipped on
   go-luks2's side: the API, named here, and its tests. Today that is go-xkms's
   `luks` feature row, the direct consumer, and go-trusted-platform's `luks`
