@@ -22,9 +22,11 @@
 package integrity
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
@@ -116,6 +118,42 @@ func Select(encryption, integrityType string, cipherKeyBytes int, mode fips.Mode
 			"%s with %s integrity and a %d-byte cipher key; supported: %s", encryption, integrityType, cipherKeyBytes, supported())}
 	}
 	return admit(e, cipherKeyBytes, mode)
+}
+
+// DataFormatter formats and wipes the data area of a freshly formatted
+// authenticated volume: volume is a *luks2.Volume and key a *luks2.Key. The
+// arguments are typed any because pkg/luks2 imports this package and the
+// formatter lives in pkg/dmcrypt, which imports pkg/luks2.
+type DataFormatter func(ctx context.Context, volume, key any) error
+
+var dataFormatter atomic.Pointer[DataFormatter]
+
+// SetDataFormatter registers f as the data formatter and returns the one it
+// replaces (nil if none). pkg/dmcrypt registers itself from init; tests swap
+// in fakes and restore the previous one.
+func SetDataFormatter(f DataFormatter) (previous DataFormatter) {
+	var p *DataFormatter
+	if f != nil {
+		p = &f
+	}
+	if old := dataFormatter.Swap(p); old != nil {
+		return *old
+	}
+	return nil
+}
+
+// HasDataFormatter reports whether a data formatter is registered.
+func HasDataFormatter() bool { return dataFormatter.Load() != nil }
+
+// FormatData runs the registered data formatter. With none registered it is
+// ErrUnsupported: the volume header is written but no data area formatted.
+func FormatData(ctx context.Context, volume, key any) error {
+	f := dataFormatter.Load()
+	if f == nil {
+		return &errs.Error{Kind: device.ErrUnsupported,
+			Detail: "no integrity data formatter is registered; import pkg/dmcrypt"}
+	}
+	return (*f)(ctx, volume, key)
 }
 
 // FromSegment resolves the combination an existing segment declares, for a
