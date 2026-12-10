@@ -179,17 +179,27 @@ func reencryptVerificationMetadata(m *header.Metadata, s *header.ReencryptState)
 	if ks == nil || ks.Area == nil {
 		return nil, bad("reencrypt keyslot %s has no area", s.KeyslotID)
 	}
-	if s.Keyslot.Resilience != header.ReencryptResilienceChecksum || ks.Area.Type != header.ReencryptResilienceChecksum {
-		return nil, reencryptUnsupported("%s resilience is not supported; only checksum is", s.Keyslot.Resilience)
+	switch s.Keyslot.Resilience {
+	case header.ReencryptResilienceChecksum, header.ReencryptResilienceJournal, header.ReencryptResilienceNone:
+	default:
+		return nil, reencryptUnsupported("%s resilience is not supported; only checksum, journal and none are", s.Keyslot.Resilience)
 	}
-	// reenc_keyslot_serialize, j_checksum: mode, direction, area type,
-	// offset, size, hash, sector_size.
-	for _, err := range []error{str(s.Keyslot.Mode), str(s.Keyslot.Direction), str(ks.Area.Type), u64(ks.Area.Offset), u64(ks.Area.Size), str(s.Keyslot.Hash)} {
+	if ks.Area.Type != s.Keyslot.Resilience {
+		return nil, bad("reencrypt keyslot area type %q for %s resilience", ks.Area.Type, s.Keyslot.Resilience)
+	}
+	// reenc_keyslot_serialize: j_journal (journal and none) is mode,
+	// direction, area type, offset, size; j_checksum adds hash, sector_size.
+	for _, err := range []error{str(s.Keyslot.Mode), str(s.Keyslot.Direction), str(ks.Area.Type), u64(ks.Area.Offset), u64(ks.Area.Size)} {
 		if err != nil {
 			return nil, err
 		}
 	}
-	b = binary.BigEndian.AppendUint32(b, s.Keyslot.SectorSize)
+	if s.Keyslot.Resilience == header.ReencryptResilienceChecksum {
+		if err := str(s.Keyslot.Hash); err != nil {
+			return nil, err
+		}
+		b = binary.BigEndian.AppendUint32(b, s.Keyslot.SectorSize)
+	}
 
 	// backup_segments_serialize: previous, final, then moved when present.
 	for _, id := range []string{s.BackupPrevious, s.BackupFinal, s.BackupMoved} {
