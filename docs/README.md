@@ -29,6 +29,7 @@ feature table every folder below is a row of, interfaces and release criteria.
 | [fips](fips/) | FIPS 140-3 mode, SHA-1 handling, `MigrateToFIPS` |
 | [cryptsetup-interop](cryptsetup-interop/) | Compatibility policy, the two-way interop matrix |
 | [release](release/) | Publishing to the public mirror: what the archive export strips and the releasability rule (one reference page) |
+| [keyslot-parameters](keyslot-parameters/) | Keyslot cipher and digest as LUKS2 format parameters (planned) |
 
 [reference/](reference/README.md) is not a feature folder: it holds the
 standards the code implements, copied from their publishers where the licence
