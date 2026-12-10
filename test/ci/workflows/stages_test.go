@@ -568,8 +568,12 @@ func TestImageAndIntegrationJobsUseNoRunnerToolchain(t *testing.T) {
 		if strings.Contains(j, "apt-get") {
 			t.Errorf("%s installs a tool on the runner; the image carries it", name)
 		}
-		// Forge credentials, then LAN addresses, are masked before any other step; then stale stacks are reaped.
-		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 3)
+		// Forge credentials, then LAN addresses, are masked before any other step; then stale stacks
+		// are reaped. A hosted job frees its disk in the background (v1.86.0) just before the reap.
+		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 4)
+		if len(named) > 2 && named[2][1] == "Free the hosted runner's disk in the background (v1.86.0)" {
+			named = append(named[:2], named[3:]...)
+		}
 		if len(named) < 3 || named[0][1] != "Mask the forge credentials" || named[1][1] != "Mask the LAN addresses" || named[2][1] != "Reap stale CI stacks" {
 			t.Errorf("%s does not start by masking the credentials and the LAN addresses, then reaping: %v", name, named)
 		}
