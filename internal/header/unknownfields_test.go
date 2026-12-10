@@ -20,8 +20,8 @@ func intPtr(i int) *int { return &i }
 const realSystemdFIDO2Token = `{
 	"type": "systemd-fido2",
 	"keyslots": ["1"],
-	"fido2-credential": "H8Dr2V30mX4ofJ9PCM69PhtnL3abgvQJm/z99FurO9LnG7z4Pd9dlqfilOBwexlvqEe/Nju9bE2O/IJarDVRgw==",
-	"fido2-salt": "0VzT3vYlabI+BXN0Pn1FiYmp66CPmZ3mxKtVeH1ByQs=",
+	"fido2-credential": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+	"fido2-salt": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
 	"fido2-rp": "io.systemd.cryptsetup",
 	"fido2-clientPin-required": true,
 	"fido2-up-required": true,
@@ -465,8 +465,8 @@ func TestFIDO2TokenMatchesWhatSystemdWrites(t *testing.T) {
 	token := Token{
 		Type:                   TokenTypeSystemdFIDO2,
 		Keyslots:               []string{"1"},
-		FIDO2Credential:        "H8Dr2V30mX4ofJ9PCM69PhtnL3abgvQJm/z99FurO9LnG7z4Pd9dlqfilOBwexlvqEe/Nju9bE2O/IJarDVRgw==",
-		FIDO2Salt:              "0VzT3vYlabI+BXN0Pn1FiYmp66CPmZ3mxKtVeH1ByQs=",
+		FIDO2Credential:        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+		FIDO2Salt:              "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
 		FIDO2RP:                "io.systemd.cryptsetup",
 		FIDO2ClientPinRequired: boolPtr(true),
 		FIDO2UPRequired:        boolPtr(true),
