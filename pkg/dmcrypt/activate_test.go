@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -894,6 +895,217 @@ func TestDeactivateClosesAMappingThatIsOpen(t *testing.T) {
 	}
 	if len(fake.removed) != 1 || fake.removed[0] != "open-mapping" {
 		t.Fatalf("the open mapping was not removed; removals were %v", fake.removed)
+	}
+}
+
+// TestDeactivateRemovesTheIntegrityDeviceAfterTheCryptMapping: an
+// authenticated mapping goes crypt first, then <name>_dif; a _dif device of
+// another UUID is not ours and stays.
+func TestDeactivateRemovesTheIntegrityDeviceAfterTheCryptMapping(t *testing.T) {
+	fake := newFakeDeviceMapper()
+	fake.targets["auth"] = mappingUUID("0011-2233", "auth")
+	fake.targets["auth_dif"] = integrityUUID("0011-2233", "auth")
+	fake.install(t)
+
+	if err := Deactivate(context.Background(), "auth"); err != nil {
+		t.Fatalf("Deactivate = %v", err)
+	}
+	if want := []string{"auth", "auth_dif"}; !slices.Equal(fake.removed, want) {
+		t.Fatalf("removed %v, want %v", fake.removed, want)
+	}
+
+	fake = newFakeDeviceMapper()
+	fake.targets["other"] = mappingUUID("0011-2233", "other")
+	fake.targets["other_dif"] = "CRYPT-SUBDEV-ffff-other_dif"
+	fake.install(t)
+	if err := Deactivate(context.Background(), "other"); err != nil {
+		t.Fatalf("Deactivate = %v", err)
+	}
+	if want := []string{"other"}; !slices.Equal(fake.removed, want) {
+		t.Fatalf("removed %v, want %v (a _dif device of another UUID stays)", fake.removed, want)
+	}
+}
+
+// TestDeactivateReportsAnIntegrityDeviceThatWillNotGo: a _dif device that
+// cannot be removed is reported live, never dropped silently.
+func TestDeactivateReportsAnIntegrityDeviceThatWillNotGo(t *testing.T) {
+	fake := newFakeDeviceMapper()
+	fake.targets["auth"] = mappingUUID("0011-2233", "auth")
+	fake.targets["auth_dif"] = integrityUUID("0011-2233", "auth")
+	fake.install(t)
+	remove := sys.remove
+	sys.remove = func(name string) error {
+		if name == "auth_dif" {
+			return unix.EIO
+		}
+		return remove(name)
+	}
+
+	if err := Deactivate(context.Background(), "auth"); !errors.Is(err, ErrStillLive) {
+		t.Fatalf("Deactivate = %v, want ErrStillLive", err)
+	}
+}
+
+// integrityTestTarget is testTarget for an hmac(sha256) segment: 1 MiB
+// at sector 32768 of device 7:3.
+func integrityTestTarget() *luks2.Target {
+	return &luks2.Target{
+		Major: 7, Minor: 3,
+		Offset: 32768 * 512, Length: 1048576,
+		Cipher: "aes-xts-plain64", KeySize: 512,
+		IVOffset: 0, SectorSize: 512,
+		Integrity: &luks2.TargetIntegrity{TagBytes: 32, Cipher: "capi:authenc(hmac(sha256),xts(aes))-plain64", Arg: "integrity:32:aead"},
+	}
+}
+
+// testIntegritySuperblock is a dm-integrity superblock: version 5, a
+// 32-byte tag, 512-byte blocks, fix_padding, 1896 data sectors.
+func testIntegritySuperblock() []byte {
+	b := make([]byte, dmpkg.IntegritySuperblockSize)
+	copy(b, "integrt\x00")
+	b[8] = 5
+	b[10] = 32
+	b[16], b[17] = 0x68, 0x07 // 1896
+	b[24] = dmpkg.IntegrityFlagFixedPadding
+	return b
+}
+
+func TestIntegritySuperblockChecksTheSegment(t *testing.T) {
+	fake := newFakeDeviceMapper()
+	fake.superblock = testIntegritySuperblock()
+	fake.install(t)
+
+	sb, err := integritySuperblock("/dev/vol", integrityTestTarget())
+	if err != nil {
+		t.Fatalf("integritySuperblock = %v", err)
+	}
+	if sb.ProvidedDataSectors != 1896 {
+		t.Fatalf("provided data sectors = %d, want 1896", sb.ProvidedDataSectors)
+	}
+	if want := []uint64{unix.Mkdev(7, 3), 32768 * 512}; !slices.Equal(fake.superblockRead, want) {
+		t.Fatalf("read %v, want device and offset %v", fake.superblockRead, want)
+	}
+
+	cases := map[string]func(*fakeDeviceMapper, *luks2.Target){
+		"read failure": func(f *fakeDeviceMapper, _ *luks2.Target) { f.superblockErr = unix.EIO },
+		"bad magic":    func(f *fakeDeviceMapper, _ *luks2.Target) { f.superblock[0] = 'X' },
+		"tag mismatch": func(_ *fakeDeviceMapper, tg *luks2.Target) { tg.Integrity.TagBytes = 64 },
+		"block size":   func(_ *fakeDeviceMapper, tg *luks2.Target) { tg.SectorSize = 4096 },
+		"past segment": func(_ *fakeDeviceMapper, tg *luks2.Target) { tg.Length = 1895 * 512 },
+	}
+	for name, apply := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeDeviceMapper()
+			f.superblock = testIntegritySuperblock()
+			f.install(t)
+			target := integrityTestTarget()
+			apply(f, target)
+			if _, err := integritySuperblock("/dev/vol", target); err == nil {
+				t.Fatal("integritySuperblock accepted it")
+			}
+		})
+	}
+}
+
+// TestActivateIntegrityTargetStacksCryptOverDif: <name>_dif is created and
+// loaded first, then <name> maps dm-crypt over it at offset 0 with the
+// authenticated cipher and its integrity argument; the key goes whole.
+func TestActivateIntegrityTargetStacksCryptOverDif(t *testing.T) {
+	fake := newFakeDeviceMapper()
+	fake.superblock = testIntegritySuperblock()
+	fake.install(t)
+	(&fakeKeyring{}).install(t)
+
+	target := integrityTestTarget()
+	target.Flags = []string{"allow_discards"}
+	sb, err := integritySuperblock("/dev/vol", target)
+	if err != nil {
+		t.Fatalf("integritySuperblock = %v", err)
+	}
+	const name = "auth"
+	uuid, difUUID := mappingUUID("0011", name), integrityUUID("0011", name)
+	m, err := activateIntegrityTarget(context.Background(), name, uuid, difUUID, target, sb, testKey(t, make([]byte, 64)))
+	if err != nil {
+		t.Fatalf("activateIntegrityTarget = %v", err)
+	}
+	if want := []string{"auth_dif", "auth"}; !slices.Equal(fake.created, want) {
+		t.Fatalf("created %v, want %v", fake.created, want)
+	}
+	if fake.targets["auth_dif"] != difUUID || m.UUID != uuid {
+		t.Fatalf("uuids %q %q, want %q %q", fake.targets["auth_dif"], m.UUID, difUUID, uuid)
+	}
+	wantDif := dmpkg.IntegrityTable{Length: 1896, BackendDevice: "7:3", BackendOffset: 32768, TagBytes: 32,
+		BlockSize: 512, AllowDiscards: true, FixPadding: true}
+	if got := fake.integrityLoaded["auth_dif"]; got != wantDif {
+		t.Fatalf("dm-integrity table %+v, want %+v", got, wantDif)
+	}
+	difNo := fake.devNos["auth_dif"]
+	crypt := fake.cryptTable(t)
+	if crypt.BackendDevice != fmt.Sprintf("%d:%d", unix.Major(difNo), unix.Minor(difNo)) || crypt.BackendOffset != 0 {
+		t.Errorf("dm-crypt over %s+%d, want the _dif device at 0", crypt.BackendDevice, crypt.BackendOffset)
+	}
+	if crypt.Length != 1896*512 || crypt.Encryption != target.Integrity.Cipher {
+		t.Errorf("dm-crypt length %d cipher %q", crypt.Length, crypt.Encryption)
+	}
+	if want := []string{"allow_discards", "integrity:32:aead"}; !slices.Equal(crypt.Flags, want) {
+		t.Errorf("dm-crypt flags %q, want %q", crypt.Flags, want)
+	}
+	if !strings.HasPrefix(crypt.KeyID, ":64:") {
+		t.Errorf("key id %q does not hand the whole 64-byte key", crypt.KeyID)
+	}
+	if len(target.Flags) != 1 {
+		t.Errorf("the caller's Target flags were changed: %q", target.Flags)
+	}
+}
+
+// TestActivateIntegrityTargetLeavesNothingOnFailure: a failure at the
+// dm-integrity load, or at the dm-crypt layer above it, removes both.
+func TestActivateIntegrityTargetLeavesNothingOnFailure(t *testing.T) {
+	cases := map[string]func(*fakeDeviceMapper){
+		"integrity load": func(f *fakeDeviceMapper) { f.integrityLoadErr = unix.EINVAL },
+		"crypt load":     func(f *fakeDeviceMapper) { f.loadErr = unix.EINVAL },
+		"crypt ready":    func(f *fakeDeviceMapper) { f.readyErr = unix.ETIMEDOUT },
+		"resume":         func(f *fakeDeviceMapper) { f.resumeErr = unix.EINVAL },
+	}
+	for name, apply := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeDeviceMapper()
+			fake.superblock = testIntegritySuperblock()
+			fake.install(t)
+			(&fakeKeyring{}).install(t)
+			recordRetryWaits(t)
+			apply(fake)
+
+			target := integrityTestTarget()
+			sb, err := integritySuperblock("/dev/vol", target)
+			if err != nil {
+				t.Fatalf("integritySuperblock = %v", err)
+			}
+			_, err = activateIntegrityTarget(context.Background(), "auth", mappingUUID("0011", "auth"), integrityUUID("0011", "auth"),
+				target, sb, testKey(t, make([]byte, 64)))
+			if err == nil {
+				t.Fatal("activateIntegrityTarget reported success")
+			}
+			if errors.Is(err, ErrStillLive) {
+				t.Fatalf("the rollback did not confirm the removal: %v", err)
+			}
+			if live := fake.live(); len(live) != 0 {
+				t.Fatalf("mappings left live after the failure: %v", live)
+			}
+		})
+	}
+
+	fake := newFakeDeviceMapper()
+	fake.targets["auth_dif"] = "CRYPT-SUBDEV-someone-else"
+	fake.install(t)
+	target := integrityTestTarget()
+	_, err := activateIntegrityTarget(context.Background(), "auth", mappingUUID("0011", "auth"), integrityUUID("0011", "auth"),
+		target, dmpkg.IntegritySuperblock{ProvidedDataSectors: 8}, testKey(t, make([]byte, 64)))
+	if !errors.Is(err, ErrActive) {
+		t.Fatalf("a _dif name in use = %v, want ErrActive", err)
+	}
+	if len(fake.removed) != 0 {
+		t.Fatalf("a lost create race removed %v", fake.removed)
 	}
 }
 
