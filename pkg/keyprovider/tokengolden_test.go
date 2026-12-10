@@ -23,8 +23,8 @@ import (
 func TestTokenGoldenSystemdFIDO2(t *testing.T) {
 	token := fido2Token(FIDO2Params{
 		RelyingParty:     "io.systemd.cryptsetup",
-		CredentialID:     []byte("fixed-credential-id-0123456789"),
-		Salt:             []byte("fixed-salt-0123456789abcdef0123"),
+		CredentialID:     bytes.Repeat([]byte{0x00}, 30),
+		Salt:             bytes.Repeat([]byte{0xff}, 30),
 		UserPresence:     true,
 		UserVerification: false,
 		ClientPIN:        true,

@@ -1,1 +1,1 @@
-{"type":"systemd-fido2","keyslots":["0"],"fido2-credential":"Zml4ZWQtY3JlZGVudGlhbC1pZC0wMTIzNDU2Nzg5","fido2-salt":"Zml4ZWQtc2FsdC0wMTIzNDU2Nzg5YWJjZGVmMDEyMw==","fido2-rp":"io.systemd.cryptsetup","fido2-clientPin-required":true,"fido2-up-required":true,"fido2-uv-required":false}
+{"type":"systemd-fido2","keyslots":["0"],"fido2-credential":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","fido2-salt":"////////////////////////////////////////","fido2-rp":"io.systemd.cryptsetup","fido2-clientPin-required":true,"fido2-up-required":true,"fido2-uv-required":false}
