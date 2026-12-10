@@ -13,3 +13,12 @@
   `<name>_dif`. `luks2.Target` gains an `Integrity` field. Combinations
   outside the supported set, and `aead` in FIPS mode, are still refused at
   unlock.
+- **Formatting authenticated volumes that cryptsetup opens (#597).**
+  `luks2.FormatParams` gains an `Integrity` field and `luks2 create` an
+  `--integrity <type>` flag (`hmac-sha256`, `hmac-sha512`; block devices
+  only). The volume key is the cipher key followed by the integrity key; the
+  segment carries the `integrity` member as cryptsetup 2.7 writes it. After
+  the header, the kernel writes the dm-integrity superblock and zeros are
+  written through the stacked mapping so every sector carries a valid tag.
+  Unknown combinations are refused with `ErrUnsupported`, and non-approved
+  ones in FIPS mode with `ErrFIPSNotApproved`, before the device is opened.
