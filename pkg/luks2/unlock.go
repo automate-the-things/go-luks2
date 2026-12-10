@@ -56,13 +56,9 @@ func statBlockDeviceOf(f *os.File) (uint64, error) {
 	return uint64(st.Rdev), nil //nolint:unconvert // Rdev is not uint64 on every GOARCH
 }
 
-// activationSegment returns the one segment a mapping is built from; a header activates only with exactly one segment, a crypt segment.
-func activationSegment(metadata *header.Metadata) (string, *header.Segment, error) {
-	return activationSegmentWithFIPS(metadata, fips.Probe)
-}
-
-// activationSegmentWithFIPS is activationSegment with the FIPS mode probe
-// injected, so both modes are tested in one process.
+// activationSegmentWithFIPS returns the one segment a mapping is built from; a
+// header activates only with exactly one segment, a crypt segment. fipsMode is
+// the volume's FIPS seam, so both modes are tested in one process.
 func activationSegmentWithFIPS(metadata *header.Metadata, fipsMode func() fips.Mode) (string, *header.Segment, error) {
 	if len(metadata.Segments) != 1 {
 		return "", nil, &errs.Error{Kind: ErrUnsupported,
