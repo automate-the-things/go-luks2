@@ -9,7 +9,11 @@ package interop_test
 import (
 	"context"
 	"crypto"
+	"crypto/pbkdf2"
+	"encoding/base64"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -169,12 +173,18 @@ func TestMigrationDigestParameter(t *testing.T) {
 	requireCryptsetupDeclared(t)
 	defer parallel(t)()
 
-	// A PBKDF2-SHA1 keyslot and digest are not FIPS-approved, so the
-	// migration rewrites both, at the hash MigrateParams.KDF names.
+	// A PBKDF2-SHA1 digest is not FIPS-approved, so the migration rewrites
+	// it, at the hash MigrateParams.KDF names. cryptsetup formats at its
+	// defaults and the test rewrites digest 0 as PBKDF2-SHA1 over the volume
+	// key, so the fixture needs no SHA-1 support from the host's cryptsetup.
 	loop, _ := activationLoop(t, "matrix.img", 96, nil)
 	args := append([]string{"luksFormat", "--type", "luks2", "--key-file", matrixKeyFile(t, []byte(matrixPassphrase))}, matrixCheap...)
-	if out, ok := cryptsetupWithStdin(t, "", append(args, "--hash", "sha1", loop)...); !ok {
-		t.Skipf("this host's cryptsetup cannot format a LUKS2 volume with --hash sha1, which the migration test needs:\n%s", out)
+	if out, ok := cryptsetupWithStdin(t, "", append(args, loop)...); !ok {
+		t.Fatalf("cryptsetup luksFormat failed:\n%s", out)
+	}
+	rewriteDigestAsSHA1(t, loop)
+	if !csOpens(t, loop, []byte(matrixPassphrase)) {
+		t.Fatal("cryptsetup open --test-passphrase refuses the PBKDF2-SHA1 digest fixture")
 	}
 
 	ctx := context.Background()
@@ -216,4 +226,52 @@ func TestMigrationDigestParameter(t *testing.T) {
 	if !csOpens(t, loop, []byte(matrixPassphrase)) {
 		t.Fatal("cryptsetup open --test-passphrase refuses the migrated volume")
 	}
+}
+
+// rewriteDigestAsSHA1 rewrites digest 0 of the cryptsetup volume on device as
+// a PBKDF2-SHA1 digest over its volume key, which cryptsetup dumps.
+func rewriteDigestAsSHA1(t *testing.T, device string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vk")
+	if out, ok := cryptsetupWithStdin(t, matrixPassphrase, "luksDump", "--dump-volume-key",
+		"--volume-key-file", path, "--batch-mode", device); !ok {
+		t.Fatalf("cryptsetup luksDump --dump-volume-key failed:\n%s", out)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("opening the volume key directory: %v", err)
+	}
+	defer func() { _ = root.Close() }()
+	key, err := root.ReadFile("vk")
+	if err != nil {
+		t.Fatalf("reading the dumped volume key: %v", err)
+	}
+	defer clear(key)
+	if err := root.Remove("vk"); err != nil {
+		t.Fatalf("removing the dumped volume key: %v", err)
+	}
+
+	hdr, metadata, err := harness.ReadHeader(device)
+	if err != nil {
+		t.Fatalf("ReadHeader: %v", err)
+	}
+	digest, ok := metadata.Digests["0"]
+	if !ok {
+		t.Fatal("the cryptsetup volume has no digest 0")
+	}
+	salt, err := base64.StdEncoding.DecodeString(digest.Salt)
+	if err != nil {
+		t.Fatalf("digest salt: %v", err)
+	}
+	const iterations = 1000
+	sum, err := pbkdf2.Key(crypto.SHA1.New, string(key), salt, iterations, crypto.SHA1.Size())
+	if err != nil {
+		t.Fatalf("deriving the sha1 digest: %v", err)
+	}
+	digest.Hash, digest.Iterations = "sha1", iterations
+	digest.Digest = base64.StdEncoding.EncodeToString(sum)
+	hdr.SequenceID++
+	writeRawMetadata(t, device, hdr, metadata)
 }
