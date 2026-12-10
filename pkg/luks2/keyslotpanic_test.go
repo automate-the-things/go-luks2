@@ -54,7 +54,7 @@ func TestMalformedKeyslotIsRefusedNotPanicked(t *testing.T) {
 			keyslot := cloneKeyslot(good)
 			tc.mutate(keyslot)
 
-			key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, testVolumeSys())
+			key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, metadata.Segments, testVolumeSys())
 			if err == nil {
 				mustDestroy(t, key)
 				t.Fatal("unlockKeyslot accepted a malformed keyslot")
@@ -218,7 +218,7 @@ func TestUnlockKeyslotRefusesANonSectorArea(t *testing.T) {
 		t.Fatalf("fixture precondition: %d bytes of AF material is a whole number of sectors", afBytes)
 	}
 
-	key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, testVolumeSys())
+	key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, metadata.Segments, testVolumeSys())
 	if err == nil {
 		mustDestroy(t, key)
 		t.Fatal("unlockKeyslot accepted an area that is not a whole number of sectors")

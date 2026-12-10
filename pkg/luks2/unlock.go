@@ -132,22 +132,22 @@ func segmentTargetIntegrity(segment *header.Segment, keyBytes int, mode fips.Mod
 }
 
 // unlockKeyslot unlocks keyslotID with the passphrase and returns the master key in protected memory; every intermediate secret is destroyed on every path.
-func unlockKeyslot(ctx context.Context, device string, keyslotID string, passphrase []byte, keyslot *header.Keyslot, digests map[string]*header.Digest, sys volumeSys) (enclave.ByteAccess, error) {
+func unlockKeyslot(ctx context.Context, device string, keyslotID string, passphrase []byte, keyslot *header.Keyslot, digests map[string]*header.Digest, segments map[string]*header.Segment, sys volumeSys) (enclave.ByteAccess, error) {
 	f, err := openDevice("read the keyslot area", device, os.O_RDONLY, sys)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
-	return unlockKeyslotFrom(ctx, f, keyslotID, passphrase, keyslot, digests, sys)
+	return unlockKeyslotFrom(ctx, f, keyslotID, passphrase, keyslot, digests, segments, sys)
 }
 
 // unlockKeyslotFrom is unlockKeyslot reading the keyslot area through dev, a
 // descriptor the caller already holds -- the locked one, for a keyslot operation
 // pinned to the device it locked (A10).
-func unlockKeyslotFrom(ctx context.Context, dev io.ReaderAt, keyslotID string, passphrase []byte, keyslot *header.Keyslot, digests map[string]*header.Digest, sys volumeSys) (enclave.ByteAccess, error) {
+func unlockKeyslotFrom(ctx context.Context, dev io.ReaderAt, keyslotID string, passphrase []byte, keyslot *header.Keyslot, digests map[string]*header.Digest, segments map[string]*header.Segment, sys volumeSys) (enclave.ByteAccess, error) {
 	// screenKeyslot makes every passphrase-free rejection, shared with the removal guard; applied here too for constructed keyslots.
-	plan, err := screenKeyslot(keyslotID, keyslot, digests, sys.fipsMode)
+	plan, err := screenKeyslot(keyslotID, keyslot, digests, segments, sys.fipsMode)
 	if err != nil {
 		return nil, err
 	}
