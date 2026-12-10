@@ -1167,7 +1167,7 @@ func TestCompatLibraryFormats(t *testing.T) {
 	}
 }
 
-func TestCompatIntegrityVolumeIsRefusedForActivation(t *testing.T) {
+func TestCompatIntegrityVolumeOpensOverDmIntegrity(t *testing.T) {
 	requireCryptsetupDeclared(t)
 	for _, tc := range []struct {
 		name    string
@@ -1179,37 +1179,61 @@ func TestCompatIntegrityVolumeIsRefusedForActivation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			defer parallel(t)()
 
+			// --integrity-no-wipe leaves the tags unset, so only sectors
+			// written through a mapping read back; both sides read only
+			// what the other wrote.
 			loop := csVolume(t, "--integrity", "hmac-sha256", "--integrity-no-wipe", "--key-size", tc.keyBits)
-			before := deviceDigest(t, loop, 16<<20)
+			if err := harness.TestKey(loop, []byte(matrixPassphrase)); err != nil {
+				t.Fatalf("TestKey on an integrity volume: %v", err)
+			}
+
+			theirs := randomPattern(t)
+			cs := csMapping(t, loop, []byte(matrixPassphrase))
+			mappingRegions(t, cs, theirs)
+			csCrypt, csDif := dmTable(t, cs), dmTable(t, cs+"_dif")
+			csClose(t, cs)
+
 			name := runVolume(t, matrixName("matrix-integrity"))
 			t.Cleanup(func() { releaseVolume(t, name) })
-			if err := Unlock(loop, []byte(matrixPassphrase), name); !errors.Is(err, luks2.ErrUnsupported) {
-				t.Fatalf("Unlock of an integrity volume = %v, want ErrUnsupported", err)
+			if err := Unlock(loop, []byte(matrixPassphrase), name); err != nil {
+				t.Fatalf("Unlock of an integrity volume: %v", err)
 			}
-			if IsUnlocked(name) {
-				t.Fatal("a mapping exists after the refused Unlock")
+			if !bytes.Equal(mappingRegions(t, name, nil), theirs) {
+				t.Fatal("go-luks2's mapping reads other bytes than cryptsetup's mapping wrote")
 			}
-			if deviceDigest(t, loop, 16<<20) != before {
-				t.Fatal("the refused Unlock changed the device")
-			}
-
-			// Volume.Unlock refuses the integrity segment before it reads a
-			// keyslot (integrity is not supported), so key recovery -- TestKey and the
-			// existing credential of AddKey -- is refused for either key size.
-			if err := harness.TestKey(loop, []byte(matrixPassphrase)); !errors.Is(err, luks2.ErrUnsupported) {
-				t.Fatalf("TestKey on an integrity volume = %v, want ErrUnsupported", err)
-			}
-			if err := AddKey(loop, []byte(matrixPassphrase), []byte(matrixNew), matrixAddKeyOptions); !errors.Is(err, luks2.ErrUnsupported) {
-				t.Fatalf("AddKey on an integrity volume = %v, want ErrUnsupported", err)
-			}
-			if deviceDigest(t, loop, 16<<20) != before {
-				t.Fatal("a refused AddKey changed the device")
+			ourCrypt, ourDif := dmTable(t, name), dmTable(t, name+"_dif")
+			mine := randomPattern(t)
+			mappingRegions(t, name, mine)
+			releaseVolume(t, name)
+			if mappingExists(name) || mappingExists(name+"_dif") {
+				t.Fatal("a mapping is left after the close")
 			}
 
-			theirs := csMapping(t, loop, []byte(matrixPassphrase))
-			csClose(t, theirs)
+			if ourDif != csDif {
+				t.Errorf("dm-integrity table\n ours: %s\n cryptsetup: %s", ourDif, csDif)
+			}
+			if withoutDevice(ourCrypt) != withoutDevice(csCrypt) {
+				t.Errorf("dm-crypt table\n ours: %s\n cryptsetup: %s", ourCrypt, csCrypt)
+			}
+
+			cs = csMapping(t, loop, []byte(matrixPassphrase))
+			got := mappingRegions(t, cs, nil)
+			csClose(t, cs)
+			if !bytes.Equal(got, mine) {
+				t.Fatal("cryptsetup's mapping reads other bytes than go-luks2's mapping wrote")
+			}
 		})
 	}
+}
+
+// withoutDevice masks the backing device of a dm-crypt table line: over
+// dm-integrity it is the <name>_dif device, whose number differs per open.
+func withoutDevice(table string) string {
+	fields := strings.Fields(table)
+	if len(fields) > 6 {
+		fields[6] = "<device>"
+	}
+	return strings.Join(fields, " ")
 }
 
 func sameJSON(t *testing.T, a, b []byte) bool {
