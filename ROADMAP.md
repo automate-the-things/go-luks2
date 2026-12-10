@@ -55,11 +55,12 @@ Shipped features, with the release or closing issues that shipped them.
 ## Later
 
 - **public-surface-stability** — exported API, CLI and token types listed with versions; additive-only from the platform's version 1 freeze; guarded by the API gate, the interop matrix and golden headers — [docs/SPEC.md](docs/SPEC.md#features) — open
+- **integrity** — authenticated LUKS2 segments (dm-crypt authenticated encryption over dm-integrity), interoperable with cryptsetup — [docs/SPEC.md](docs/SPEC.md#features) — open
+- **online-key-rotation** — replace a volume key in place while the volume stays open, resumable, interoperable with cryptsetup — [docs/SPEC.md](docs/SPEC.md#features) — open
 
 ## Future
 
-- **integrity** — authenticated LUKS2 segments (dm-crypt authenticated encryption over dm-integrity), interoperable with cryptsetup — [docs/SPEC.md](docs/SPEC.md#features) — open
-- **online-key-rotation** — replace a volume key in place while the volume stays open, resumable, interoperable with cryptsetup — [docs/SPEC.md](docs/SPEC.md#features) — open
+No future feature. SPEC.md lists none.
 
 ## Dependencies
 
