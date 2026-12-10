@@ -60,6 +60,33 @@ unexported into `internal/header`.
   non-canonical number spellings) through every nested object in every
   rewrite; see [architecture.md](architecture.md#encoding).
 
+## Online-reencryption metadata (read only)
+
+`internal/header/reencrypt.go` models what cryptsetup 2.7 leaves in the header
+during an online reencryption. Nothing is added to `Keyslot` or
+`KeyslotArea`: the members are read from the unmodelled-member passthrough,
+so a rewrite still gives them back byte for byte. Each rule below follows the
+cryptsetup function that enforces it.
+
+| Rule | Error | cryptsetup |
+|---|---|---|
+| A `reencrypt` keyslot has `key_size` 1 | `ErrInvalidKeyslot` | `reenc_keyslot_validate` |
+| `mode` is `reencrypt`, `encrypt` or `decrypt`; `direction` is `forward` or `backward` | `ErrInvalidKeyslot` | `reenc_keyslot_validate` |
+| The area type is `none`, `checksum`, `journal`, `datashift`, `datashift-checksum` or `datashift-journal` | `ErrInvalidKeyslot` | `reenc_keyslot_load_resilience` |
+| A `checksum` or `datashift-checksum` area has a string `hash` and an integer `sector_size`, a power of two of at least 512 | `ErrInvalidKeyslot` | `reenc_keyslot_validate` |
+| A `datashift*` area has `shift_size`, a non-zero decimal string that is a multiple of 512 | `ErrInvalidKeyslot` | `reenc_keyslot_validate` |
+| The old digest is the one naming the `backup-previous` segment, the new digest the one naming `backup-final`; neither segment may be named by two digests, and in `reencrypt` mode old and new are different digests | `ErrInvalidHeader`, on read | `LUKS2_reencrypt_digest_old`, `LUKS2_reencrypt_digest_new` |
+| `encrypt` has no old digest and `decrypt` no new one; any other missing digest is reported by `ReencryptState`, not on read | `ErrInvalidHeader` | `LUKS2_reencrypt_digest_old`, `LUKS2_reencrypt_digest_new` |
+| The verification digest is the one naming the reencrypt keyslot (requirement v2 and later) | — | `LUKS2_keyslot_reencrypt_digest_create` |
+| `online-reencrypt` is version 1, `online-reencrypt-vN` version N | `ErrInvalidHeader` | `LUKS2_config_get_reencrypt_version` |
+
+`ValidateKeyslot` applies the keyslot rules, after the area bounds every
+keyslot type shares. `ReadHeader` applies the ambiguous-digest rule as a
+header-wide structure check, so a read is never stricter than cryptsetup's.
+`Metadata.ReencryptState` returns `ok == false` when no reencryption
+requirement is declared. Every write still refuses such a header with
+`ErrUnsupportedRequirement`.
+
 ## Error semantics
 
 | Error | Meaning |
@@ -98,7 +125,9 @@ reverse" ([cryptsetup-interop](../cryptsetup-interop/engineering.md)).
 
 `internal/header` has its own unit suite (structural validator table, JSON
 passthrough/unknown-members, requirements, canonical JSON; `validation_test.go`,
-`unknownfields_test.go`, `requirements_test.go`, `canonicaljson_test.go`),
+`unknownfields_test.go`, `requirements_test.go`, `canonicaljson_test.go`;
+`reencrypt_test.go` reads mid-reencryption headers written by cryptsetup
+2.7 for each mode and resilience type),
 with a 90% floor
 (`coverage-floors.txt`). Device-level and cryptsetup-conformance tests
 (`TestCanonicalJSONReencodesCryptsetupsHeaderByteForByte`,

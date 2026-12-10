@@ -198,6 +198,19 @@ for writing, unlocking and activation (`ErrUnsupportedRequirement`): this librar
 implements none of those features, online reencryption included. It can still
 be read.
 
+For online reencryption, reading goes one step further: the header package
+models and validates the state cryptsetup leaves in the header mid-run, read
+only. `Keyslot.Reencrypt` reads a `reencrypt` keyslot's mode, direction and
+resilience area from the members carried through unmodelled, and
+`ValidateKeyslot` refuses one that cryptsetup would refuse
+(`ErrInvalidKeyslot`). `Metadata.ReencryptState` names the requirement and its
+version, the reencrypt keyslot, the `backup-previous`, `backup-final` and
+`backup-moved-segment` segments, the segments in reencryption, and the old,
+new and verification digests. A header in which a digest names the backup
+segments ambiguously is refused on read (`ErrInvalidHeader`). Every write
+still refuses the container; nothing here runs, resumes or finishes a
+reencryption.
+
 That includes `inline-hw-tags` (LUKS2 On-Disk Format 1.1.4): the data
 segment uses only dm-crypt, with authentication tags kept inline by the
 hardware, and every dm-integrity option in the metadata is ignored. Unlock,
@@ -304,7 +317,8 @@ unconditionally. Both write a sequence ID one above both copies.
 
 ## What this feature deliberately does not do
 
-No online reencryption, no dm-integrity segments, no mandatory requirement
+No online reencryption: its metadata is read and validated, but this
+library does not run, resume or finish one. No dm-integrity segments, no mandatory requirement
 this library does not name explicitly — a mandatory requirement is
 `ErrUnsupportedRequirement` and a dm-integrity segment is refused for
 unlocking with `ErrUnsupported`; neither is silently accepted.

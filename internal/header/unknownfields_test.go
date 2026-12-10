@@ -236,7 +236,10 @@ func TestLuks2KeyslotStillRequiresItsAfAndKdf(t *testing.T) {
 		{
 			name: "reencrypt with neither is fine",
 			keyslot: &Keyslot{Type: "reencrypt", KeySize: 1,
-				Area: &KeyslotArea{Type: "datashift-checksum", Offset: "32768", Size: "4096"}},
+				Area: &KeyslotArea{Type: "datashift-checksum", Offset: "32768", Size: "4096", unknown: unknownFields{
+					"hash": json.RawMessage(`"sha256"`), "sector_size": json.RawMessage(`512`), "shift_size": json.RawMessage(`"1048576"`),
+				}},
+				unknown: reencryptMembers()},
 			wantErr: false,
 		},
 	}

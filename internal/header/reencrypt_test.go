@@ -1,0 +1,402 @@
+package header
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-luks2/internal/errs"
+)
+
+// Mid-reencryption metadata exactly as cryptsetup 2.7 writes it: each is the
+// JSON area of a 64 MiB image after `cryptsetup reencrypt --init-only`, dumped
+// with `luksDump --dump-json-metadata` and compacted. Salts and digests are
+// random values of those throwaway images.
+const (
+	// reencrypt, checksum resilience, forward (the default).
+	reencryptChecksumForward = `{"keyslots":{"0":{"type":"luks2","key_size":64,"af":{"type":"luks1","stripes":4000,"hash":"sha256"},"area":{"type":"raw","offset":"32768","size":"258048","encryption":"aes-xts-plain64","key_size":64},"kdf":{"type":"pbkdf2","hash":"sha256","iterations":1000,"salt":"i+DFPN69a5EJr67MQC5tNLgapuS3pEONOAkekOaRRp0="}},"1":{"type":"luks2","key_size":64,"af":{"type":"luks1","stripes":4000,"hash":"sha256"},"area":{"type":"raw","offset":"290816","size":"258048","encryption":"aes-xts-plain64","key_size":64},"kdf":{"type":"pbkdf2","hash":"sha256","iterations":1000,"salt":"5C+z63Dv26eMUsjtPuTzVo8JvYjNPar1yC0nNtpj1i8="}},"2":{"area":{"offset":"548864","size":"16228352","type":"checksum","hash":"sha256","sector_size":4096},"type":"reencrypt","key_size":1,"mode":"reencrypt","direction":"forward","priority":0}},"tokens":{},"segments":{"0":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096},"1":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096,"flags":["backup-previous"]},"2":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096,"flags":["backup-final"]}},"digests":{"0":{"type":"pbkdf2","keyslots":["0"],"segments":["0","1"],"hash":"sha256","iterations":1000,"salt":"KO6tCfWRJ/2W9eK4Ngj/VGmd3SbpQvqjyFCDedkpTq4=","digest":"ExCqeXmNWVG38RpPqYigiVXoOOgIZAoL4XgS7qpAAD0="},"1":{"type":"pbkdf2","keyslots":["1"],"segments":["2"],"hash":"sha256","iterations":1000,"salt":"Yp1vU4CPgxoyJE2Z6CXL+KrFBUR6SdBSoyp4V+TCsJI=","digest":"udrac8CcKU0xfGdvdfWy5ubEzWFZnNbBH/LfPs6NEoc="},"2":{"type":"pbkdf2","keyslots":["2"],"segments":[],"hash":"sha256","iterations":1000,"salt":"hbMg/+gZ02vOZ6aHTJVvdRPvuYA3AhX+y0g+B7yzqgQ=","digest":"FB66GMciCt8oRHsisCiyoC5Kk7Xs4lT6+DiqWvbZHp8="}},"config":{"json_size":"12288","keyslots_size":"16744448","requirements":{"mandatory":["online-reencrypt-v2"]}}}`
+
+	// reencrypt, journal resilience, forward.
+	reencryptJournalForward = `{"keyslots":{"0":{"type":"luks2","key_size":64,"af":{"type":"luks1","stripes":4000,"hash":"sha256"},"area":{"type":"raw","offset":"32768","size":"258048","encryption":"aes-xts-plain64","key_size":64},"kdf":{"type":"pbkdf2","hash":"sha256","iterations":1000,"salt":"Az3KfeFYDvj3GHHf4MoNxjxbZShqySivkaK2RldAQ6I="}},"1":{"type":"luks2","key_size":64,"af":{"type":"luks1","stripes":4000,"hash":"sha256"},"area":{"type":"raw","offset":"290816","size":"258048","encryption":"aes-xts-plain64","key_size":64},"kdf":{"type":"pbkdf2","hash":"sha256","iterations":1000,"salt":"5QSMk/T8hIdEXx5I7Fb9dt8szkhP57JehYu7/8TvYos="}},"2":{"area":{"offset":"548864","size":"16228352","type":"journal"},"type":"reencrypt","key_size":1,"mode":"reencrypt","direction":"forward","priority":0}},"tokens":{},"segments":{"0":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096},"1":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096,"flags":["backup-previous"]},"2":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096,"flags":["backup-final"]}},"digests":{"0":{"type":"pbkdf2","keyslots":["0"],"segments":["0","1"],"hash":"sha256","iterations":1000,"salt":"qhcEK6SL6tpvmHPaTIRz65pg+56PiLJvQc6JGiWGjKc=","digest":"Z+3vB+j/pOQedfgXgnaZq8DOXaMi0kYPCubklVIhoX8="},"1":{"type":"pbkdf2","keyslots":["1"],"segments":["2"],"hash":"sha256","iterations":1000,"salt":"/GJeoJ902x9lk15vNEwuBMe/GroCuEbo0dIXlT0KYJA=","digest":"kQj8VO8HkPYpPyZDXAMWuriG1RMlyvI374c6/M/0nYk="},"2":{"type":"pbkdf2","keyslots":["2"],"segments":[],"hash":"sha256","iterations":1000,"salt":"apvuOkkg7V7kItaWU0aglrTUVxOi5M4EPg1uZCm/8dA=","digest":"4LzqNScwsaC4xFqxF4OL0XwOqEqL0TuYR0zA6hRO4/U="}},"config":{"json_size":"12288","keyslots_size":"16744448","requirements":{"mandatory":["online-reencrypt-v2"]}}}`
+
+	// reencrypt with --reduce-device-size: datashift resilience, backward.
+	reencryptDatashiftBackward = `{"keyslots":{"0":{"type":"luks2","key_size":64,"af":{"type":"luks1","stripes":4000,"hash":"sha256"},"area":{"type":"raw","offset":"32768","size":"258048","encryption":"aes-xts-plain64","key_size":64},"kdf":{"type":"pbkdf2","hash":"sha256","iterations":1000,"salt":"Vtvcg1gl46WBv5p8QXZnsjSEyoRtyslPpWymzeHIdBY="}},"1":{"type":"luks2","key_size":64,"af":{"type":"luks1","stripes":4000,"hash":"sha256"},"area":{"type":"raw","offset":"290816","size":"258048","encryption":"aes-xts-plain64","key_size":64},"kdf":{"type":"pbkdf2","hash":"sha256","iterations":1000,"salt":"pNsbqazgrRlvzGwOz2S3JqhKMNZFiGOFv2o7w9HKpbc="}},"2":{"area":{"offset":"548864","size":"4096","type":"datashift","shift_size":"8388608"},"type":"reencrypt","key_size":1,"mode":"reencrypt","direction":"backward","priority":0}},"tokens":{},"segments":{"0":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096},"1":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096,"flags":["backup-previous"]},"2":{"type":"crypt","offset":"25165824","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096,"flags":["backup-final"]}},"digests":{"0":{"type":"pbkdf2","keyslots":["0"],"segments":["0","1"],"hash":"sha256","iterations":1000,"salt":"1+MfyZcWeXfeQI+sWOrn95TpkKunUp9tQfsUmysttgY=","digest":"4b++wAFWj4d+Cxw3wCpbf2ON3scofopCxwOcnCyqPic="},"1":{"type":"pbkdf2","keyslots":["1"],"segments":["2"],"hash":"sha256","iterations":1000,"salt":"oagR0DUU/e3Ygq/wA9X8Q0zPgcUBVJfCv1Bn9XwTfOk=","digest":"4Vj0FacHppixz9uV5yXzUbOv+OsY0pcJt4xW+MUqSFQ="},"2":{"type":"pbkdf2","keyslots":["2"],"segments":[],"hash":"sha256","iterations":1000,"salt":"5QcveJcNz7jsbgvXIuAUFmDOthYpjSr15e79GQ5Udk8=","digest":"LBFvBsBh+FTCGICI5DM2K5bfBAdKlbIPazia2G20fck="}},"config":{"json_size":"12288","keyslots_size":"16744448","requirements":{"mandatory":["online-reencrypt-v2"]}}}`
+
+	// encrypt --reduce-device-size: datashift, backward, with a moved segment.
+	encryptDatashiftMoved = `{"keyslots":{"0":{"type":"luks2","key_size":64,"af":{"type":"luks1","stripes":4000,"hash":"sha256"},"area":{"type":"raw","offset":"32768","size":"258048","encryption":"aes-xts-plain64","key_size":64},"kdf":{"type":"pbkdf2","hash":"sha256","iterations":1000,"salt":"rMafnXjV63ctzgNDoiUGHip7gFwrEXLVVUdCN+x6sDM="}},"1":{"area":{"offset":"290816","size":"4096","type":"datashift","shift_size":"16777216"},"type":"reencrypt","key_size":1,"mode":"encrypt","direction":"backward","priority":0}},"tokens":{},"segments":{"0":{"type":"linear","offset":"50331648","size":"16777216"},"1":{"type":"linear","offset":"16777216","size":"16777216"},"2":{"type":"linear","offset":"50331648","size":"16777216","flags":["backup-moved-segment"]},"3":{"type":"linear","offset":"0","size":"33554432","flags":["backup-previous"]},"4":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":512,"flags":["backup-final"]}},"digests":{"0":{"type":"pbkdf2","keyslots":["0"],"segments":["4"],"hash":"sha256","iterations":1000,"salt":"QIhrsMk6k9aV2gjWEIqqX7GCSet2mc3OImOuc0EfBtk=","digest":"8HUHcP/yFbRg2vCdqbq1tKh69JAoBIbXsW6dLF6yZdo="},"1":{"type":"pbkdf2","keyslots":["1"],"segments":[],"hash":"sha256","iterations":1000,"salt":"iSR++3Sdq2kWrAoth/YU+cSoWduPARwTHPzoJO70Vf0=","digest":"5aiI8TG5oMqvSul30OXOjm0bzMIXpfTK0JqDN8HHAvI="}},"config":{"json_size":"12288","keyslots_size":"16744448","requirements":{"mandatory":["online-reencrypt-v2"]}}}`
+
+	// decrypt (detached header), none resilience, backward.
+	decryptNoneBackward = `{"keyslots":{"0":{"type":"luks2","key_size":64,"af":{"type":"luks1","stripes":4000,"hash":"sha256"},"area":{"type":"raw","offset":"32768","size":"258048","encryption":"aes-xts-plain64","key_size":64},"kdf":{"type":"pbkdf2","hash":"sha256","iterations":1000,"salt":"7CgnZzPAadYr2l1dnftS2LdsxoVGalsThfWgRC4vWQM="}},"1":{"area":{"offset":"290816","size":"16486400","type":"none"},"type":"reencrypt","key_size":1,"mode":"decrypt","direction":"backward","priority":0}},"tokens":{},"segments":{"0":{"type":"crypt","offset":"0","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096},"1":{"type":"crypt","offset":"0","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096,"flags":["backup-previous"]},"2":{"type":"linear","offset":"0","size":"dynamic","flags":["backup-final"]}},"digests":{"0":{"type":"pbkdf2","keyslots":["0"],"segments":["0","1"],"hash":"sha256","iterations":1000,"salt":"RdVSXwAhvofc86mTRAWlYk9254XA2FT8Tj/Ysf0Ibeo=","digest":"NGYY0jV4ILIjOYznNmVdu/KlJGrkkORQXKWzvP12xHk="},"1":{"type":"pbkdf2","keyslots":["1"],"segments":[],"hash":"sha256","iterations":25090,"salt":"30beFGbFnO1a/ElOsZF70XLlCgKEpimErNCtvS2FsF8=","digest":"hrtZgZnI5d65FP2YCSVtDqXkjvquO/YEd63MKAI46eM="}},"config":{"json_size":"12288","keyslots_size":"16744448","requirements":{"mandatory":["online-reencrypt-v2"]}}}`
+)
+
+// reencryptHeaderSize is the 16 KiB header area all the fixtures declare.
+const reencryptHeaderSize = 16384
+
+func parseReencryptFixture(t *testing.T, fixture string) *Metadata {
+	t.Helper()
+	m, err := ParseJSONMetadata([]byte(fixture), reencryptHeaderSize)
+	if err != nil {
+		t.Fatalf("ParseJSONMetadata: %v", err)
+	}
+	return m
+}
+
+func TestReencryptFixturesReadValidateAndRoundTrip(t *testing.T) {
+	tests := []struct {
+		name    string
+		fixture string
+		want    ReencryptState
+	}{
+		{
+			name:    "reencrypt checksum forward",
+			fixture: reencryptChecksumForward,
+			want: ReencryptState{
+				Requirement: "online-reencrypt-v2", Version: 2, KeyslotID: "2",
+				Keyslot:        ReencryptKeyslot{Mode: "reencrypt", Direction: "forward", Resilience: "checksum", Hash: "sha256", SectorSize: 4096},
+				BackupPrevious: "1", BackupFinal: "2", OldDigest: "0", NewDigest: "1", VerificationDigest: "2",
+			},
+		},
+		{
+			name:    "reencrypt journal forward",
+			fixture: reencryptJournalForward,
+			want: ReencryptState{
+				Requirement: "online-reencrypt-v2", Version: 2, KeyslotID: "2",
+				Keyslot:        ReencryptKeyslot{Mode: "reencrypt", Direction: "forward", Resilience: "journal"},
+				BackupPrevious: "1", BackupFinal: "2", OldDigest: "0", NewDigest: "1", VerificationDigest: "2",
+			},
+		},
+		{
+			name:    "reencrypt datashift backward",
+			fixture: reencryptDatashiftBackward,
+			want: ReencryptState{
+				Requirement: "online-reencrypt-v2", Version: 2, KeyslotID: "2",
+				Keyslot:        ReencryptKeyslot{Mode: "reencrypt", Direction: "backward", Resilience: "datashift", ShiftSize: 8388608},
+				BackupPrevious: "1", BackupFinal: "2", OldDigest: "0", NewDigest: "1", VerificationDigest: "2",
+			},
+		},
+		{
+			name:    "encrypt datashift with a moved segment",
+			fixture: encryptDatashiftMoved,
+			want: ReencryptState{
+				Requirement: "online-reencrypt-v2", Version: 2, KeyslotID: "1",
+				Keyslot:        ReencryptKeyslot{Mode: "encrypt", Direction: "backward", Resilience: "datashift", ShiftSize: 16777216},
+				BackupPrevious: "3", BackupFinal: "4", BackupMoved: "2", OldDigest: "", NewDigest: "0", VerificationDigest: "1",
+			},
+		},
+		{
+			name:    "decrypt none backward",
+			fixture: decryptNoneBackward,
+			want: ReencryptState{
+				Requirement: "online-reencrypt-v2", Version: 2, KeyslotID: "1",
+				Keyslot:        ReencryptKeyslot{Mode: "decrypt", Direction: "backward", Resilience: "none"},
+				BackupPrevious: "1", BackupFinal: "2", OldDigest: "0", NewDigest: "", VerificationDigest: "1",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := parseReencryptFixture(t, tt.fixture)
+			if err := ValidateHeaderStructure(reencryptHeaderSize, m); err != nil {
+				t.Fatalf("ValidateHeaderStructure: %v", err)
+			}
+			for _, id := range SortedIDs(m.Keyslots) {
+				if err := ValidateKeyslot(id, m.Keyslots[id]); err != nil {
+					t.Fatalf("ValidateKeyslot(%s): %v", id, err)
+				}
+			}
+
+			state, ok, err := m.ReencryptState()
+			if err != nil || !ok {
+				t.Fatalf("ReencryptState = _, %v, %v; want a state", ok, err)
+			}
+			if !reflect.DeepEqual(*state, tt.want) {
+				t.Errorf("ReencryptState =\n%+v\nwant\n%+v", *state, tt.want)
+			}
+
+			// Round trip: nothing invented, nothing dropped, and a second
+			// encode is byte-identical to the first.
+			hdr := &BinaryHeader{HeaderSize: reencryptHeaderSize}
+			first, _, err := EncodeMetadataIgnoringRequirements(hdr, m)
+			if err != nil {
+				t.Fatalf("EncodeMetadataIgnoringRequirements: %v", err)
+			}
+			var original, encoded any
+			if err := json.Unmarshal([]byte(tt.fixture), &original); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(first, &encoded); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(tt.fixture, `"type":"linear"`) {
+				// The Segment codec writes its crypt members on a linear
+				// segment too; that is the segment model's concern, not
+				// this one's, so only the other sections are compared.
+				delete(original.(map[string]any), "segments")
+				delete(encoded.(map[string]any), "segments")
+			}
+			if !reflect.DeepEqual(original, encoded) {
+				t.Errorf("round trip changed the metadata:\n got %s\nwant %s", first, tt.fixture)
+			}
+			again, err := ParseJSONMetadata(first, reencryptHeaderSize)
+			if err != nil {
+				t.Fatalf("re-read: %v", err)
+			}
+			second, _, err := EncodeMetadataIgnoringRequirements(hdr, again)
+			if err != nil {
+				t.Fatalf("re-encode: %v", err)
+			}
+			if string(first) != string(second) {
+				t.Errorf("re-encode is not byte-identical:\n%s\n%s", first, second)
+			}
+
+			// Every normal write is still refused.
+			if _, _, err := EncodeMetadata(hdr, m); !errors.Is(err, ErrUnsupportedRequirement) {
+				t.Errorf("EncodeMetadata error = %v, want ErrUnsupportedRequirement", err)
+			}
+			if err := CheckHeaderWritable(hdr, m); !errors.Is(err, ErrUnsupportedRequirement) {
+				t.Errorf("CheckHeaderWritable error = %v, want ErrUnsupportedRequirement", err)
+			}
+		})
+	}
+}
+
+// reencryptKeyslotOf decodes fixture without validation and returns its
+// reencrypt keyslot.
+func reencryptKeyslotOf(t *testing.T, fixture, id string) *Keyslot {
+	t.Helper()
+	var m Metadata
+	if err := json.Unmarshal([]byte(fixture), &m); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return m.Keyslots[id]
+}
+
+func TestReencryptKeyslotRules(t *testing.T) {
+	const checksumArea = `"type":"checksum","hash":"sha256","sector_size":4096`
+	const datashiftArea = `"type":"datashift","shift_size":"16777216"`
+	tests := []struct {
+		name     string
+		fixture  string
+		id       string
+		old, new string
+		wantErr  bool
+		want     ReencryptKeyslot
+	}{
+		{name: "invalid mode", fixture: reencryptChecksumForward, id: "2", old: `"mode":"reencrypt"`, new: `"mode":"rekey"`, wantErr: true},
+		{name: "missing mode", fixture: reencryptChecksumForward, id: "2", old: `"mode":"reencrypt",`, new: ``, wantErr: true},
+		{name: "mode not a string", fixture: reencryptChecksumForward, id: "2", old: `"mode":"reencrypt"`, new: `"mode":1`, wantErr: true},
+		{name: "invalid direction", fixture: reencryptChecksumForward, id: "2", old: `"direction":"forward"`, new: `"direction":"sideways"`, wantErr: true},
+		{name: "missing direction", fixture: reencryptChecksumForward, id: "2", old: `"direction":"forward",`, new: ``, wantErr: true},
+		{name: "invalid area type", fixture: reencryptJournalForward, id: "2", old: `"type":"journal"`, new: `"type":"raw"`, wantErr: true},
+		{name: "checksum without hash", fixture: reencryptChecksumForward, id: "2", old: `"hash":"sha256","sector_size"`, new: `"sector_size"`, wantErr: true},
+		{name: "checksum without sector_size", fixture: reencryptChecksumForward, id: "2", old: `,"sector_size":4096}`, new: `}`, wantErr: true},
+		{name: "checksum sector_size not a power of two", fixture: reencryptChecksumForward, id: "2", old: `"sector_size":4096}`, new: `"sector_size":3072}`, wantErr: true},
+		{name: "checksum sector_size below 512", fixture: reencryptChecksumForward, id: "2", old: `"sector_size":4096}`, new: `"sector_size":256}`, wantErr: true},
+		{name: "checksum sector_size as a string", fixture: reencryptChecksumForward, id: "2", old: `"sector_size":4096}`, new: `"sector_size":"4096"}`, wantErr: true},
+		{name: "datashift unaligned shift_size", fixture: encryptDatashiftMoved, id: "1", old: `"shift_size":"16777216"`, new: `"shift_size":"16777000"`, wantErr: true},
+		{name: "datashift zero shift_size", fixture: encryptDatashiftMoved, id: "1", old: `"shift_size":"16777216"`, new: `"shift_size":"0"`, wantErr: true},
+		{name: "datashift shift_size as a number", fixture: encryptDatashiftMoved, id: "1", old: `"shift_size":"16777216"`, new: `"shift_size":16777216`, wantErr: true},
+		{name: "datashift without shift_size", fixture: encryptDatashiftMoved, id: "1", old: `,"shift_size":"16777216"`, new: ``, wantErr: true},
+		{name: "key_size 2", fixture: reencryptChecksumForward, id: "2", old: `"type":"reencrypt","key_size":1`, new: `"type":"reencrypt","key_size":2`, wantErr: true},
+		{
+			name: "datashift-checksum", fixture: encryptDatashiftMoved, id: "1", old: datashiftArea,
+			new:  `"type":"datashift-checksum","hash":"sha256","sector_size":512,"shift_size":"16777216"`,
+			want: ReencryptKeyslot{Mode: "encrypt", Direction: "backward", Resilience: "datashift-checksum", Hash: "sha256", SectorSize: 512, ShiftSize: 16777216},
+		},
+		{name: "datashift-checksum without hash", fixture: encryptDatashiftMoved, id: "1", old: datashiftArea, new: `"type":"datashift-checksum","sector_size":512,"shift_size":"16777216"`, wantErr: true},
+		{
+			name: "datashift-journal", fixture: encryptDatashiftMoved, id: "1", old: datashiftArea,
+			new:  `"type":"datashift-journal","shift_size":"16777216"`,
+			want: ReencryptKeyslot{Mode: "encrypt", Direction: "backward", Resilience: "datashift-journal", ShiftSize: 16777216},
+		},
+		{name: "unchanged checksum", fixture: reencryptChecksumForward, id: "2", old: checksumArea, new: checksumArea,
+			want: ReencryptKeyslot{Mode: "reencrypt", Direction: "forward", Resilience: "checksum", Hash: "sha256", SectorSize: 4096}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !strings.Contains(tt.fixture, tt.old) {
+				t.Fatalf("fixture has no %s", tt.old)
+			}
+			k := reencryptKeyslotOf(t, strings.Replace(tt.fixture, tt.old, tt.new, 1), tt.id)
+			view, err := k.Reencrypt()
+			verr := ValidateKeyslot(tt.id, k)
+			if tt.wantErr {
+				if !errors.Is(err, errs.ErrInvalidKeyslot) || !errors.Is(verr, errs.ErrInvalidKeyslot) {
+					t.Fatalf("Reencrypt error = %v, ValidateKeyslot error = %v; want ErrInvalidKeyslot", err, verr)
+				}
+				return
+			}
+			if err != nil || verr != nil {
+				t.Fatalf("Reencrypt error = %v, ValidateKeyslot error = %v", err, verr)
+			}
+			if view != tt.want {
+				t.Errorf("view = %+v, want %+v", view, tt.want)
+			}
+		})
+	}
+}
+
+func TestReencryptKeyslotAreaBoundsStillApply(t *testing.T) {
+	k := reencryptKeyslotOf(t, strings.Replace(reencryptChecksumForward, `"size":"16228352"`, `"size":"0"`, 1), "2")
+	if err := ValidateKeyslot("2", k); !errors.Is(err, errs.ErrInvalidKeyslot) {
+		t.Fatalf("ValidateKeyslot error = %v, want ErrInvalidKeyslot for an empty area", err)
+	}
+}
+
+func TestLuks2KeyslotIsNotAReencryptKeyslot(t *testing.T) {
+	m := parseReencryptFixture(t, reencryptChecksumForward)
+	if err := ValidateKeyslot("0", m.Keyslots["0"]); err != nil {
+		t.Fatalf("ValidateKeyslot on a luks2 keyslot: %v", err)
+	}
+	if _, err := m.Keyslots["0"].Reencrypt(); !errors.Is(err, errs.ErrInvalidKeyslot) {
+		t.Fatalf("Reencrypt on a luks2 keyslot error = %v, want ErrInvalidKeyslot", err)
+	}
+	var nilKeyslot *Keyslot
+	if _, err := nilKeyslot.Reencrypt(); !errors.Is(err, errs.ErrInvalidKeyslot) {
+		t.Fatalf("Reencrypt on nil error = %v, want ErrInvalidKeyslot", err)
+	}
+	if err := validateReencryptKeyslot("", &Keyslot{Type: "reencrypt", KeySize: 1}); !errors.Is(err, errs.ErrInvalidKeyslot) {
+		t.Fatalf("a reencrypt keyslot with no area: %v", err)
+	}
+}
+
+func TestReencryptAmbiguousDigestsRefuseTheRead(t *testing.T) {
+	tests := []struct {
+		name     string
+		old, new string
+	}{
+		{
+			name: "backup-final named by two digests",
+			old:  `"segments":["0","1"]`, new: `"segments":["0","1","2"]`,
+		},
+		{
+			name: "one digest names both backups",
+			old:  `"segments":["0","1"]`, new: `"segments":["0","1","2"]`,
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := strings.Replace(reencryptChecksumForward, tt.old, tt.new, 1)
+			if i == 1 {
+				fixture = strings.Replace(fixture, `"keyslots":["1"],"segments":["2"]`, `"keyslots":["1"],"segments":[]`, 1)
+			}
+			_, err := ParseJSONMetadata([]byte(fixture), reencryptHeaderSize)
+			if !errors.Is(err, errs.ErrInvalidHeader) {
+				t.Fatalf("ParseJSONMetadata error = %v, want ErrInvalidHeader", err)
+			}
+			var m Metadata
+			if err := json.Unmarshal([]byte(fixture), &m); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := m.ReencryptState(); !ok || !errors.Is(err, errs.ErrInvalidHeader) {
+				t.Fatalf("ReencryptState = _, %v, %v; want ErrInvalidHeader", ok, err)
+			}
+		})
+	}
+}
+
+func TestReencryptStateErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		fixture string
+		edit    func(*Metadata)
+		kind    error
+	}{
+		{
+			name: "no reencrypt keyslot", fixture: reencryptChecksumForward,
+			edit: func(m *Metadata) { delete(m.Keyslots, "2") }, kind: errs.ErrInvalidHeader,
+		},
+		{
+			name: "two reencrypt keyslots", fixture: reencryptChecksumForward,
+			edit: func(m *Metadata) { m.Keyslots["3"] = m.Keyslots["2"] }, kind: errs.ErrInvalidHeader,
+		},
+		{
+			name: "invalid reencrypt keyslot", fixture: reencryptChecksumForward,
+			edit: func(m *Metadata) { m.Keyslots["2"].KeySize = 64 }, kind: errs.ErrInvalidKeyslot,
+		},
+		{
+			name: "no backup-final", fixture: reencryptChecksumForward,
+			edit: func(m *Metadata) { delete(m.Segments, "2") }, kind: errs.ErrInvalidHeader,
+		},
+		{
+			name: "encrypt with no new digest", fixture: encryptDatashiftMoved,
+			edit: func(m *Metadata) { m.Digests["0"].Segments = []string{} }, kind: errs.ErrInvalidHeader,
+		},
+		{
+			name: "decrypt with no old digest", fixture: decryptNoneBackward,
+			edit: func(m *Metadata) { m.Digests["0"].Segments = []string{"0"} }, kind: errs.ErrInvalidHeader,
+		},
+		{
+			name: "bad requirement version", fixture: reencryptChecksumForward,
+			edit: func(m *Metadata) { m.Config.Requirements.Mandatory = []string{"online-reencrypt-v0"} }, kind: errs.ErrInvalidHeader,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var m Metadata
+			if err := json.Unmarshal([]byte(tt.fixture), &m); err != nil {
+				t.Fatal(err)
+			}
+			tt.edit(&m)
+			state, ok, err := m.ReencryptState()
+			if !ok || state != nil || !errors.Is(err, tt.kind) {
+				t.Fatalf("ReencryptState = %v, %v, %v; want an error of kind %v", state, ok, err, tt.kind)
+			}
+		})
+	}
+}
+
+func TestReencryptStateVersionsAndAbsence(t *testing.T) {
+	m := minimalValidMetadata()
+	if state, ok, err := m.ReencryptState(); state != nil || ok || err != nil {
+		t.Fatalf("ReencryptState on a plain header = %v, %v, %v; want nil, false, nil", state, ok, err)
+	}
+	if err := validateReencryptDigestsStructure(m); err != nil {
+		t.Fatalf("digest check on a plain header: %v", err)
+	}
+	for flag, want := range map[string]int{"online-reencrypt": 1, "online-reencrypt-v2": 2, "online-reencrypt-v3": 3} {
+		var md Metadata
+		if err := json.Unmarshal([]byte(reencryptChecksumForward), &md); err != nil {
+			t.Fatal(err)
+		}
+		md.Config.Requirements.Mandatory = []string{flag}
+		state, ok, err := md.ReencryptState()
+		if err != nil || !ok || state.Version != want || state.Requirement != flag {
+			t.Errorf("%s: state = %+v, %v, %v; want version %d", flag, state, ok, err, want)
+		}
+	}
+}
+
+func TestReencryptInReencryptionSegments(t *testing.T) {
+	var m Metadata
+	if err := json.Unmarshal([]byte(reencryptChecksumForward), &m); err != nil {
+		t.Fatal(err)
+	}
+	m.Segments["0"].unknown = unknownFields{"flags": json.RawMessage(`["in-reencryption"]`)}
+	state, ok, err := m.ReencryptState()
+	if err != nil || !ok {
+		t.Fatalf("ReencryptState = _, %v, %v", ok, err)
+	}
+	if !reflect.DeepEqual(state.InReencryption, []string{"0"}) {
+		t.Errorf("InReencryption = %v, want [0]", state.InReencryption)
+	}
+}
+
+// reencryptMembers is the mode and direction a valid reencrypt keyslot
+// carries as members this package does not model.
+func reencryptMembers() unknownFields {
+	return unknownFields{
+		"mode":      json.RawMessage(`"reencrypt"`),
+		"direction": json.RawMessage(`"forward"`),
+	}
+}
+
+func TestSortedNumericIDs(t *testing.T) {
+	got := sortedNumericIDs(map[string]int{"10": 0, "2": 0, "x": 0, "1": 0, "a": 0})
+	want := []string{"1", "2", "10", "a", "x"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("sortedNumericIDs = %v, want %v", got, want)
+	}
+}

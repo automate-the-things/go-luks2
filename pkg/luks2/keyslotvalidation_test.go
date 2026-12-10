@@ -8,6 +8,7 @@ package luks2
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -201,14 +202,10 @@ func TestValidKeyslotGeometryIsAccepted(t *testing.T) {
 
 // TestKeyslotValidationLeavesOtherKeyslotTypesAlone: a reencrypt keyslot does not make the container unreadable.
 func TestKeyslotValidationLeavesOtherKeyslotTypesAlone(t *testing.T) {
-	reencrypt := &header.Keyslot{
-		Type:    "reencrypt",
-		KeySize: 1,
-		Area: &header.KeyslotArea{
-			Type:   "checksum",
-			Offset: "32768",
-			Size:   "4096",
-		},
+	reencrypt := &header.Keyslot{}
+	if err := json.Unmarshal([]byte(`{"type":"reencrypt","key_size":1,"mode":"reencrypt","direction":"forward",`+
+		`"area":{"type":"checksum","offset":"32768","size":"4096","hash":"sha256","sector_size":4096}}`), reencrypt); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := header.ValidateKeyslot("1", reencrypt); err != nil {
