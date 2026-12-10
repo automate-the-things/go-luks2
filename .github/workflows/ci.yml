@@ -3266,16 +3266,20 @@ jobs:
           if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
             bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
           fi
-          make docker-build ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE"
+          # CUSTOMIZE (go-luks2): the integration image is built FROM base, not
+          # FROM toolchain, and docker-build-toolchain rebuilds a held tag, so
+          # this builds the integration image alone (`make docker-build` would
+          # build the toolchain image a second time, 3.5 minutes on PR #593).
+          make docker-build-integration ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
           echo "IT_BUILT=true" >> "$GITHUB_ENV"
 
-      # Ruling 901: the images this job built carry no private address in
-      # their history or config, on a pool runner.
+      # Ruling 901: the image this job built carries no private address in
+      # its history or config, on a pool runner.
       - name: Check the images carry no private address
         if: ${{ !cancelled() && env.IT_BUILT == 'true' && runner.environment != 'github-hosted' }}
-        run: make ci-image-history IMAGES="$TOOLCHAIN_IMAGE $IT_IMAGE"
+        run: make ci-image-history IMAGES="$IT_IMAGE"   # CUSTOMIZE (go-luks2): this job builds the integration image alone
 
       - name: Hand the integration image to the run's jobs
         id: save
