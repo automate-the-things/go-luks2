@@ -141,7 +141,7 @@ func TestCraftedKeyslotFieldsAreRefused(t *testing.T) {
 			keyslot := cloneKeyslot(good)
 			tc.mutate(keyslot)
 
-			key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, testVolumeSys())
+			key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, metadata.Segments, testVolumeSys())
 			if err == nil {
 				mustDestroy(t, key)
 				t.Fatal("unlockKeyslot accepted the crafted keyslot")
@@ -241,7 +241,7 @@ func TestUnlockKeyslotRefusesAKeyslotTypeItCannotOpen(t *testing.T) {
 		Area:    &header.KeyslotArea{Type: "checksum", Offset: "32768", Size: "4096"},
 	}
 
-	key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), reencrypt, metadata.Digests, testVolumeSys())
+	key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), reencrypt, metadata.Digests, metadata.Segments, testVolumeSys())
 	if err == nil {
 		mustDestroy(t, key)
 		t.Fatal("unlockKeyslot opened a keyslot type it does not implement")

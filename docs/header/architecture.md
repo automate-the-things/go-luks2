@@ -225,6 +225,20 @@ A non-integer `key_size` fails with `ErrInvalidHeader`. The specification gives
 no range, so none is enforced. The member stays in the raw object and
 re-encodes exactly as read.
 
+`internal/header`'s `SegmentIntegrity` is the typed view of the whole object:
+`Type`, `JournalEncryption`, `JournalIntegrity` and `KeySize` (nil when
+absent). `(*Segment).Integrity` decodes it from the raw member, reports
+whether the segment has one, and fails with `ErrInvalidHeader` on the same
+malformations validation refuses; `IntegrityKeySize` reads through it.
+`(*Segment).SetIntegrity` writes the member in cryptsetup's order -- `type`,
+`journal_encryption`, `journal_integrity`, then `key_size` only when set, which
+cryptsetup 2.7.5 never does -- for a segment this package builds. A header read
+from disk is never rewritten through the setter: the raw passthrough stays the
+re-encode path, so the segment cryptsetup writes for `--integrity hmac-sha256`
+re-encodes byte for byte (`TestSegmentIntegrityView`). `internal/integrity`
+maps the view to a supported combination and its key layout; see
+`docs/fips/engineering.md`.
+
 ## Encoding
 
 What goes to disk is compact JSON, one NUL, then zero padding to the end of the

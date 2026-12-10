@@ -161,7 +161,7 @@ func TestAKeyslotAfterTheFirstStillOpensTheVolume(t *testing.T) {
 	if len(order) < 2 {
 		t.Fatalf("expected at least 2 keyslots, got %d: %v", len(order), order)
 	}
-	if _, err := unlockKeyslot(context.Background(), device, order[0], second, metadata.Keyslots[order[0]], metadata.Digests, testVolumeSys()); err == nil {
+	if _, err := unlockKeyslot(context.Background(), device, order[0], second, metadata.Keyslots[order[0]], metadata.Digests, metadata.Segments, testVolumeSys()); err == nil {
 		t.Fatalf("the added credential opens keyslot %s, the first slot scanned; "+
 			"this fixture cannot show that the scan continues past it", order[0])
 	}

@@ -624,7 +624,7 @@ func changeKeyWithSys(device string, oldPassphrase, newPassphrase []byte, keyslo
 	}
 
 	// Unlock with old passphrase to get master key
-	masterKey, err := unlockKeyslotFrom(ctx, dev.reader(), slotIDStr, oldPassphrase, targetKeyslot, metadata.Digests, sys)
+	masterKey, err := unlockKeyslotFrom(ctx, dev.reader(), slotIDStr, oldPassphrase, targetKeyslot, metadata.Digests, metadata.Segments, sys)
 	if err != nil {
 		return &errs.Error{Kind: errs.KindOf(err, ErrWrongKey), Detail: fmt.Sprintf("old passphrase does not match keyslot %d", keyslot), Err: err}
 	}
@@ -1018,7 +1018,7 @@ func getMasterKeySlot(ctx context.Context, dev io.ReaderAt, device string, passp
 			if err := checkKeyslotAreaConfinedByMetadata(metadata, id); err != nil {
 				return nil, &errs.Error{Kind: ErrKeyslotNotFound, Detail: fmt.Sprintf("luks2 keyslot %q: declares an area outside keyslot space", id), Err: err}
 			}
-			return unlockKeyslotFrom(ctx, dev, id, passphrase, keyslot, metadata.Digests, sys)
+			return unlockKeyslotFrom(ctx, dev, id, passphrase, keyslot, metadata.Digests, metadata.Segments, sys)
 		}()
 		if err == nil {
 			return masterKey, id, nil
@@ -1034,7 +1034,7 @@ func getMasterKeySlot(ctx context.Context, dev io.ReaderAt, device string, passp
 			continue
 		}
 
-		if keyslotRefusedByFIPS(id, keyslot, metadata.Digests, sys.fipsMode, err) {
+		if keyslotRefusedByFIPS(id, keyslot, metadata.Digests, metadata.Segments, sys.fipsMode, err) {
 			fipsBlocked = append(fipsBlocked, id)
 		} else {
 			otherBlocked = true
@@ -1276,7 +1276,7 @@ func keyslotAreaDisjointFrom(f *os.File, metadata *header.Metadata, id string, a
 		}
 		survivor := metadata.Keyslots[other]
 		// Protect every keyslot holding key material, bound or not.
-		if !keyslotHoldsKeyMaterial(f, other, survivor, metadata.Digests, measureDeviceSize) {
+		if !keyslotHoldsKeyMaterial(f, other, survivor, metadata.Digests, metadata.Segments, measureDeviceSize) {
 			continue
 		}
 
@@ -1407,7 +1407,7 @@ func verifyWrittenKeyslot(ctx context.Context, dev *keyslotDevice, id string, kd
 		return &errs.Error{Kind: ErrWrongKey, Detail: "the header could not be read back to verify keyslot " + id, Err: err}
 	}
 	keyslot := metadata.Keyslots[id]
-	plan, err := screenKeyslot(id, keyslot, metadata.Digests, fips.Probe)
+	plan, err := screenKeyslot(id, keyslot, metadata.Digests, metadata.Segments, fips.Probe)
 	if err != nil {
 		return &errs.Error{Kind: ErrWrongKey, Detail: "keyslot " + id + " as written is not one the unlock path opens", Err: err}
 	}
