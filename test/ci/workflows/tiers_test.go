@@ -824,8 +824,13 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		t.Errorf("the jobs a merge queue proof skips are %v, want %v", proven, mqProofJobs)
 	}
 	pre := job(t, ci, "preflight")
+	// v1.86.0 adds MQ_SCOPE_JOBS in the same <id>=<prefix> form: count in MQ_PROOF_JOBS only.
+	proofBlock := regexp.MustCompile(`(?m)^          MQ_PROOF_JOBS: \|\n((?:            .*\n)+)`).FindStringSubmatch(pre)
+	if proofBlock == nil {
+		t.Fatal("preflight sets no MQ_PROOF_JOBS block")
+	}
 	for _, id := range mqProofJobs {
-		if n := len(regexp.MustCompile(`(?m)^            `+regexp.QuoteMeta(id)+`=\S`).FindAllString(pre, -1)); n != 1 {
+		if n := len(regexp.MustCompile(`(?m)^            `+regexp.QuoteMeta(id)+`=\S`).FindAllString(proofBlock[1], -1)); n != 1 {
 			t.Errorf("preflight's MQ_PROOF_JOBS names %s %d times, want 1", id, n)
 		}
 	}
