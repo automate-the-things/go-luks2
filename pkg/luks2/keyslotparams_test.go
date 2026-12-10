@@ -5,9 +5,15 @@ package luks2
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/fips140"
 	"errors"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-enclave"
 
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 )
@@ -121,6 +127,151 @@ func TestAddKeyslotWritesTheChosenKeyslotArea(t *testing.T) {
 	}); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("AddKeyslot with an unknown keyslot cipher = %v, want ErrUnsupported", err)
 	}
+}
+
+// TestEveryKeyslotWriterTakesTheKeyslotCipher pins that AddRecoveryKey and
+// Enroll, like AddKeyslot, write the keyslot area KeyslotParams names.
+func TestEveryKeyslotWriterTakesTheKeyslotCipher(t *testing.T) {
+	defer parallel(t)()
+	params := KeyslotParams{
+		KeyslotCipher:  "aes-cbc-essiv:sha256",
+		KeyslotKeySize: 128,
+		KDF:            KDFParams{Type: KDFPBKDF2, IterTime: time.Millisecond},
+	}
+	for _, tc := range []struct {
+		name string
+		add  func(t *testing.T, v *Volume, key *Key) int
+	}{
+		{"AddRecoveryKey", func(t *testing.T, v *Volume, key *Key) int {
+			rk, err := NewRecoveryKey()
+			if err != nil {
+				t.Fatalf("NewRecoveryKey failed: %v", err)
+			}
+			defer rk.Destroy()
+			e, err := v.AddRecoveryKey(context.Background(), key, rk, params)
+			if err != nil {
+				t.Fatalf("AddRecoveryKey failed: %v", err)
+			}
+			return e.Keyslot.ID
+		}},
+		{"Enroll", func(t *testing.T, v *Volume, key *Key) int {
+			e, err := v.Enroll(context.Background(), key, &fakeKeyProvider{credential: []byte("a cbc enrolled credential")}, params)
+			if err != nil {
+				t.Fatalf("Enroll failed: %v", err)
+			}
+			return e.Keyslot.ID
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := formatWithKeyslotArea(t, "keyslot-area-writer.img", "", 0)
+			v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
+			if err != nil {
+				t.Fatalf("Open failed: %v", err)
+			}
+			defer func() { _ = v.Close() }()
+			pass := newTestPassphrase(t)
+			defer func() { _ = pass.Destroy() }()
+			key, err := v.Unlock(context.Background(), pass)
+			if err != nil {
+				t.Fatalf("Unlock failed: %v", err)
+			}
+			defer key.Destroy()
+
+			slot := tc.add(t, v, key)
+			assertKeyslotArea(t, path, strconv.Itoa(slot), "aes-cbc-essiv:sha256", 16)
+			assertKeyslotArea(t, path, "0", "aes-xts-plain64", 64)
+		})
+	}
+}
+
+// TestAddKeyslotRefusesACBCKeyslotCipherInFIPSMode pins that FIPS mode
+// refuses a non-approved keyslot-area cipher on AddKeyslot before any write.
+func TestAddKeyslotRefusesACBCKeyslotCipherInFIPSMode(t *testing.T) {
+	defer parallel(t)()
+	path := formatWithKeyslotArea(t, "keyslot-area-add-fips.img", "", 0)
+	v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = v.Close() }()
+	v.sys.fipsMode = func() fips.Mode { return true }
+	pass := newTestPassphrase(t)
+	defer func() { _ = pass.Destroy() }()
+	key, err := v.Unlock(context.Background(), pass)
+	if err != nil {
+		t.Fatalf("Unlock failed: %v", err)
+	}
+	defer key.Destroy()
+
+	before := fileDigest(t, path)
+	added := newPassphraseEnclave(t, "a cbc keyslot credential")
+	defer func() { _ = added.Destroy() }()
+	_, err = v.AddKeyslot(context.Background(), key, added, KeyslotParams{
+		KeyslotCipher:  "aes-cbc-essiv:sha256",
+		KeyslotKeySize: 256,
+		KDF:            KDFParams{Type: KDFPBKDF2, IterTime: time.Millisecond},
+	})
+	if !errors.Is(err, ErrUnsupported) || !errors.Is(err, ErrFIPSNotApproved) {
+		t.Fatalf("AddKeyslot(aes-cbc-essiv) in FIPS mode = %v, want ErrUnsupported and ErrFIPSNotApproved", err)
+	}
+	if fileDigest(t, path) != before {
+		t.Fatal("the refused AddKeyslot wrote to the device")
+	}
+}
+
+// TestMigrateToFIPSRewritesTheDigestAtTheRequestedHash pins the existing
+// behaviour the keyslot-parameters row documents: MigrateToFIPS rewrites a
+// PBKDF2-SHA1 digest at the hash MigrateParams.KDF.Hash names.
+func TestMigrateToFIPSRewritesTheDigestAtTheRequestedHash(t *testing.T) {
+	defer parallel(t)()
+	if fips140.Enabled() {
+		assertMigrationRefusedUnderFIPS(t)
+		return
+	}
+
+	prefix, _, _ := crashFixture(t, true)
+	path := filepath.Join(t.TempDir(), "migrate-digest-hash.img")
+	placeImage(t, path, prefix)
+
+	v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = v.Close() }()
+	pass, err := enclave.NewMemoryCopy(migrationPassphrase)
+	if err != nil {
+		t.Fatalf("NewMemoryCopy failed: %v", err)
+	}
+	defer func() { _ = pass.Destroy() }()
+
+	m, err := v.MigrateToFIPS(context.Background(), pass, MigrateParams{
+		KDF: KDFParams{Type: KDFPBKDF2, Hash: crypto.SHA512, IterTime: 10 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatalf("MigrateToFIPS failed: %v", err)
+	}
+	if len(m.MigratedDigests) == 0 {
+		t.Fatal("MigrateToFIPS migrated no digest of a PBKDF2-SHA1 fixture")
+	}
+	_, metadata, err := readHeaderForTest(path)
+	if err != nil {
+		t.Fatalf("ReadHeader failed: %v", err)
+	}
+	for _, id := range m.MigratedDigests {
+		d, ok := metadata.Digests[strconv.Itoa(id)]
+		if !ok {
+			t.Fatalf("migrated digest %d is not in the header", id)
+		}
+		if d.Type != "pbkdf2" || d.Hash != "sha512" {
+			t.Errorf("digest %d = %s/%s, want pbkdf2/sha512", id, d.Type, d.Hash)
+		}
+	}
+
+	key, err := v.Unlock(context.Background(), pass)
+	if err != nil {
+		t.Fatalf("Unlock after migration failed: %v", err)
+	}
+	key.Destroy()
 }
 
 func TestFormatRefusesABadKeyslotArea(t *testing.T) {
