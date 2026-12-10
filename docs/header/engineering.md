@@ -124,6 +124,53 @@ digests, and a decryption with a moved segment is not modeled
 (`ErrInvalidArgument`). The device's own block size, which
 `reencrypt_get_alignment` also takes, is not known from the header.
 
+### Digest assignment at a checkpoint
+
+`ReencryptCheckpoint(m, s, offset, length, dataSize)` returns a deep copy of
+the header with the `ReencryptSegmentsAt` table. It rewrites each digest's
+`segments` list as cryptsetup does and keeps digest ids, keyslot lists and
+unmodeled members. The input header is never changed. It takes the same data
+size argument as `ReencryptSegmentsAt`.
+
+| Rule | Error | cryptsetup |
+|---|---|---|
+| Every digest's segment list is cleared first | — | `LUKS2_digest_segment_assign(CRYPT_ANY_SEGMENT, CRYPT_ANY_DIGEST, 0)` |
+| A digest is named once per segment; an absent digest is skipped | — | `LUKS2_digest_segment_assign` |
+| Encrypt and decrypt: every `crypt` segment, in id order, goes to the new digest (encrypt) or the old digest (decrypt) | — | `reencrypt_assign_segments_simple` |
+| Reencrypt: the hot segment goes to the new digest and then the old one. Each regular segment goes to its side: new before the hot zone in a forward run and after it in a backward run | — | `reencrypt_assign_segments` |
+| Then `backup-previous` goes to the old digest and `backup-final` to the new one, each only when it is `crypt` | — | `reencrypt_add_backup_segment` |
+| A state whose old (reencrypt, decrypt) or new (reencrypt, encrypt) digest is missing is refused | `ErrInvalidHeader` | `LUKS2_reencrypt_digest_old`, `LUKS2_reencrypt_digest_new` |
+
+cryptsetup assigns a lone post-checkpoint segment by the rule
+`forward || scount == 1 ? new : old`. The side rule above gives the same
+answer for every table cryptsetup writes.
+
+### Init
+
+`ReencryptInit(m, p)` returns a deep copy of the header with what
+`reencrypt_init` adds. The caller supplies the digest values in
+`ReencryptInitParams`: nothing here computes a digest or handles a key.
+Nothing writes the result yet.
+
+| Rule | Error | cryptsetup |
+|---|---|---|
+| A header already in reencryption (requirement, `reencrypt` keyslot, or a backup or `in-reencryption` segment), or one with no segment, is refused | `ErrInvalidHeader` | `reencrypt_init`, `LUKS2_reencrypt_status` |
+| Reencrypt and decrypt need a digest on the default segment, the old digest | `ErrInvalidHeader` | `LUKS2_digest_by_segment(CRYPT_DEFAULT_SEGMENT)` |
+| The reencrypt keyslot takes the first free id | `ErrInvalidHeader` when none | `LUKS2_keyslot_find_empty` |
+| Plain `datashift` takes the first gap of `roundup(1 × 4000, 4096)` bytes; every other resilience takes the largest gap, the first one on ties | `ErrInvalidHeader` when none | `LUKS2_keyslot_reencrypt_allocate`, `LUKS2_find_area_gap`, `LUKS2_find_area_max_gap` |
+| The keyslot is `reencrypt`, `key_size` 1, priority 0, with `mode` and `direction`; its area carries `hash` and `sector_size` (checksum) or `shift_size` (datashift) | `ErrInvalidArgument` when `reencryptView` refuses it | `reenc_keyslot_alloc`, `reenc_keyslot_store_data` |
+| Backups take ids from one past the largest: moved (a copy of segment 0, only when moving the first segment), previous, final | — | `reencrypt_make_backup_segments`, `LUKS2_segment_first_unused_id` |
+| `backup-previous` is a copy of the default segment. When moving, it is crypt at the data offset with segment 0's cipher. In encrypt mode it is linear over the data size, at 0 when moving | — | `reencrypt_make_backup_segments`, `LUKS2_get_data_size` |
+| `backup-final` is crypt in the new cipher (linear for decrypt), dynamic, at the data offset. Outside encrypt mode, a forward run moves it down by the shift and a backward run up | `ErrInvalidHeader` when the shift passes the offset | `reencrypt_make_backup_segments`, `modify_offset` |
+| The data offset is the smallest segment offset | — | `LUKS2_get_data_offset` |
+| A forward data shift on an attached header sets `keyslots_size` to the new data offset less both header copies, capped and aligned down to 4096; the keyslot area is allocated after | `ErrInvalidHeader` | `LUKS2_set_keyslots_size` |
+| The new digest names `backup-final`; the verification digest (version 2 on) names the reencrypt keyslot and no segment | `ErrInvalidArgument` for a missing, shared or taken id | `reencrypt_init`, `LUKS2_keyslot_reencrypt_digest_create` |
+| The requirement `online-reencrypt` (version 1) or `online-reencrypt-vN` is appended to `mandatory` | — | `LUKS2_config_set_requirement_version` |
+| Moving the first segment is refused outside a backward encryption | `ErrInvalidArgument` | `reencrypt_init` |
+
+The init test strips the reencryption metadata from each `--init-only`
+fixture and checks that `ReencryptInit` rebuilds it byte for byte.
+
 ## Error semantics
 
 | Error | Meaning |
