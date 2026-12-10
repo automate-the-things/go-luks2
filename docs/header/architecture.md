@@ -214,9 +214,17 @@ its final layout, the data still to process, the hot zone a resume would
 recover first, and whether the run is complete. `ReencryptSegmentsAt` returns
 the segment table cryptsetup commits at a given checkpoint, hot or between
 zones, and refuses a checkpoint cryptsetup would never write
-(`ErrInvalidHeader`). Both are pure functions of the header. Performing a
-reencryption is not implemented yet: every write still refuses the container,
-and nothing here runs, resumes or finishes a reencryption.
+(`ErrInvalidHeader`). Both are pure functions of the header.
+
+The headers a run writes are now built as well, also as pure functions.
+`ReencryptInit` returns the header cryptsetup's `reencrypt_init` writes: the
+reencrypt keyslot in a free keyslot area, the backup segments, the new and
+verification digests (their values are inputs) and the requirement flag.
+`ReencryptCheckpoint` returns the header at a checkpoint: the segment table of
+`ReencryptSegmentsAt` with each digest's `segments` list reassigned. Nothing
+writes these headers yet. Every write still refuses the container (an online
+reencryption header is refused by `EncodeMetadata`), and nothing here runs,
+resumes or finishes a reencryption.
 
 That includes `inline-hw-tags` (LUKS2 On-Disk Format 1.1.4): the data
 segment uses only dm-crypt, with authentication tags kept inline by the
