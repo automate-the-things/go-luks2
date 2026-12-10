@@ -137,6 +137,27 @@ nothing about the on-disk shape is FIPS-specific. The crash-safety properties
 (durable write order, torn-primary refusal, cache-staleness check) are listed
 in [architecture.md](architecture.md#interrupted-imports).
 
+## Authenticated segments (integrity)
+
+`internal/integrity` holds the closed set of segment `encryption` and
+`integrity.type` combinations this module supports, with the sizes cryptsetup
+uses for each (`crypt_parse_integrity_mode` in its `lib/utils_crypt.c`):
+
+| Encryption | Integrity | Cipher key | Integrity key | Tag | FIPS mode |
+|---|---|---|---|---|---|
+| `aes-xts-plain64` | `hmac(sha256)` (default) | 32 or 64 | 32 | 32 | approved |
+| `aes-xts-plain64` | `hmac(sha512)` | 32 or 64 | 64 | 64 | approved |
+| `aes-gcm-random` | `aead` | 32 | none | 28 | refused |
+
+Sizes are bytes. The volume key is the cipher key followed by the integrity
+key, the authenc layout dm-crypt splits itself, so it stays one locked buffer;
+cryptsetup's 64- and 96-byte `hmac-sha256` volume keys are 32+32 and 64+32.
+`aes-gcm-random` with `aead` is refused in FIPS mode with
+`fips.ErrNotApproved`: random-IV AES-GCM under one key across every sector of
+a disk exceeds the SP 800-38D invocation bound for random IVs. It is not
+silently replaced. Anything else -- `crc32c`, `crc32`, `xxhash64`, `poly1305`,
+`none`, a journal other than `none` -- is `ErrUnsupported` in either mode.
+
 ## Test strategy
 
 CI's `FIPS` job (`.github/workflows/ci.yml`, full tier: every push to `main`,
