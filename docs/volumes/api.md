@@ -32,7 +32,7 @@ Signatures are in [engineering.md](engineering.md#exported-surface) and
 | The handle | `Volume`, `(*Volume).Path()`, `(*Volume).Close()` (idempotent) |
 | Create a container | `(*Volume).Format(ctx, pass, FormatParams)`; `FormatParams.Validate`; zero fields mean `DefaultCipher`, `DefaultKeySize`, `DefaultHash`, `DefaultSectorSize` and `DefaultKDFType()` |
 | Unlock | `(*Volume).Unlock`, `(*Volume).UnlockKeyslot`, `(*Volume).UnlockWithProvider`, `(*Volume).UnlockWithVolumeKey`, each returning a `*Key` (`Key.Keyslot`, `Key.Size`, `Key.Destroy`) |
-| Geometry for activation | `(*Volume).Target(ctx, key) (*Target, error)`; `Segment` (a `Size` of `SizeDynamic` runs to the end of the device) |
+| Geometry for activation | `(*Volume).Target(ctx, key) (*Target, error)`; `Segment` (a `Size` of `SizeDynamic` runs to the end of the device); `TargetIntegrity` (`Target.Integrity`: tag size, authenticated dm-crypt cipher and `integrity:` argument of an authenticated segment, nil otherwise) |
 | Crypto-erase | `(*Volume).Erase(ctx)` |
 | Passphrase policy | `ValidatePassphrase(pass)`, `MinPassphraseLength`, `MaxPassphraseLength` |
 

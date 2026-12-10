@@ -1095,6 +1095,12 @@ func TestActivateIntegrityTargetLeavesNothingOnFailure(t *testing.T) {
 		})
 	}
 
+	long := strings.Repeat("a", MaxNameLength)
+	if _, err := activateIntegrityTarget(context.Background(), long, mappingUUID("0011", long), integrityUUID("0011", long),
+		integrityTestTarget(), dmpkg.IntegritySuperblock{ProvidedDataSectors: 8}, testKey(t, make([]byte, 64))); !errors.Is(err, ErrInvalidName) {
+		t.Fatalf("a name with no room for _dif = %v, want ErrInvalidName", err)
+	}
+
 	fake := newFakeDeviceMapper()
 	fake.targets["auth_dif"] = "CRYPT-SUBDEV-someone-else"
 	fake.install(t)
