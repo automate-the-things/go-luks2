@@ -58,10 +58,11 @@ No planned feature. SPEC.md lists none.
 
 ## Future
 
-No future feature. SPEC.md lists none.
+- **integrity** — authenticated LUKS2 segments (dm-crypt authenticated encryption over dm-integrity), interoperable with cryptsetup — [docs/SPEC.md](docs/SPEC.md#features) — open
+- **online-key-rotation** — replace a volume key in place while the volume stays open, resumable, interoperable with cryptsetup — [docs/SPEC.md](docs/SPEC.md#features) — open
 
 ## Dependencies
 
 - Up: `github.com/jeremyhahn/go-enclave` v0.12.0-alpha (locked-memory primitive, the only in-house module), for **volumes** key custody. It needs a final release before the release candidate is published ([#533](../../issues/533)).
-- Down: go-trusted-platform (encrypted volume management), which uses **volumes**.
+- Down: go-xkms (its `luks` feature, the stack's single LUKS implementation), which uses **volumes**; go-trusted-platform reaches it through go-quicbaas's re-export.
 - Standards watch: LUKS2 On-Disk Format Specification (work in progress), pinned at version 1.1.4 (LUKS2-docs commit `a81aa2fe`), implemented by `internal/header` and `pkg/luks2` ([docs/reference/](docs/reference/README.md)).

@@ -13,8 +13,9 @@ go-luks2 is a pure Go library and command-line tool for LUKS2 disk encryption. I
 formats, unlocks and manages LUKS2 volumes in process, without the cryptsetup
 binary, and the volumes interoperate with cryptsetup in both directions.
 
-- Layer: a Layer 0 library of the portfolio. go-trusted-platform consumes it
-  for encrypted volume management.
+- Layer: a Layer 0 library of the portfolio. go-xkms consumes it: its `luks`
+  feature is the stack's single LUKS implementation, and go-trusted-platform
+  reaches that through go-quicbaas's re-export.
 - Embedded library: go-enclave, the locked-memory primitive, is the one
   portfolio project go-luks2 embeds, and it embeds it as a library.
 - Inherited: go-enclave's locked-memory custody. Key material stays in
@@ -54,8 +55,11 @@ go-luks2 never:
   cryptsetup, and a header cryptsetup writes opens here.
 - Contains TPM, HSM or KMS code. Hardware-backed keys come in through
   `Volume.UnlockWithVolumeKey` or a `KeyProvider`.
-- Opens or converts LUKS1, performs online reencryption, activates a
-  dm-integrity segment or activates a detached header.
+- Opens or converts LUKS1, or activates a detached header.
+- Activates an authenticated segment or replaces a volume key before the
+  `integrity` and `online-key-rotation` rows ship: until then a segment with
+  an `integrity` member is refused at unlock and a volume key is never
+  changed in place.
 - Resizes or suspends a live mapping, benchmarks KDFs, rewrites a volume's
   UUID or label, or backs a header up to a file. A volume's owner runs those
   with cryptsetup on the same container.
@@ -81,6 +85,8 @@ Status is one of shipped, in progress, planned or future.
 | fips | shipped | Run under the Go Cryptographic Module in FIPS 140-3 mode; refuse Argon2 and SHA-1 keyslots in FIPS mode and never write SHA-1; import an existing volume onto approved KDFs with `MigrateToFIPS`. See [architecture](fips/architecture.md). | [docs/fips/](fips/) |
 | cryptsetup-interop | shipped | The format is cryptsetup's, and interop runs both ways; a stricter check never stops a cryptsetup-written volume from opening; the measured two-way interop matrix. See [architecture](cryptsetup-interop/architecture.md). | [docs/cryptsetup-interop/](cryptsetup-interop/) |
 | release | in progress | Publish the project to its public mirror as the archive export of a signed, annotated release tag; the published tree carries no fleet value and no internal-only file; versions follow the [versioning policy](README.md#versioning-policy). The public release is a release candidate, published to the public mirror only (owner decision on #533). See [Release criteria](#release-criteria). Row issue #533. | [docs/release/](release/) |
+| integrity | future | Format and activate a LUKS2 volume with an authenticated segment, dm-crypt authenticated encryption over dm-integrity as cryptsetup writes it, so a modified or replayed sector fails to read instead of returning altered data. The integrity key is held and handed to the kernel exactly as the volume key is. Interop with cryptsetup runs both ways, and FIPS mode admits only approved authenticated modes. | none |
+| online-key-rotation | future | Replace a volume's key while the volume stays open and mounted: data is re-encrypted in place under the new key, the operation resumes after an interruption or a crash with no data loss, and every keyslot ends bound to the new key. The on-disk reencryption state is cryptsetup's, so either tool resumes what the other started. | none |
 | maintenance | standing | Dependency updates (Dependabot and manual) and CI-configuration changes (`ci.yml` template adoptions, workflow fixes) are worked on `row/564-maintenance` and land as pull requests from that branch, so no such change sits on a branch outside a row. The row stays open and carries no dev-complete milestone, so it never gates a release. [#564](../../issues/564). | none |
 
 ## Interfaces
@@ -108,12 +114,14 @@ is published once every item in both lists is true.
 Dev complete:
 
 - Every feature row in [Features](#features) is shipped, apart from release,
-  whose publish steps are the second list, and the standing maintenance row,
-  which never gates a release. Done.
-- Every seam row that go-trusted-platform's SPEC names on go-luks2 is
-  shipped on go-luks2's side: the API, named here, and its tests. Today that
-  is its `luks` feature row and its release criterion "a real backend on
-  go-luks2; FIPS activation restrictions hold". go-luks2 ships each part in
+  whose publish steps are the second list, the standing maintenance row,
+  which never gates a release, and the future rows, which belong to no
+  milestone. Done.
+- Every seam row that a consumer's SPEC names on go-luks2 is shipped on
+  go-luks2's side: the API, named here, and its tests. Today that is go-xkms's
+  `luks` feature row, the direct consumer, and go-trusted-platform's `luks`
+  release criterion "a real backend on go-luks2; FIPS activation restrictions
+  hold", met through go-xkms. go-luks2 ships each part in
   `pkg/luks2` unless named otherwise: add a passphrase (`Volume.AddKeyslot`);
   bind FIDO2 or the TPM by enrolling a credential provider (`Volume.Enroll`,
   `Volume.UnlockWithProvider`, with `keyprovider.NewFIDO2`, or
@@ -124,8 +132,8 @@ Dev complete:
   `Volume.MigrateToFIPS` imports a volume onto approved KDFs); and the FIPS
   activation restrictions: in a FIPS process `Volume.Unlock` refuses a volume
   whose keyslots or digests FIPS mode cannot run, so no key reaches
-  `dmcrypt.Activate`. Done. Consuming them is go-trusted-platform's own row,
-  open in that repository.
+  `dmcrypt.Activate`. Done. Consuming them is go-xkms's and
+  go-trusted-platform's own rows, in those repositories.
 - CI and the FIPS gate are green on `main`. Done.
 - CI conforms to the CI standard (`ci-standard.md`): build, unit tests,
   integration tests, security scans and a latest-version check, all in the
@@ -135,7 +143,8 @@ Dev complete:
   without it. Done.
 - Every document carries its status banner and `Last verified:` stamp. Done.
 - `docs/SPEC.md` and `ROADMAP.md` are present and agree. Done.
-- go-enclave is pinned at a release candidate. Done.
+- go-enclave is pinned at a released tag, never a pseudo-version: an
+  `-alpha` tag while only `-alpha` tags are cut. Done.
 - The internal-only files are excluded from the archive export, and the
   releasability gate passes on that export. Done.
 
