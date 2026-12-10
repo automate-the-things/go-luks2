@@ -45,6 +45,7 @@ github.com/jeremyhahn/go-luks2/internal/dm                       combined  90
 github.com/jeremyhahn/go-luks2/internal/errs                     unit      90
 github.com/jeremyhahn/go-luks2/internal/fips                     unit      90
 github.com/jeremyhahn/go-luks2/internal/header                   unit      90
+github.com/jeremyhahn/go-luks2/internal/integrity                unit      90
 github.com/jeremyhahn/go-luks2/internal/kdf                      unit      90
 github.com/jeremyhahn/go-luks2/pkg/dmcrypt                       unit      80.50
 github.com/jeremyhahn/go-luks2/pkg/dmcrypt                       combined  90
