@@ -58,7 +58,7 @@ func resolveKeyslotArea(spec string, bits, volumeKeyBytes int, fipsMode fips.Mod
 	}
 	if err := t.ValidateKeySize(keySize); err != nil {
 		return keyslotAreaChoice{}, &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf(
-			"keyslot key size of %d bits cannot key %s", bits, spec), Err: err}
+			"keyslot key size of %d bits cannot key %s", keySize*8, spec), Err: err}
 	}
 	return keyslotAreaChoice{spec: spec, transform: t.WithFIPS(fipsMode), keySize: keySize}, nil
 }
