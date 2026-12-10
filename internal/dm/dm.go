@@ -13,6 +13,7 @@
 package dm
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -77,19 +78,39 @@ func CreateTarget(ctx context.Context, name, uuid string) (uint64, error) {
 	copy(req.Name[:len(req.Name)-1], name)
 	copy(req.Uuid[:len(req.Uuid)-1], uuid)
 
+	var buf bytes.Buffer
+	if err := binary.Write(&buf, binary.NativeEndian, &req); err != nil {
+		return 0, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm ioctl DM_DEV_CREATE: marshal dm_ioctl", Err: err}
+	}
+	out := buf.Bytes()
+	if err := controlIoctl(unix.DM_DEV_CREATE, "DM_DEV_CREATE", out); err != nil {
+		return 0, err
+	}
+	if err := binary.Read(bytes.NewReader(out), binary.NativeEndian, &req); err != nil {
+		return 0, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm ioctl DM_DEV_CREATE: unmarshal dm_ioctl", Err: err}
+	}
+	return req.Dev, nil
+}
+
+// controlIoctl issues one device-mapper ioctl on the control node. buf is a
+// marshaled struct dm_ioctl (req below) followed by its Data_size payload.
+func controlIoctl(cmd uintptr, op string, buf []byte) error {
+	if len(buf) < unix.SizeofDmIoctl {
+		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm ioctl " + op + ": short request"}
+	}
 	control, err := os.Open(ControlPath)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer func() { _ = control.Close() }()
 
 	// #nosec G103 -- the dm ioctl ABI takes a pointer to struct dm_ioctl, and
 	// req is exactly that struct (Data_size covers it and no more).
-	_, _, errno := unix.Syscall(unix.SYS_IOCTL, control.Fd(), unix.DM_DEV_CREATE, uintptr(unsafe.Pointer(&req)))
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, control.Fd(), cmd, uintptr(unsafe.Pointer(&buf[0])))
 	if errno != 0 {
-		return 0, os.NewSyscallError("dm ioctl DM_DEV_CREATE", errno)
+		return os.NewSyscallError("dm ioctl "+op, errno)
 	}
-	return req.Dev, nil
+	return nil
 }
 
 // RetryWhileBusy runs attempt until it stops reporting EBUSY or the budget is
@@ -424,27 +445,47 @@ func integrityLoadRequest(name string, t IntegrityTable) ([]byte, error) {
 	if strings.IndexByte(params, 0) >= 0 {
 		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-integrity table: a NUL in the parameters"}
 	}
+	if len(params) > maxIntegrityParamLen {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-integrity table: parameter string too long"}
+	}
 	paramLen := (len(params) + 1 + 7) &^ 7
-	total := unix.SizeofDmIoctl + unix.SizeofDmTargetSpec + paramLen
+	next := unix.SizeofDmTargetSpec + paramLen
+	total := unix.SizeofDmIoctl + next
+	if next < 0 || next > maxDmIoctlData || total < 0 || total > maxDmIoctlData {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-integrity table: request too large"}
+	}
 
 	req.Version = [3]uint32{4, 0, 0}
-	req.Data_size = uint32(total) // #nosec G115 -- bounded by the 128-byte name and a short parameter string
+	req.Data_size = uint32(total)
 	req.Data_start = unix.SizeofDmIoctl
 	req.Target_count = 1
 	copy(req.Name[:len(req.Name)-1], name)
 
-	spec := unix.DmTargetSpec{Sector_start: 0, Length: t.Length,
-		Next: uint32(unix.SizeofDmTargetSpec + paramLen)} // #nosec G115 -- as Data_size
+	spec := unix.DmTargetSpec{Sector_start: 0, Length: t.Length, Next: uint32(next)}
 	copy(spec.Target_type[:len(spec.Target_type)-1], "integrity")
 
-	buf := make([]byte, 0, total)
-	// #nosec G103 -- the dm ioctl ABI is these two C structs byte for byte.
-	buf = append(buf, unsafe.Slice((*byte)(unsafe.Pointer(&req)), unix.SizeofDmIoctl)...)
-	// #nosec G103 -- as above.
-	buf = append(buf, unsafe.Slice((*byte)(unsafe.Pointer(&spec)), unix.SizeofDmTargetSpec)...)
-	buf = append(buf, params...)
-	return buf[:total], nil
+	var buf bytes.Buffer
+	buf.Grow(total)
+	if err := binary.Write(&buf, binary.NativeEndian, &req); err != nil {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-integrity table: marshal dm_ioctl", Err: err}
+	}
+	if err := binary.Write(&buf, binary.NativeEndian, &spec); err != nil {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-integrity table: marshal dm_target_spec", Err: err}
+	}
+	buf.WriteString(params)
+	out := make([]byte, total)
+	copy(out, buf.Bytes())
+	return out, nil
 }
+
+// maxIntegrityParamLen caps the dm-integrity parameter string. A real table
+// line is well under a hundred bytes; anything near this is a caller defect.
+const maxIntegrityParamLen = 4096
+
+// maxDmIoctlData caps a DM_TABLE_LOAD request (struct dm_ioctl, one
+// dm_target_spec and the parameter string), well inside the uint32
+// Data_size and Next fields.
+const maxDmIoctlData = 1 << 20
 
 // LoadIntegrityTable loads a dm-integrity table into the inactive slot of
 // the created, table-less device name (DM_TABLE_LOAD). The vendored
@@ -456,16 +497,5 @@ func LoadIntegrityTable(name string, t IntegrityTable) error {
 	if err != nil {
 		return err
 	}
-	control, err := os.Open(ControlPath)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = control.Close() }()
-
-	// #nosec G103 -- buf is struct dm_ioctl followed by its Data_size payload.
-	_, _, errno := unix.Syscall(unix.SYS_IOCTL, control.Fd(), unix.DM_TABLE_LOAD, uintptr(unsafe.Pointer(&buf[0])))
-	if errno != 0 {
-		return os.NewSyscallError("dm ioctl DM_TABLE_LOAD", errno)
-	}
-	return nil
+	return controlIoctl(unix.DM_TABLE_LOAD, "DM_TABLE_LOAD", buf)
 }
