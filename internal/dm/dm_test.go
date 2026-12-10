@@ -5,6 +5,7 @@
 package dm
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -503,5 +504,63 @@ func TestIntegrityLoadRequestLayout(t *testing.T) {
 	}
 	if _, err := integrityLoadRequest("vol_dif", IntegrityTable{Length: 8, BackendDevice: "7:0\x00"}); !errors.Is(err, errs.ErrInvalidArgument) {
 		t.Errorf("a NUL in the parameters = %v, want ErrInvalidArgument", err)
+	}
+}
+
+func TestIntegrityLoadRequestRefusesAnOverlongParameterString(t *testing.T) {
+	table := IntegrityTable{Length: 8, BackendDevice: strings.Repeat("7", maxIntegrityParamLen+1), TagBytes: 32, BlockSize: 512}
+	if _, err := integrityLoadRequest("vol_dif", table); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("an over-long parameter string = %v, want ErrInvalidArgument", err)
+	}
+}
+
+// The encoding/binary marshaling must produce the kernel's C layout: the
+// same sizes as unix.SizeofDmIoctl / unix.SizeofDmTargetSpec and every field
+// at its C offset.
+func TestDmStructsMarshalToTheKernelLayout(t *testing.T) {
+	if got := binary.Size(unix.DmIoctl{}); got != unix.SizeofDmIoctl {
+		t.Fatalf("binary.Size(DmIoctl) = %d, want %d", got, unix.SizeofDmIoctl)
+	}
+	if got := binary.Size(unix.DmTargetSpec{}); got != unix.SizeofDmTargetSpec {
+		t.Fatalf("binary.Size(DmTargetSpec) = %d, want %d", got, unix.SizeofDmTargetSpec)
+	}
+	req := unix.DmIoctl{Version: [3]uint32{4, 0, 0}, Data_size: 0x11223344, Data_start: unix.SizeofDmIoctl,
+		Target_count: 1, Flags: 0x55, Dev: 0x0102030405060708}
+	copy(req.Name[:], "name")
+	copy(req.Uuid[:], "uuid")
+	var b bytes.Buffer
+	if err := binary.Write(&b, binary.NativeEndian, &req); err != nil {
+		t.Fatal(err)
+	}
+	raw := b.Bytes()
+	ne := binary.NativeEndian
+	if ne.Uint32(raw[0:]) != 4 || ne.Uint32(raw[12:]) != 0x11223344 || ne.Uint32(raw[16:]) != unix.SizeofDmIoctl ||
+		ne.Uint32(raw[20:]) != 1 || ne.Uint32(raw[28:]) != 0x55 || ne.Uint64(raw[40:]) != 0x0102030405060708 {
+		t.Fatalf("dm_ioctl header fields not at their C offsets: % x", raw[:48])
+	}
+	if string(raw[48:52]) != "name" || string(raw[176:180]) != "uuid" {
+		t.Fatalf("dm_ioctl name/uuid not at their C offsets")
+	}
+	var back unix.DmIoctl
+	if err := binary.Read(bytes.NewReader(raw), binary.NativeEndian, &back); err != nil || back != req {
+		t.Fatalf("round trip = %+v, %v; want %+v", back, err, req)
+	}
+
+	spec := unix.DmTargetSpec{Sector_start: 9, Length: 1896, Status: 3, Next: 0x40}
+	copy(spec.Target_type[:], "integrity")
+	b.Reset()
+	if err := binary.Write(&b, binary.NativeEndian, &spec); err != nil {
+		t.Fatal(err)
+	}
+	raw = b.Bytes()
+	if ne.Uint64(raw[0:]) != 9 || ne.Uint64(raw[8:]) != 1896 || ne.Uint32(raw[16:]) != 3 || ne.Uint32(raw[20:]) != 0x40 ||
+		string(raw[24:33]) != "integrity" {
+		t.Fatalf("dm_target_spec fields not at their C offsets: % x", raw)
+	}
+}
+
+func TestControlIoctlRefusesAShortRequest(t *testing.T) {
+	if err := controlIoctl(unix.DM_TABLE_LOAD, "DM_TABLE_LOAD", make([]byte, 8)); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("controlIoctl with a short buffer = %v, want ErrInvalidArgument", err)
 	}
 }
