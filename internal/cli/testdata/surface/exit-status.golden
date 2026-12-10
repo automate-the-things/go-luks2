@@ -1,0 +1,4 @@
+isluks luks2	0
+isluks not-luks2	1
+token exists present	0
+token exists absent	1
