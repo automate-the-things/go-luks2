@@ -135,6 +135,9 @@ func TestCIJobsRunOnTheV166Selection(t *testing.T) {
 		if id == "gitleaks" {
 			want = gitleaksRunsOnV180
 		}
+		if hostedOnly[id] {
+			want = hostedRunner // v1.85.0: the toolchain job and the integration image's publisher
+		}
 		got := jobRunsOn.FindAllStringSubmatch(job(t, ci, id), -1)
 		if len(got) != 1 || got[0][1] != want {
 			t.Errorf("job %s runs on %v, want exactly %q (ci-template v1.66)", id, got, want)
