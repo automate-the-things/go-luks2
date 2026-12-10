@@ -15,7 +15,6 @@ import (
 
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
-	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 	"github.com/jeremyhahn/go-luks2/internal/volkey"
@@ -91,7 +90,7 @@ func (v *Volume) unlockHeader(ctx context.Context, op string) (*device.Locked, s
 			Detail: "activate the volume: " + detail + "; the container must be finished or recovered with the tool that set the requirement (for an interrupted reencryption: cryptsetup reencrypt --resume-only) before it can be activated"})
 	}
 
-	segmentID, _, err := activationSegment(metadata)
+	segmentID, _, err := activationSegmentWithFIPS(metadata, v.sys.fipsMode)
 	if err != nil {
 		_ = locked.Unlock()
 		return nil, "", nil, errAt(op, v.path, err)
@@ -242,7 +241,7 @@ func (v *Volume) Target(ctx context.Context, key *Key) (*Target, error) {
 	f := locked.File()
 	segment := metadata.Segments[segmentID]
 
-	targetIntegrity, err := segmentTargetIntegrity(segment, key.Size(), fips.Probe())
+	targetIntegrity, err := segmentTargetIntegrity(segment, key.Size(), v.sys.fipsMode())
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
