@@ -85,10 +85,11 @@ func cliSurface(t *testing.T) []string {
 
 		var captured []declaredFlag
 		called := false
-		flagCapture = func(d []declaredFlag) { captured, called = d, true }
+		saved := sys
+		sys.flagCapture = func(d []declaredFlag) { captured, called = d, true }
 		e, _, _, _, _ := newTestEnv(&bytes.Buffer{})
 		err := cmd.run(context.Background(), e, nil)
-		flagCapture = nil
+		sys = saved
 
 		if !called {
 			// A verb that declares no flags must refuse a call with no

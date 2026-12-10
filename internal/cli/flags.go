@@ -5,7 +5,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -72,15 +71,6 @@ type declaredFlag struct {
 	def  string
 }
 
-// flagCapture is a test seam. When it is set, parse hands it every flag the
-// command declared and returns errFlagsCaptured before it consumes any
-// argument, so a test can list a command's flags without running it. It is
-// nil in production.
-var flagCapture func([]declaredFlag)
-
-// errFlagsCaptured is what parse returns when flagCapture is set.
-var errFlagsCaptured = errors.New("flags captured")
-
 // declared lists the flags of f in declaration order.
 func (f *flags) declared() []declaredFlag {
 	out := make([]declaredFlag, 0, len(f.order))
@@ -102,8 +92,8 @@ func (f *flags) declared() []declaredFlag {
 // parse consumes the declared flags out of args, wherever they appear, and
 // returns the remaining positional arguments in order.
 func (f *flags) parse(args []string) ([]string, error) {
-	if flagCapture != nil {
-		flagCapture(f.declared())
+	if sys.flagCapture != nil {
+		sys.flagCapture(f.declared())
 		return nil, errFlagsCaptured
 	}
 
