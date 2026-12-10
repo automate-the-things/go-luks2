@@ -350,6 +350,577 @@ func validateReencryptDigestsStructure(metadata *Metadata) error {
 	return err
 }
 
+// ReencryptRange is a stretch of the data in logical bytes: Offset counts
+// from the start of the data, as cryptsetup's rh->offset does. Dynamic means
+// the stretch runs to the end of the device and Length is then 0. A range
+// with Length 0 that is not Dynamic is empty.
+type ReencryptRange struct {
+	Offset  uint64
+	Length  uint64
+	Dynamic bool
+}
+
+// end returns the first logical byte past r on a device of dataSize bytes.
+func (r ReencryptRange) end(dataSize uint64) uint64 {
+	if r.Dynamic {
+		return dataSize
+	}
+	return r.Offset + r.Length
+}
+
+// ReencryptProgress is how far an online reencryption has run, read from the
+// segment table cryptsetup last committed.
+type ReencryptProgress struct {
+	// Done is the data already in its final layout; Remaining the data not
+	// yet processed. A forward run grows Done from offset 0, a backward run
+	// grows it down from the end of the device.
+	Done      ReencryptRange
+	Remaining ReencryptRange
+	// Hotzone is the in-reencryption segment when InHotzone: the zone that
+	// was being rewritten when the table was committed, and that a resume
+	// recovers first.
+	Hotzone   ReencryptRange
+	InHotzone bool
+	// FixedLength is true when no regular segment is dynamic: cryptsetup
+	// then takes the device size from the table (LUKS2_get_data_size).
+	FixedLength bool
+	// Complete is true when no data is left on the old side and no zone is
+	// hot: only the final layout remains.
+	Complete bool
+}
+
+// regularSegment is one non-backup segment with its logical place.
+type regularSegment struct {
+	id       string
+	seg      *Segment
+	pos      uint64
+	size     uint64
+	dynamic  bool
+	hot      bool
+	newSide  bool
+	physical uint64
+}
+
+// reencryptSegmentNumber reads a segment offset or fixed size.
+func reencryptSegmentNumber(id, member, text string) (uint64, error) {
+	v, ok := parseNumberedUint64(text)
+	if !ok {
+		return 0, headerStructureError("%s declares %s %q, which is not a byte count", segmentLabel(id), member, text)
+	}
+	return v, nil
+}
+
+// regularSegments returns the non-backup segments in id order with their
+// logical positions: each segment starts where the one before it ends.
+func regularSegments(m *Metadata) ([]regularSegment, error) {
+	var out []regularSegment
+	var pos uint64
+	for _, id := range sortedNumericIDs(m.Segments) {
+		seg := m.Segments[id]
+		if seg == nil {
+			return nil, headerStructureError("%s is null", segmentLabel(id))
+		}
+		flags, err := segmentFlags(id, seg)
+		if err != nil {
+			return nil, err
+		}
+		// json_segments_count: backup segments are not part of the mapping.
+		if hasFlagPrefix(flags, "backup-") {
+			continue
+		}
+		if n := len(out); n > 0 && out[n-1].dynamic {
+			return nil, headerStructureError("%s follows a dynamic segment", segmentLabel(id))
+		}
+		r := regularSegment{id: id, seg: seg, pos: pos, hot: slices.Contains(flags, SegmentFlagInReencryption)}
+		if r.physical, err = reencryptSegmentNumber(id, "offset", seg.Offset); err != nil {
+			return nil, err
+		}
+		if seg.Size == "dynamic" {
+			r.dynamic = true
+		} else if r.size, err = reencryptSegmentNumber(id, "size", seg.Size); err != nil {
+			return nil, err
+		}
+		pos += r.size
+		out = append(out, r)
+	}
+	if len(out) == 0 {
+		return nil, headerStructureError("the header is in online reencryption but carries no regular segment")
+	}
+	return out, nil
+}
+
+// segmentOnNewSide tells a lone segment's side. A forward run's post table
+// keeps one segment only at its end, a backward run's only before its first
+// zone, so position cannot tell; the segment itself does. Encrypt ends in
+// crypt, decrypt in linear, and reencrypt in the segment the new digest
+// names (reencrypt_assign_segments).
+func segmentOnNewSide(m *Metadata, s *ReencryptState, r regularSegment) bool {
+	switch s.Keyslot.Mode {
+	case ReencryptModeEncrypt:
+		return r.seg.Type != "linear"
+	case ReencryptModeDecrypt:
+		return r.seg.Type == "linear"
+	}
+	named := digestsNamingSegment(m, r.id)
+	return s.NewDigest != "" && slices.Contains(named, s.NewDigest) && !slices.Contains(named, s.OldDigest)
+}
+
+// reencryptNewDataOffset is the data offset of the final layout: the
+// backup-final segment's offset (LUKS2_reencrypt_data_offset with new).
+func reencryptNewDataOffset(m *Metadata, s *ReencryptState) (uint64, error) {
+	seg := m.Segments[s.BackupFinal]
+	if seg == nil {
+		return 0, headerStructureError("the backup-final segment %s is missing", s.BackupFinal)
+	}
+	return reencryptSegmentNumber(s.BackupFinal, "offset", seg.Offset)
+}
+
+// Progress reads how far the reencryption has run. It mirrors cryptsetup's
+// reencrypt_offset: an in-reencryption segment is the zone to recover, at
+// its offset less the new data offset (LUKS2_reencrypt_data_offset);
+// otherwise a forward run continues after its new segments
+// (reencrypt_offset_forward: one segment, or two whose first is done) and a
+// backward run below its old ones (reencrypt_offset_backward). A data shift
+// that moved a segment tells the sides apart by segment type, as
+// reencrypt_offset_backward_moved counts the linear segments. Progress
+// refuses only what those functions refuse.
+func (s *ReencryptState) Progress(m *Metadata) (ReencryptProgress, error) {
+	var p ReencryptProgress
+	segs, err := regularSegments(m)
+	if err != nil {
+		return p, err
+	}
+	newOffset, err := reencryptNewDataOffset(m, s)
+	if err != nil {
+		return p, err
+	}
+	forward := s.Keyslot.Direction == ReencryptDirectionForward
+	moved := s.BackupMoved != ""
+
+	hot := -1
+	for i := range segs {
+		if segs[i].hot {
+			if hot >= 0 {
+				return p, headerStructureError("more than one segment is in reencryption")
+			}
+			hot = i
+		}
+	}
+	p.FixedLength = !segs[len(segs)-1].dynamic
+
+	switch {
+	case moved:
+		// reencrypt_offset_backward_moved: the linear segments hold the
+		// plaintext still to encrypt; decrypt turns crypt into linear.
+		for i := range segs {
+			linear := segs[i].seg.Type == "linear"
+			segs[i].newSide = linear == (s.Keyslot.Mode == ReencryptModeDecrypt)
+		}
+	case hot >= 0:
+		// reencrypt_make_hot_segments_forward/backward: new segments precede
+		// the hot zone in a forward run and follow it in a backward one.
+		for i := range segs {
+			segs[i].newSide = (i < hot) == forward && i != hot
+		}
+	case len(segs) == 1:
+		segs[0].newSide = segmentOnNewSide(m, s, segs[0])
+	case len(segs) == 2:
+		// reencrypt_offset_forward/backward: two segments are the done and
+		// the remaining part.
+		segs[0].newSide, segs[1].newSide = forward, !forward
+	default:
+		return p, headerStructureError("the reencryption carries %d regular segments and none in reencryption; cryptsetup resumes only from one or two", len(segs))
+	}
+
+	if hot >= 0 {
+		h := segs[hot]
+		if h.physical < newOffset {
+			return p, headerStructureError("the segment in reencryption %s lies at %d, before the new data offset %d", h.id, h.physical, newOffset)
+		}
+		p.InHotzone = true
+		p.Hotzone = ReencryptRange{Offset: h.physical - newOffset, Length: h.size, Dynamic: h.dynamic}
+	}
+	p.Done = sideRange(segs, true)
+	p.Remaining = sideRange(segs, false)
+	p.Complete = !p.InHotzone && p.Remaining == (ReencryptRange{})
+	return p, nil
+}
+
+// sideRange is the logical span of the segments on one side.
+func sideRange(segs []regularSegment, newSide bool) ReencryptRange {
+	var r ReencryptRange
+	first := true
+	for _, x := range segs {
+		if x.hot || x.newSide != newSide {
+			continue
+		}
+		if first {
+			r.Offset, first = x.pos, false
+		}
+		r.Length = x.pos + x.size - r.Offset
+		if x.dynamic {
+			r.Length, r.Dynamic = 0, true
+		}
+	}
+	return r
+}
+
+// ReencryptSegmentsAt returns the segment table cryptsetup commits at a
+// checkpoint of the run: with length > 0 the hot table it writes before
+// rewriting the zone [offset, offset+length), with length 0 the table
+// between zones once everything up to (forward) or from (backward) offset is
+// done. dataSize is the data the run covers in bytes (rh->device_size); a
+// fixed-length table must declare exactly that. The backup segments are
+// appended at the first free ids, previous then final then moved
+// (reencrypt_assign_segments_simple); digests are not assigned.
+//
+// The tables mirror reencrypt_make_segments: reencrypt_make_hot_segments_
+// forward/backward and reencrypt_make_post_segments_forward/backward, with
+// reencrypt_make_segment_new/old/reencrypt for each member; a data shift that
+// moved a segment in an encryption mirrors
+// reencrypt_make_hot_segments_encrypt_shift and
+// _enc_create_segments_shift_after. A zone must be aligned to
+// reencrypt_get_alignment (the larger sector size, or the checksum block),
+// lie within the device, and not step back over data already done.
+func ReencryptSegmentsAt(m *Metadata, s *ReencryptState, offset, length, dataSize uint64) (map[string]*Segment, error) {
+	p, err := s.Progress(m)
+	if err != nil {
+		return nil, err
+	}
+	moved := s.BackupMoved != ""
+	if moved && (s.Keyslot.Mode != ReencryptModeEncrypt || s.Keyslot.Direction != ReencryptDirectionBackward) {
+		return nil, &errs.Error{
+			Kind:   errs.ErrInvalidArgument,
+			Detail: fmt.Sprintf("the segment table of a %s %s run with a moved segment is not modeled", s.Keyslot.Direction, s.Keyslot.Mode),
+		}
+	}
+	if err := checkReencryptZone(m, s, p, offset, length, dataSize); err != nil {
+		return nil, err
+	}
+	var regular []*Segment
+	if moved {
+		var verbatim bool
+		if regular, verbatim, err = movedSegmentsAt(m, s, p, offset, length); err != nil {
+			return nil, err
+		}
+		if verbatim {
+			// The checkpoint is the table's own: it stands as written.
+			out := make(map[string]*Segment, len(m.Segments))
+			for id, seg := range m.Segments {
+				out[id] = cloneSegment(seg)
+			}
+			return out, nil
+		}
+	} else if regular, err = segmentsAt(m, s, p, offset, length, dataSize); err != nil {
+		return nil, err
+	}
+	out := make(map[string]*Segment, len(regular)+3)
+	for i, seg := range regular {
+		out[strconv.Itoa(i)] = seg
+	}
+	for _, id := range []string{s.BackupPrevious, s.BackupFinal, s.BackupMoved} {
+		if id != "" {
+			out[strconv.Itoa(len(out))] = cloneSegment(m.Segments[id])
+		}
+	}
+	return out, nil
+}
+
+// checkReencryptZone refuses a checkpoint cryptsetup would never write.
+func checkReencryptZone(m *Metadata, s *ReencryptState, p ReencryptProgress, offset, length, dataSize uint64) error {
+	if dataSize == 0 || dataSize%SectorSize != 0 {
+		return headerStructureError("the reencryption data size %d is not a positive multiple of %d bytes", dataSize, SectorSize)
+	}
+	if p.FixedLength {
+		segs, err := regularSegments(m)
+		if err != nil {
+			return err
+		}
+		last := segs[len(segs)-1]
+		if recorded := last.pos + last.size; recorded != dataSize {
+			return headerStructureError("the segment table records a fixed length of %d bytes, not %d", recorded, dataSize)
+		}
+	}
+	if offset > dataSize || length > dataSize-offset {
+		return headerStructureError("the zone at %d of %d bytes runs past the end of the %d-byte data", offset, length, dataSize)
+	}
+	align := reencryptAlignment(m, s)
+	// The last zone is clamped to the device end, which only the sector
+	// size aligns (reencrypt_offset_backward, reencrypt_next_hotzone).
+	if offset%align != 0 || (length%align != 0 && offset+length != dataSize) {
+		return headerStructureError("the zone at %d of %d bytes is not aligned to %d bytes", offset, length, align)
+	}
+	if s.Keyslot.Direction == ReencryptDirectionForward {
+		done := p.Done.end(dataSize)
+		if p.InHotzone {
+			done = p.Hotzone.Offset
+		}
+		if offset < done {
+			return headerStructureError("the zone at %d steps back over data done up to %d", offset, done)
+		}
+		return nil
+	}
+	left := p.Remaining.end(dataSize)
+	if p.InHotzone {
+		left = p.Hotzone.end(dataSize)
+	}
+	if offset+length > left {
+		return headerStructureError("the zone ending at %d steps back over data done from %d", offset+length, left)
+	}
+	return nil
+}
+
+// reencryptAlignment mirrors reencrypt_get_alignment: the larger of the old
+// and the new sector size (a linear side counts as 512), or the checksum
+// block of checksum resilience when larger. The device block size it also
+// takes is not known from the header.
+func reencryptAlignment(m *Metadata, s *ReencryptState) uint64 {
+	align := uint64(SectorSize)
+	for _, id := range []string{s.BackupPrevious, s.BackupFinal} {
+		if seg := m.Segments[id]; seg != nil && segmentTypeCarriesCrypt(seg.Type) && seg.SectorSize > 0 {
+			align = max(align, uint64(seg.SectorSize)) // #nosec G115 -- a sector size is positive
+		}
+	}
+	return max(align, uint64(s.Keyslot.SectorSize))
+}
+
+// segmentsAt builds the regular segments of a run without a moved segment.
+func segmentsAt(m *Metadata, s *ReencryptState, p ReencryptProgress, offset, length, dataSize uint64) ([]*Segment, error) {
+	newOffset, err := reencryptNewDataOffset(m, s)
+	if err != nil {
+		return nil, err
+	}
+	var shift uint64
+	switch s.Keyslot.Resilience {
+	case ReencryptResilienceDatashift, ReencryptResilienceDatashiftChecksum, ReencryptResilienceDatashiftJournal:
+		shift = s.Keyslot.ShiftSize // data_shift_value
+	}
+	end := offset + length
+	// rh->fixed_length: the remainder keeps a recorded size.
+	rest := func(from uint64) *uint64 {
+		if !p.FixedLength {
+			return nil
+		}
+		v := dataSize - from
+		return &v
+	}
+	var out []*Segment
+	if s.Keyslot.Direction == ReencryptDirectionForward {
+		// reencrypt_make_hot_segments_forward and
+		// reencrypt_make_post_segments_forward.
+		if offset > 0 {
+			var size *uint64
+			if length > 0 || end < dataSize {
+				size = &offset
+			}
+			out = append(out, reencryptNewSegment(m, s, newOffset, 0, size, false))
+		}
+		if length > 0 {
+			out = append(out, reencryptNewSegment(m, s, newOffset, offset, &length, true))
+		}
+		if end < dataSize {
+			out = append(out, reencryptOldSegment(m, s, newOffset+shift, end, rest(end)))
+		}
+		return out, nil
+	}
+	// reencrypt_make_hot_segments_backward and
+	// reencrypt_make_post_segments_backward.
+	if offset > 0 {
+		// The old part is segment 0 of the current table, cut short.
+		old := cloneSegment(m.Segments[firstRegularID(m)])
+		if length > 0 || offset < dataSize || old.Size != "dynamic" {
+			old.Size = strconv.FormatUint(offset, 10)
+		}
+		out = append(out, old)
+	}
+	if length > 0 {
+		out = append(out, reencryptNewSegment(m, s, newOffset, offset, &length, true))
+	}
+	if end < dataSize {
+		var size *uint64
+		if end > 0 {
+			size = rest(end)
+		}
+		out = append(out, reencryptNewSegment(m, s, newOffset, end, size, false))
+	}
+	return out, nil
+}
+
+// firstRegularID is the id of segment 0 of the table, which a backward run
+// copies for its old part.
+func firstRegularID(m *Metadata) string {
+	for _, id := range sortedNumericIDs(m.Segments) {
+		if flags, _ := segmentFlags(id, m.Segments[id]); !hasFlagPrefix(flags, "backup-") {
+			return id
+		}
+	}
+	return ""
+}
+
+// movedSegmentsAt builds the regular segments of an encryption whose data
+// shift moved its first segment. The hot table follows
+// reencrypt_make_hot_segments_encrypt_shift from the table between zones;
+// the table between zones follows _enc_create_segments_shift_after from the
+// hot table, so it is known only at the run's own boundary.
+func movedSegmentsAt(m *Metadata, s *ReencryptState, p ReencryptProgress, offset, length uint64) ([]*Segment, bool, error) {
+	segs, err := regularSegments(m)
+	if err != nil {
+		return nil, false, err
+	}
+	current := make([]*Segment, len(segs))
+	for i, x := range segs {
+		current[i] = cloneSegment(x.seg)
+	}
+	newOffset, err := reencryptNewDataOffset(m, s)
+	if err != nil {
+		return nil, false, err
+	}
+	left := p.Remaining.Offset + p.Remaining.Length
+	if p.InHotzone {
+		if length > 0 {
+			// The hot table is built from the table between zones, which
+			// a hot table no longer shows; resuming the same zone writes
+			// the same table.
+			if offset != p.Hotzone.Offset || length != p.Hotzone.Length {
+				return nil, false, headerStructureError("the zone at %d of %d bytes is not the hot zone at %d of %d bytes", offset, length, p.Hotzone.Offset, p.Hotzone.Length)
+			}
+			return nil, true, nil
+		}
+		if offset != p.Hotzone.Offset {
+			return nil, false, headerStructureError("the table between zones is known only at the hot zone's start %d, not %d", p.Hotzone.Offset, offset)
+		}
+		return shiftAfter(segs, current, offset, newOffset, p.Hotzone.Length), false, nil
+	}
+	if length == 0 {
+		if offset != left {
+			return nil, false, headerStructureError("the table between zones is known only at the run's boundary %d, not %d", left, offset)
+		}
+		return nil, true, nil
+	}
+	// The shifted zone always ends where the linear data ends
+	// (reencrypt_offset_backward_moved).
+	if offset+length != left {
+		return nil, false, headerStructureError("the zone at %d of %d bytes does not end at the linear data's end %d", offset, length, left)
+	}
+	last, crypt := -1, -1
+	for i, x := range segs {
+		if x.seg.Type == "linear" {
+			last = i
+		} else if x.seg.Type == "crypt" && crypt < 0 {
+			crypt = i
+		}
+	}
+	out := append([]*Segment(nil), current[:last]...)
+	if segs[last].size > length {
+		shrunk := current[last]
+		shrunk.Size = strconv.FormatUint(segs[last].size-length, 10)
+		out = append(out, shrunk)
+	}
+	out = append(out, reencryptNewSegment(m, s, newOffset, offset, &length, true))
+	if crypt >= 0 {
+		out = append(out, current[crypt])
+	}
+	return out, false, nil
+}
+
+// shiftAfter mirrors _enc_create_segments_shift_after on a hot table.
+func shiftAfter(segs []regularSegment, hot []*Segment, offset, newOffset, length uint64) []*Segment {
+	r := 0
+	for i, x := range segs {
+		if x.hot {
+			r = i
+		}
+	}
+	out := append([]*Segment(nil), hot[:r]...)
+	var next *Segment
+	var size uint64
+	if r+1 < len(hot) {
+		next = hot[r+1]
+		next.Offset = strconv.FormatUint(offset+newOffset, 10)
+		next.IVTweak = strconv.FormatUint(offset/SectorSize, 10)
+		size = segs[r+1].size + length
+	} else {
+		next = hot[r]
+		removeSegmentFlag(next, SegmentFlagInReencryption)
+		size = length
+	}
+	next.Size = "dynamic"
+	if r > 0 {
+		next.Size = strconv.FormatUint(size, 10)
+	}
+	return append(out, next)
+}
+
+// reencryptNewSegment mirrors reencrypt_make_segment_new (hot false) and
+// reencrypt_make_segment_reencrypt (hot true): a crypt segment in the new
+// cipher, or a linear one for a decryption. size nil is dynamic.
+func reencryptNewSegment(m *Metadata, s *ReencryptState, dataOffset, at uint64, size *uint64, hot bool) *Segment {
+	return reencryptMakeSegment(s.Keyslot.Mode != ReencryptModeDecrypt, m.Segments[s.BackupFinal], dataOffset+at, at, size, hot)
+}
+
+// reencryptOldSegment mirrors reencrypt_make_segment_old: a crypt segment in
+// the old cipher, or a linear one for an encryption.
+func reencryptOldSegment(m *Metadata, s *ReencryptState, dataOffset, at uint64, size *uint64) *Segment {
+	return reencryptMakeSegment(s.Keyslot.Mode != ReencryptModeEncrypt, m.Segments[s.BackupPrevious], dataOffset+at, at, size, false)
+}
+
+// reencryptMakeSegment mirrors json_segment_create_crypt and
+// json_segment_create_linear: a linear segment carries no iv_tweak,
+// encryption or sector_size, and the in-reencryption flag is the only flag.
+func reencryptMakeSegment(crypt bool, cipher *Segment, offset, logical uint64, size *uint64, hot bool) *Segment {
+	seg := &Segment{Type: "linear", Offset: strconv.FormatUint(offset, 10), Size: "dynamic"}
+	if size != nil {
+		seg.Size = strconv.FormatUint(*size, 10)
+	}
+	if crypt {
+		seg.Type = "crypt"
+		// crypt_get_iv_offset is 0 for LUKS2.
+		seg.IVTweak = strconv.FormatUint(logical/SectorSize, 10)
+		if cipher != nil {
+			seg.Encryption, seg.SectorSize = cipher.Encryption, cipher.SectorSize
+		}
+	} else {
+		seg.absent = segmentMemberIVTweak | segmentMemberEncryption | segmentMemberSectorSize
+	}
+	if hot {
+		seg.unknown = unknownFields{"flags": []byte(`["` + SegmentFlagInReencryption + `"]`)}
+	}
+	return seg
+}
+
+// cloneSegment copies a segment and its carried members.
+func cloneSegment(seg *Segment) *Segment {
+	if seg == nil {
+		return nil
+	}
+	c := *seg
+	if seg.unknown != nil {
+		c.unknown = make(unknownFields, len(seg.unknown))
+		for k, v := range seg.unknown {
+			c.unknown[k] = slices.Clone(v)
+		}
+	}
+	return &c
+}
+
+// removeSegmentFlag mirrors json_segment_remove_flag: an emptied flags
+// array is dropped.
+func removeSegmentFlag(seg *Segment, flag string) {
+	flags, err := segmentFlags("", seg)
+	if err != nil || flags == nil {
+		return
+	}
+	flags = slices.DeleteFunc(flags, func(f string) bool { return f == flag })
+	if len(flags) == 0 {
+		delete(seg.unknown, "flags")
+		return
+	}
+	raw, err := json.Marshal(flags)
+	if err == nil {
+		seg.unknown["flags"] = raw
+	}
+}
+
 // ReencryptState returns the online reencryption the header records. ok is
 // false, with no error, when the header declares no online-reencrypt
 // requirement. A header that declares one but whose state cannot be resolved
