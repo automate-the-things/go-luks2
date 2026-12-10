@@ -47,6 +47,10 @@ var errHardeningIncomplete = errors.New("cli: process hardening reported a prote
 // errNotLUKSDevice is isluks's negative answer; it matches no exitTable sentinel because isluks exits 0 or 1 like cryptsetup isLuks.
 var errNotLUKSDevice = errors.New("cli: not a LUKS device")
 
+// errFlagsCaptured is what the flag parser returns when the flagCapture test
+// seam is set; it is never returned in production.
+var errFlagsCaptured = errors.New("cli: flags captured")
+
 // UsageError reports that a subcommand's arguments could not be parsed, or
 // did not have the right shape.
 type UsageError struct {

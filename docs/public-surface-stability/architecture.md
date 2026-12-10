@@ -60,6 +60,12 @@ The exit statuses every verb shares are in
 [volumes/cli.md](../volumes/cli.md#exit-status); the FIPS-mode behaviour of
 the verbs is in [fips/cli.md](../fips/cli.md).
 
+The checked listing of this surface is
+`internal/cli/testdata/surface/luks2-cli.tsv`: one line per verb, per flag
+(verb, name, kind, default) and per error of the exit-status table, plus the
+global `help` and `version` forms. The machine-readable output scripts read
+is pinned beside it in `internal/cli/testdata/surface/*.golden`.
+
 ## Token types written into a header
 
 A token's `type` string is read by other tools (cryptsetup, systemd), so the
@@ -112,6 +118,31 @@ Each guard fails the build on an incompatible change.
   reviewer sees each removed line as a removed line. Before the freeze a
   removal is allowed; after it, a removed line in a listing diff needs a new
   major version.
+- **The `luks2` command gate.** `make api-diff` also runs `TestCLISurface`
+  (`internal/cli/surface_test.go`). It runs every registered verb with no
+  arguments under a test seam in the flag parser, which records the flags the
+  verb declares (name, kind, default) and stops before any argument is
+  consumed; a verb that declares no flags must refuse the call with a usage
+  error, so the probe never reaches a device. The verbs, the flags, the
+  global `help` and `version` forms and every error of the exit-status table
+  (`exitTable`) are compared with `internal/cli/testdata/surface/luks2-cli.tsv`
+  with the semantics of the exported-API gate: `removed (incompatible)` and
+  `added (record it: make api-baseline)`. `TestCLISurfaceMachineOutput` holds,
+  byte for byte, the bare numbers of `token free` and `token count`, the
+  indented JSON of `token show` and `token export` for a `systemd-recovery`
+  token, and the exit statuses of `token exists` (present, absent) and
+  `isluks` (LUKS2, not LUKS2).
+- **The token goldens.** `TestTokenGoldenSystemdRecovery`
+  (`pkg/luks2/testdata/tokens/systemd-recovery.json`) and
+  `TestTokenGoldenSystemdFIDO2`
+  (`pkg/keyprovider/testdata/tokens/systemd-fido2.json`) build each token
+  this library writes from fixed inputs and encode it the way the header
+  writer does; the JSON must match byte for byte. `make api-diff` runs both.
+
+  For the command gate and the goldens alike, `make api-baseline` records a
+  deliberate change: it reruns the tests with `LUKS2_SURFACE_UPDATE=1`, which
+  rewrites the listing and every golden from the tree. Commit the diff with
+  the change, under the same rule as an API listing diff.
 - **The two-way interop matrix.** `test/integration/interop/compatmatrix_test.go`
   (`TestCompatMatrix`, `TestCompatCryptsetupFormats`,
   `TestCompatLibraryFormats`) formats volumes with each tool and opens and
@@ -119,6 +150,5 @@ Each guard fails the build on an incompatible change.
   [cryptsetup-interop](../cryptsetup-interop/architecture.md)). It runs in the
   integration container.
 - **Not yet built** (the row stays `planned` until they are): golden headers
-  written by earlier releases that the current code must open; a gate over
-  the `luks2` verbs, flags and output; the upgrade-from-the-previous-release
-  test.
+  written by earlier releases that the current code must open, and the
+  upgrade-from-the-previous-release test.

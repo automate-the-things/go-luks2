@@ -8,3 +8,11 @@
   `pkg/keyprovider`, `pkg/loop`, `pkg/filesystem` and `pkg/wipe` against its
   listing in `test/tools/apidump/surface/`: a removed export fails the build,
   and an addition fails until `make api-baseline` records it.
+- **The `luks2` command and the token JSON are gated too (#599).** `make api-diff`
+  now checks every verb, flag (name, kind, default) and exit status of the
+  `luks2` command against `internal/cli/testdata/surface/luks2-cli.tsv`, holds
+  the machine-readable output (`token free`, `token count`, `token show`,
+  `token export`, and the exit statuses of `token exists` and `isluks`) byte
+  for byte, and compares the `systemd-recovery` and `systemd-fido2` tokens
+  this library writes with golden JSON. `make api-baseline` records a
+  deliberate change.

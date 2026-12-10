@@ -26,6 +26,12 @@ type sysT struct {
 	// hardenProcess applies go-enclave's process hardening: RLIMIT_CORE 0/0
 	// and, on Linux, PR_SET_DUMPABLE 0.
 	hardenProcess func() (enclave.ProcessHardening, error)
+
+	// flagCapture is a test seam. When it is set, the flag parser hands it
+	// every flag the command declared and returns errFlagsCaptured before it
+	// consumes any argument, so a test can list a command's flags without
+	// running it. It is nil in production.
+	flagCapture func([]declaredFlag)
 }
 
 func defaultSys() sysT {
