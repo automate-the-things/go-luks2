@@ -316,8 +316,9 @@ func ValidateXTSKeySize(n int) error {
 // ValidateVolumeKeySize reports whether a volume key of n bytes keys an AES
 // data cipher: one AES key (16, 24 or 32 bytes, CBC and the like) or two
 // (32, 48 or 64, XTS). The volume key of a dm-integrity volume also carries
-// the integrity key, and is refused here; such a volume is not activated
-// either.
+// the integrity key, and is refused here; keyslot screening admits those
+// sizes separately, from the integrity combination table
+// (internal/integrity.VolumeKeySizes).
 func ValidateVolumeKeySize(n int) error {
 	switch n {
 	case 16, 24, 32, 48, 64:
