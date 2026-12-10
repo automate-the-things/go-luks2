@@ -45,16 +45,18 @@ Shipped features, with the release or closing issues that shipped them.
 ## Now
 
 - **maintenance** — standing maintenance row: dependency updates and CI configuration land as pull requests from `row/564-maintenance` — [#564](../../issues/564) — standing; no milestone, never gates a release
-- **release** — public release readiness — [#533](../../issues/533) — blocked: go-enclave final release; go-trusted-platform dev complete; the owner's joint staging run on the release candidate (publish approved and public version chosen, recorded on [#533](../../issues/533))
+- **release** — public release readiness — [#533](../../issues/533) — blocked: go-enclave final release; go-trusted-platform dev complete; the joint staging run on the release candidate (publish approved and public version chosen, recorded on [#533](../../issues/533))
 - **release** — signed releases; banners and stamps on every doc; the roadmap names the feature folder behind every item; the monolithic design record migrated into the feature folders and retired — [#290](../../issues/290), [#294](../../issues/294), [#330](../../issues/330), [#331](../../issues/331), row [#533](../../issues/533) — done
 
 ## Next
 
-- **release** — the release candidate `v1.0.3-rc.N`, published to the public mirror only (no `v1.0.0` before go-trusted-platform's v1), cut after [M7](../../milestone/1) — [#533](../../issues/533) — blocked: go-enclave final release; go-trusted-platform dev complete; the owner's joint staging run on the release candidate
+- **release** — the release candidate `v1.0.3-rc.N`, published to the public mirror only (no `v1.0.0` before go-trusted-platform's v1), cut after [M7](../../milestone/1) — [#533](../../issues/533) — blocked: go-enclave final release; go-trusted-platform dev complete; the joint staging run on the release candidate
 
 ## Later
 
-No planned feature. SPEC.md lists none.
+- **public-surface-stability** — exported API, CLI and token types listed with versions; additive-only from the platform's version 1 freeze; guarded by the API gate, the interop matrix and golden headers — [docs/SPEC.md](docs/SPEC.md#features) — open
+- **integrity** — authenticated LUKS2 segments (dm-crypt authenticated encryption over dm-integrity), interoperable with cryptsetup — [docs/SPEC.md](docs/SPEC.md#features) — open
+- **online-key-rotation** — replace a volume key in place while the volume stays open, resumable, interoperable with cryptsetup — [docs/SPEC.md](docs/SPEC.md#features) — open
 
 ## Future
 
@@ -63,5 +65,5 @@ No future feature. SPEC.md lists none.
 ## Dependencies
 
 - Up: `github.com/jeremyhahn/go-enclave` v0.12.0-alpha (locked-memory primitive, the only in-house module), for **volumes** key custody. It needs a final release before the release candidate is published ([#533](../../issues/533)).
-- Down: go-trusted-platform (encrypted volume management), which uses **volumes**.
+- Down: go-xkms (its `luks` feature, the stack's single LUKS implementation), which uses **volumes**; go-trusted-platform reaches it through go-quicbaas's re-export.
 - Standards watch: LUKS2 On-Disk Format Specification (work in progress), pinned at version 1.1.4 (LUKS2-docs commit `a81aa2fe`), implemented by `internal/header` and `pkg/luks2` ([docs/reference/](docs/reference/README.md)).

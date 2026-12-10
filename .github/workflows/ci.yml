@@ -1,4 +1,32 @@
-# ci-template: v1.84.1 — canonical CI for all first-party Go repos.
+# ci-template: v1.85.1 — canonical CI for all first-party Go repos.
+# v1.85.1 (adoption notes from the go-enclave canary): every job that pulls
+# the toolchain image needs `toolchain`, takes IMAGE_REF, IMAGE_TAR and
+# IMAGE_ID as lint does and carries the three handover terms after its tier
+# terms; CI Gate classes `toolchain` as `once`.
+# v1.85.0 (Tenant Agent order, rulings 1894 and 1901): an image is built AT
+# MOST ONCE per run, and normally not at all. (1) Preflight resolves main's
+# `ghcr.io/<owner>/<repo>/toolchain:<hash>-main` once, read-only, and
+# exports toolchain_ref and toolchain_hit; on a miss the new `toolchain` job
+# (GitHub-hosted, no packages permission) builds it once and hands it over
+# as an artifact with its image id. A hosted job that cannot take the
+# handover fails; it never builds a second copy. (2) The new
+# `integration-image` job resolves `ci-it:<hash>-main`, builds the image
+# once on a miss and hands it to integration and soak; the image job no
+# longer builds, names or leases it; `publish-integration-image` (main only,
+# packages: write) publishes the run's build. (3) CI Gate needs toolchain
+# (`once`) and integration-image (`code`, in MQ_PROOF_JOBS). (4)
+# CI_CACHE_CLASS is `main` (push, schedule), `mq` (merge_group) or `pr`; a
+# pr or mq cache volume is seeded from main's, read-only (make
+# ci-toolchain-run, in-toolchain-image.sh v7). (5) Hosted Go cache (ruling
+# 1906): actions/cache/restore in every event class, keyed by the job's
+# GO_CACHE_JOB class; only a run on main saves, bounded by CI_GO_CACHE_MAX_MB.
+# CUSTOMIZE (go-luks2): ci-image-cache.sh v6 is the Makefile recipes `make
+# ci-image-cache-resolve|pull|save|publish IMAGE_FAMILY=toolchain|it` (no
+# shell scripts, #211). The repository's own toolchain jobs (Merged Tree,
+# Race, FIPS, Integration coverage) take the run's one toolchain image like
+# lint; Integration's three shards and Soak take the one integration image.
+# Go cache classes: lint, unit (image; Merged Tree restores it), race, fips,
+# cover (integration-coverage).
 # v1.84.1 (Tenant Agent rollout order): SHELLCHECK 0.10.0 CLEAN. The hold
 # step's `changereq= head=` (SC1007) is `changereq='' head=''`. Nothing else
 # changes. Tests: testdata/workflow-shellcheck-tests.py.
@@ -1310,6 +1338,7 @@ jobs:
       contents: read
       pull-requests: read     # v1.67: the hold step reads the live PR
       checks: read            # v1.80: the merge queue proof reads a PR run's tested-tree annotation
+      packages: read          # v1.85.0: the toolchain image lookup on ghcr.io (read-only)
     env:
       OBJSTORE_SEAMS: ''      # CUSTOMIZE: this library has no storage seam, so no package may import go-objstore
     outputs:
@@ -1334,6 +1363,11 @@ jobs:
       # (v1.54: whichever pool `Balanced runner pool (ruling 1137)` picks).
       runner: ${{ steps.runner.outputs.runner }}
       runner_docker: ${{ steps.runner.outputs.runner_docker }}
+      # v1.85.0: the toolchain image, resolved ONCE for the run: the digest
+      # reference of main's `<hash>-main` on ghcr.io (a hit), or empty and
+      # `toolchain_hit` false (a miss, which the toolchain job builds once).
+      toolchain_ref: ${{ steps.toolchain.outputs.ref }}
+      toolchain_hit: ${{ steps.toolchain.outputs.hit }}
     steps:
       # v1.67 (Tenant Agent order 2026-12-01 18:17Z): a pull_request run is
       # held, and ends here, when the PR is a draft, conflicts with its base
@@ -1997,6 +2031,7 @@ jobs:
             image=Devcontainer image [
             template-harness=Template Harness [
             integration=Integration [
+            integration-image=Integration image [
             integration-coverage=Integration coverage [
             gitleaks=Gitleaks [
         run: |
@@ -2320,6 +2355,109 @@ jobs:
           fi
           echo "OK: no go-objstore import outside the storage seam"
 
+      # v1.85.0: resolve main's toolchain image for this content hash ONCE,
+      # read-only (packages: read), on github.com and for a run that runs.
+      # A hit hands the digest reference to every job (toolchain_ref); a miss
+      # sets toolchain_hit false and the toolchain job builds it once.
+      # CUSTOMIZE (go-luks2): Makefile targets, no shell scripts (#211).
+      - name: Mask the LAN addresses
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.guard.outputs.verdict == 'run' && github.server_url == 'https://github.com' }}   # v1.85.0
+        run: make ci-mask-lan
+
+      - name: Resolve the toolchain image once (v1.85.0)
+        id: toolchain
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.guard.outputs.verdict == 'run' && github.server_url == 'https://github.com' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ref=$(make -s ci-image-cache-resolve IMAGE_FAMILY=toolchain); then
+            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "toolchain image: $ref (main's build of this content hash)"
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=toolchain-image::no published toolchain image for this content hash; the toolchain job builds it once for this run"
+          fi
+
+  # v1.85.0 (Tenant Agent order, rulings 1894 and 1901): the toolchain image
+  # is built AT MOST ONCE per run, and normally not at all. Preflight
+  # resolves main's `<hash>-main` once (read-only); on a hit every job pulls
+  # that digest and this job skips. On a miss (a pull request that changes a
+  # toolchain input, or a merge queue run that starts before main's
+  # toolchain-image.yml has published the new hash) this job builds the
+  # image once and hands it to the run's jobs as an artifact, kept for a
+  # day, with its image id; each job loads it and refuses any other id.
+  # Only a push or dispatch on main writes `<hash>-main` (toolchain-image.yml);
+  # this job has no packages permission. It runs GitHub-hosted only: when
+  # preflight sends the image jobs to a pool, they build from their host's
+  # cache (ruling 862). It is in CI Gate's needs as `once`: a skip passes, a
+  # failure fails. CUSTOMIZE (go-luks2): no merge queue skip term. Race,
+  # FIPS and Merged Tree take this image too and none of them is skipped by
+  # a merge queue proof, so a miss always has a consumer.
+  toolchain:
+    name: Toolchain image [build once, hand to the jobs]
+    needs: preflight
+    if: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.toolchain_hit == 'false' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60       # CUSTOMIZE: ceil(1.5 x a cold toolchain build's p95)
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.save.outputs.artifact }}
+      id: ${{ steps.save.outputs.id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # v1.21.1: mask the forge credentials before any other step (as above).
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887: the LAN addresses this runner's environment names, masked
+      # before any step that builds can print one.
+      # CUSTOMIZE (go-luks2): Makefile target, no shell scripts (#211).
+      - name: Mask the LAN addresses
+        run: make ci-mask-lan
+
+      - name: Build the toolchain image once
+        run: |
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+            done )
+          # v1.29.4: Athens first, as in the image job.
+          bp=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Hand the toolchain image to the run's jobs
+        id: save
+        run: |
+          mkdir -p "$RUNNER_TEMP/handoff-toolchain"
+          id=$(make -s ci-image-cache-save IMAGE_FAMILY=toolchain IMAGE_FILE="$RUNNER_TEMP/handoff-toolchain/toolchain.tar")
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "artifact=toolchain-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.save.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain/toolchain.tar
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Tear down
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain"
+
   # v1.30 (fix 1, parallel jobs; fix 5, gosec on the PR tier): the
   # lint-class stages, moved from the image job, in a job of their own that
   # needs the toolchain image alone, so they run beside build and test and not
@@ -2335,14 +2473,15 @@ jobs:
   lint:
     name: Lint [lint, build tags, releasability]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
-    needs: preflight   # v1.34
+    needs: [preflight, toolchain]   # v1.34; v1.85.0
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}
+    # v1.85.0: it waits for the toolchain job, which skips on a hit.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}
     timeout-minutes: 60       # CUSTOMIZE: a cold toolchain image build on a hosted runner, then the lint-class stages
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       # v1.22: the cache volumes' trust class (as in the image job).
-      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
@@ -2373,10 +2512,25 @@ jobs:
 
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
+      # v1.85.0: the run's one toolchain build, handed over as an artifact
+      # when preflight's lookup missed. Only a GitHub-hosted job downloads it;
+      # a pool job never pulls an artifact over the WAN (ruling 862) and
+      # builds from its host's cache instead.
+      - name: Download the run's toolchain image (v1.85.0)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
       - name: Pull the toolchain image from the registry cache
         id: tcache
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+          # v1.85.0: the digest preflight resolved once, or the run's one build
+          # (artifact and image id); empty on a pool runner's miss.
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
           # publishes it from main). A hit names TOOLCHAIN_IMAGE and the
@@ -2395,7 +2549,17 @@ jobs:
       # `direct` entry.
       - name: Build the toolchain image
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
         run: |
+          # v1.85.0: the run resolved or built its one toolchain image; on a
+          # GitHub-hosted runner a job that could not take it fails and never
+          # builds a second copy. A pool runner builds from its host's cache
+          # (ruling 862: no artifact over the WAN).
+          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
@@ -2421,30 +2585,41 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: make ci-trim-caches
 
-      # v1.78 (pilot): the hosted Go cache. On a GitHub-hosted runner only,
-      # runner.temp/go-cache (build/, mod/, golangci/) is restored here,
-      # bind-mounted by `make ci-toolchain-run` (CI_GO_CACHE_DIR) and saved
-      # by actions/cache at job end. The key is the job, the OS, go.sum and
-      # the toolchain image's input hash (the TOOLCHAIN_IMAGE tag). A
-      # self-hosted runner keeps its named cache volumes.
-      - name: Name the hosted Go cache
-        id: gocache   # v1.78 (pilot)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
-        run: |   # v1.78 (pilot)
-          echo "toolchain=${TOOLCHAIN_IMAGE##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
-          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
-          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+      # v1.85.0 (ruling 1906): the hosted Go build, lint and module caches.
+      # On a GitHub-hosted runner only, $RUNNER_TEMP/go-cache (build/, mod/,
+      # golangci/) is restored from the Actions cache in every event class
+      # and bound into the toolchain container (CI_GO_CACHE_DIR, make
+      # ci-toolchain-run). The key is the job class (GO_CACHE_JOB: one entry
+      # per class of build flags), the OS, the toolchain image's input hash,
+      # go.sum and the build tags; it falls back to the newest entry of the
+      # class. Only a run on main (a push or a schedule) saves, so no pull
+      # request or merge_group run ever writes an entry a trusted run
+      # restores. A pool runner keeps its class-scoped volumes.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
+        env:
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-luks2): lint, unit, race, fips, cover: one class per build-flag set
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${TOOLCHAIN_IMAGE##*:}-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/go-cache"
+          { echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache"; echo "GO_CACHE_T0=$(date +%s)"; } >> "$GITHUB_ENV"
 
-      # v1.78 (pilot)
-      - name: Restore the hosted Go cache
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:   # v1.78 (pilot)
-          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
-          key: go-lint-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
-          restore-keys: |   # v1.78 (pilot)
-            go-lint-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            go-lint-${{ runner.os }}-
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
 
       # CUSTOMIZE: the analysers must SAY they are the pinned versions (#21):
       # gosec takes its version from ldflags, so a pinned install alone still
@@ -2633,9 +2808,38 @@ jobs:
       # (ruling 640) reads only the tree but runs inside deps-check, so it
       # runs on the schedule too until depscheck offers it alone (follow-up).
 
+      # v1.85.0: the save, on main only (a push or a schedule; a pull request
+      # or merge_group run never saves). The entry keeps only what this job
+      # used: files the job did not touch (older than its start less two
+      # hours) are dropped from this private copy, and an entry still over
+      # CI_GO_CACHE_MAX_MB is not saved, so the classes stay within the
+      # repository's 10 GB limit.
+      - name: Bound the hosted Go cache (v1.85.0)
+        id: gobound
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        env:
+          CI_GO_CACHE_MAX_MB: 1000   # CUSTOMIZE (go-luks2): five classes (lint, unit, race, fips, cover) x 2 toolchain generations x 1000 MB stay under 10 GB
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
+          find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
+          mb=$(du -sm "$CI_GO_CACHE_DIR" | cut -f1)
+          if [ "$mb" -gt "$CI_GO_CACHE_MAX_MB" ]; then
+            echo "::warning title=go-cache::the Go cache is $mb MB, over CI_GO_CACHE_MAX_MB ($CI_GO_CACHE_MAX_MB); not saved"
+            exit 0
+          fi
+          echo "save=true" >> "$GITHUB_OUTPUT"
+          echo "Go cache: $mb MB"
+
+      - name: Save the hosted Go cache (v1.85.0)
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.gobound.outputs.save == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+
       - name: Tear down
         if: always()
-        run: rm -f "$RUNNER_TEMP/gomodauth.env"
+        run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain"
 
   # The image job builds both devcontainer images once (`make docker-build`)
   # and runs each stage as its own step (v1.30: the lint-class stages are the
@@ -2666,12 +2870,12 @@ jobs:
   image:
     name: Devcontainer image [build, test]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
-    needs: preflight           # v1.24; v1.34
+    needs: [preflight, toolchain]   # v1.24; v1.34; v1.85.0
     # v1.30: only on the guard's `run` (not `refused`), and never on a
     # docs-only PR (`code` in CI Gate).
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     # v1.84.0: nor on a PR under the merge queue whose diff misses CODE_PATTERN.
-    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',image,') }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',image,') }}
     timeout-minutes: 120
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -2679,7 +2883,7 @@ jobs:
       # caches main's build reads; every other event, pull requests included,
       # gets the `pr` set (ci-standard.md §6). v1.23: a scheduled run (none is
       # scheduled here) is on main, so it would write main's set too.
-      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
@@ -2708,8 +2912,8 @@ jobs:
       - name: Reap stale CI stacks
         run: make ci-reap-stacks
 
-      # A GitHub-hosted runner starts with about 14 GB free. This job builds
-      # both devcontainer images (toolchain and integration) and runs the
+      # A GitHub-hosted runner starts with about 14 GB free. This job takes
+      # (or, without a handover, builds) the toolchain image and runs the
       # build, cross-build, calibration and api-diff stages in the toolchain
       # image with a bind-mounted Go cache: an estimated 11 GB at peak, read
       # from the Dockerfile stages, not measured (no hosted run has logged
@@ -2727,37 +2931,36 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
 
-      # v1.23: the integration image is named by its content,
-      # go-luks2-ci-it:<hash> (`make -s it-image`, ci-standard.md §9), so every
-      # job of every run on this runner names the same image for the same
-      # tree, builds it once and reuses it. No job removes it; the reap step does.
-      # v1.29 (ruling 220(5)): the Alpine package index checksum joins the
-      # integration image's tag hash (`make -s apk-index-sum`). A base image
-      # the recipe cannot read fails the step.
-      - name: Read the Alpine package index
-        run: |
-          sum=$(make -s apk-index-sum)
-          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
-          sum=$(make -s apt-index-sum)
-          echo "APT_INDEX_SUM=$sum" >> "$GITHUB_ENV"
-
-      - name: Name the integration image
-        run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+      # v1.85.0: the image job no longer builds, names or leases the
+      # integration image; the integration-image job builds it once per run
+      # and hands it to integration and soak.
 
       # CUSTOMIZE: host tuning a test needs (e.g. QUIC UDP buffers:
       # sudo sysctl -w net.core.rmem_max=7340032 net.core.wmem_max=7340032)
       # goes here; the container shares the runner's kernel.
 
-      # v1.30 (fix 1): the toolchain image from the registry cache first, so
-      # make docker-build builds the integration image alone.
+      # v1.85.0: the run's one toolchain build, handed over as an artifact
+      # when preflight's lookup missed. Only a GitHub-hosted job downloads it;
+      # a pool job never pulls an artifact over the WAN (ruling 862) and
+      # builds from its host's cache instead.
+      - name: Download the run's toolchain image (v1.85.0)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      # v1.85.0: the toolchain image the run resolved (preflight) or built
+      # once (the toolchain job); a miss falls through to the build below.
       - name: Pull the toolchain image from the registry cache
         id: tcache
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+          # v1.85.0: the digest preflight resolved once, or the run's one build
+          # (artifact and image id); empty on a pool runner's miss.
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
-          # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
-          # publishes it from main). A hit names TOOLCHAIN_IMAGE and the
-          # build step below does not run; a miss builds, as before.
           if make -s ci-image-cache-pull; then
             echo "hit=true" >> "$GITHUB_OUTPUT"
             echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
@@ -2765,10 +2968,21 @@ jobs:
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
 
-      # v1.77: on a cache hit the daemon holds the toolchain tag, so this
-      # builds the integration image alone.
-      - name: Build the devcontainer images
+      # v1.30: the toolchain image alone (`make docker-build-toolchain`),
+      # which skips when the daemon holds its tag.
+      - name: Build the toolchain image
+        if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.85.0
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
         run: |
+          # v1.85.0: the run resolved or built its one toolchain image; on a
+          # GitHub-hosted runner a job that could not take it fails and never
+          # builds a second copy. A pool runner builds from its host's cache
+          # (ruling 862: no artifact over the WAN).
+          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
@@ -2777,114 +2991,17 @@ jobs:
           if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
             bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
           fi
-          make docker-build ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE"
+          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
-
-      # v1.23: a lease on the integration image (from a Codex review). A
-      # reused image can be older than REAP_IMAGE_MIN_AGE, so its age alone
-      # does not keep another run's reap step off it while this job needs it.
-      # A created, never-started container that names the image holds it,
-      # because `docker image rm` refuses an image a container uses. Tear down
-      # removes the lease; one a dead job leaves behind is a stale container,
-      # which the reap step removes after the job timeout like any other.
-      # v1.25.1 (2026-10-20, from a Codex review): the lease is bounded and
-      # never skipped. v1.23 leased only an image it found, so an
-      # image reaped before the lease (or a failed `docker create`) left the
-      # job running unleased and green. Now the step inspects the image, leases
-      # it by id (--pull never), and inspects the tag again for the same id. If
-      # the image is gone at either inspect it builds it once with
-      # `make docker-build`, leases and inspects again, and fails the step if
-      # it is still missing. A missing image is never a success.
-      # v1.25.2 (2026-10-21, from a Codex review): the lease holds the image
-      # id, not the tag. Two trees that differ only in a file the build ignores
-      # share one image id under two tags, and `docker image rm <tag>` untags
-      # such an image even while a container uses it. The step exports the
-      # leased id as IT_LEASE_ID, and every later step that names IT_IMAGE
-      # (docker save, make integration-test, each soak iteration) first runs
-      # `docker tag "$IT_LEASE_ID" "$IT_IMAGE"`, which puts back a tag a
-      # reaper removed before the lease. docker save keeps the tag, so the
-      # archive keeps its repo tag. reap-stale-ci-stacks.sh v4 also keeps
-      # every tag of an id a container uses.
-      # v1.25.3 (2026-10-21, from a Codex review): the inspect, lease and
-      # second inspect run under the daemon's image lock, a created container
-      # named <prefix>image-lock (reap-stale-ci-stacks.sh v5 takes it around
-      # its check and removal), so no reaper removes the tag between them. The
-      # rebuild runs without it. The step writes image_lock and image_unlock
-      # to $RUNNER_TEMP/image-lock.sh, and each re-tag takes the lock too. A
-      # lock created more than 600 s ago is removed by its id; a step waits
-      # 660 s for the lock and then fails.
-      - name: Lease the integration image
-        run: |
-          lease="${CI_STACK_PREFIX}lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-          # v1.25.3: the daemon's image lock, shared with the reaper (v5) and
-          # every re-tag. The next steps source these from image-lock.sh.
-          image_lock() {
-            local lock="${CI_STACK_PREFIX}image-lock" held at t i
-            for ((i = 0; i < 660; i++)); do
-              docker image inspect "$lock:base" >/dev/null 2>&1 ||
-                head -c 1024 /dev/zero | docker import - "$lock:base" >/dev/null 2>&1 || true
-              IMAGE_LOCK_ID=$(docker create --pull never --name "$lock" "$lock:base" true 2>/dev/null) && return 0
-              IMAGE_LOCK_ID=
-              if read -r held at < <(docker inspect -f '{{.Id}} {{.Created}}' "$lock" 2>/dev/null) &&
-                t=$(date -d "$at" +%s 2>/dev/null) && [ $(($(date +%s) - t)) -ge 600 ]; then
-                echo "removing the stale image lock $lock (created $at)"
-                docker rm "$held" >/dev/null 2>&1 || true
-                continue
-              fi
-              sleep 1
-            done
-            echo "::error::the image lock $lock was not free within 660 s"
-            return 1
-          }
-          image_unlock() {
-            [ -z "${IMAGE_LOCK_ID:-}" ] || docker rm "$IMAGE_LOCK_ID" >/dev/null 2>&1 || true
-            IMAGE_LOCK_ID=
-          }
-          declare -f image_lock image_unlock > "$RUNNER_TEMP/image-lock.sh"
-          trap image_unlock EXIT
-          take_lease() {
-            id=$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null) || return 1
-            docker create --pull never --name "$lease" "$id" true >/dev/null || return 1
-            [ "$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null)" = "$id" ] && return 0
-            docker rm "$lease" >/dev/null 2>&1 || true
-            return 1
-          }
-          image_lock || exit 1
-          if ! take_lease; then
-            image_unlock
-            echo "integration image $IT_IMAGE is missing or went before its lease; building it once"
-            ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
-              for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-                if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
-              done )
-            rc=0
-            bp=
-            if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
-              bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
-            fi
-            make docker-build ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" || rc=$?
-            rm -f "$RUNNER_TEMP/gomodauth.env"
-            if [ "$rc" -ne 0 ]; then
-              echo "::error::building the integration image $IT_IMAGE failed (exit $rc)"
-              exit "$rc"
-            fi
-            image_lock || exit 1
-            if ! take_lease; then
-              echo "::error::the integration image $IT_IMAGE is missing after one rebuild, so this job holds no lease on it"
-              exit 1
-            fi
-          fi
-          image_unlock
-          echo "IT_LEASE=$lease" >> "$GITHUB_ENV"
-          echo "IT_LEASE_ID=$id" >> "$GITHUB_ENV"
 
       # Ruling 901: the images the job built or pulled carry no private address in their history or
       # config, checked after the build and before any use, on a pool runner.
       # CUSTOMIZE (go-luks2): Makefile target, no shell scripts (#211).
       - name: Check the images carry no private address
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.IT_LEASE_ID != '' && runner.environment != 'github-hosted' }}
-        run: make ci-image-history IMAGES="$TOOLCHAIN_IMAGE $IT_LEASE_ID"
+        # v1.85.0: the toolchain image alone; the integration-image job checks its own.
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && runner.environment != 'github-hosted' }}   # v1.85.0
+        run: make ci-image-history IMAGES="$TOOLCHAIN_IMAGE"
 
       # v1.22: bound this repo's cache volumes on the host before the stages
       # add to them (ci-standard.md §6). It never fails the job. CUSTOMIZE:
@@ -2893,25 +3010,41 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: make ci-trim-caches
 
-      # v1.78 (pilot): the hosted Go cache, as in the lint job.
-      - name: Name the hosted Go cache
-        id: gocache   # v1.78 (pilot)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
-        run: |   # v1.78 (pilot)
-          echo "toolchain=${TOOLCHAIN_IMAGE##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
-          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
-          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+      # v1.85.0 (ruling 1906): the hosted Go build, lint and module caches.
+      # On a GitHub-hosted runner only, $RUNNER_TEMP/go-cache (build/, mod/,
+      # golangci/) is restored from the Actions cache in every event class
+      # and bound into the toolchain container (CI_GO_CACHE_DIR, make
+      # ci-toolchain-run). The key is the job class (GO_CACHE_JOB: one entry
+      # per class of build flags), the OS, the toolchain image's input hash,
+      # go.sum and the build tags; it falls back to the newest entry of the
+      # class. Only a run on main (a push or a schedule) saves, so no pull
+      # request or merge_group run ever writes an entry a trusted run
+      # restores. A pool runner keeps its class-scoped volumes.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
+        env:
+          GO_CACHE_JOB: unit   # CUSTOMIZE (go-luks2): lint, unit, race, fips, cover: one class per build-flag set
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${TOOLCHAIN_IMAGE##*:}-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/go-cache"
+          { echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache"; echo "GO_CACHE_T0=$(date +%s)"; } >> "$GITHUB_ENV"
 
-      # v1.78 (pilot)
-      - name: Restore the hosted Go cache
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:   # v1.78 (pilot)
-          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
-          key: go-image-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
-          restore-keys: |   # v1.78 (pilot)
-            go-image-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            go-image-${{ runner.os }}-
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
 
       - name: make build (toolchain image)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
@@ -2967,11 +3100,215 @@ jobs:
       # in the test-race job and its coverage gates in integration-coverage;
       # the image job runs no second unit pass.
 
+      # v1.85.0: the save, on main only (a push or a schedule; a pull request
+      # or merge_group run never saves). The entry keeps only what this job
+      # used: files the job did not touch (older than its start less two
+      # hours) are dropped from this private copy, and an entry still over
+      # CI_GO_CACHE_MAX_MB is not saved, so the classes stay within the
+      # repository's 10 GB limit.
+      - name: Bound the hosted Go cache (v1.85.0)
+        id: gobound
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        env:
+          CI_GO_CACHE_MAX_MB: 1000   # CUSTOMIZE (go-luks2): five classes (lint, unit, race, fips, cover) x 2 toolchain generations x 1000 MB stay under 10 GB
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
+          find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
+          mb=$(du -sm "$CI_GO_CACHE_DIR" | cut -f1)
+          if [ "$mb" -gt "$CI_GO_CACHE_MAX_MB" ]; then
+            echo "::warning title=go-cache::the Go cache is $mb MB, over CI_GO_CACHE_MAX_MB ($CI_GO_CACHE_MAX_MB); not saved"
+            exit 0
+          fi
+          echo "save=true" >> "$GITHUB_OUTPUT"
+          echo "Go cache: $mb MB"
+
+      - name: Save the hosted Go cache (v1.85.0)
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.gobound.outputs.save == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+
       - name: Tear down
         if: always()
+        run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain"
+
+  # v1.85.0 (Tenant Agent order, rulings 1894 and 1901): the integration
+  # image is built AT MOST ONCE per run. This job resolves main's
+  # `ci-it:<hash>-main` (read-only); on a hit integration and soak pull that
+  # digest and nothing is built. On a miss it builds the image once (`make
+  # docker-build`, over the run's toolchain image) and hands it, with its
+  # image id and the package index sums its tag hashed, to integration and
+  # soak as an artifact. It runs wherever the image job runs, so a code PR
+  # still proves the image builds. CUSTOMIZE (go-luks2): before, the image
+  # job and each of the three hosted integration shards built it.
+  integration-image:
+    name: Integration image [build once, hand to the jobs]
+    needs: [preflight, toolchain]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    timeout-minutes: 90       # CUSTOMIZE: ceil(1.5 x a cold integration image build's p95)
+    permissions:
+      contents: read
+      packages: read          # the ghcr.io lookup and the toolchain pull
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+      artifact: ${{ steps.save.outputs.artifact }}
+      id: ${{ steps.save.outputs.id }}
+      apk_index_sum: ${{ steps.index.outputs.apk_index_sum }}
+      apt_index_sum: ${{ steps.index.outputs.apt_index_sum }}   # CUSTOMIZE (go-luks2): the Debian index too
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # v1.21.1: mask the forge credentials before any other step (as above).
+      - name: Mask the forge credentials
         run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887: the LAN addresses this runner's environment names, masked
+      # before any step that builds can print one.
+      # CUSTOMIZE (go-luks2): Makefile target, no shell scripts (#211).
+      - name: Mask the LAN addresses
+        run: make ci-mask-lan
+
+      - name: Reap stale CI stacks
+        run: make ci-reap-stacks
+
+      # A GitHub-hosted runner starts with about 14 GB free; this job builds
+      # the integration image over the toolchain image.
+      - name: Free runner disk
+        if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
+        run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')
+          echo "free on /: ${avail:-unknown}G (threshold 16G)"
+          if [ -n "$avail" ] && [ "$avail" -ge 16 ]; then echo "16G or more free: nothing removed"; exit 0; fi
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # v1.29 (ruling 220(5)): the Alpine and Debian package index checksums
+      # join the integration image's tag hash (`make -s apk-index-sum`, `make
+      # -s apt-index-sum`); this job reads them once and hands them on.
+      - name: Read the Alpine package index
+        id: index
+        run: |
+          sum=$(make -s apk-index-sum)
+          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
+          echo "apk_index_sum=$sum" >> "$GITHUB_OUTPUT"
+          sum=$(make -s apt-index-sum)
+          echo "APT_INDEX_SUM=$sum" >> "$GITHUB_ENV"
+          echo "apt_index_sum=$sum" >> "$GITHUB_OUTPUT"
+
+      # v1.23: the content-addressed integration image, go-luks2-ci-it:<hash>.
+      - name: Name the integration image
+        run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      - name: Resolve the integration image (v1.85.0)
+        id: resolve
+        if: ${{ github.server_url == 'https://github.com' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ref=$(make -s ci-image-cache-resolve IMAGE_FAMILY=it); then
+            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "integration image: $ref (main's build of this content hash); nothing to build"
+          else
+            echo "::notice title=integration-image::no published integration image for this content hash; this job builds it once for this run"
+          fi
+
+      - name: Download the run's toolchain image (v1.85.0)
+        if: ${{ steps.resolve.outputs.hit != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        if: ${{ steps.resolve.outputs.hit != 'true' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+          # v1.85.0: the digest preflight resolved once, or the run's one build
+          # (artifact and image id); empty on a pool runner's miss.
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
+        run: |
+          if make -s ci-image-cache-pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
+
+      # The integration image over the run's toolchain image: `make
+      # docker-build` skips the toolchain stage when the daemon holds its tag.
+      - name: Build the integration image once
+        if: ${{ steps.resolve.outputs.hit != 'true' }}
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+          TOOLCHAIN_HIT: ${{ steps.tcache.outputs.hit }}
+        run: |
+          if [ "$TOOLCHAIN_HIT" != true ]; then
+            if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+              echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+              exit 1
+            fi
+          fi
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+            done )
+          bp=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          # CUSTOMIZE (go-luks2): the integration image is built FROM base, not
+          # FROM toolchain, and docker-build-toolchain rebuilds a held tag, so
+          # this builds the integration image alone (`make docker-build` would
+          # build the toolchain image a second time, 3.5 minutes on PR #593).
+          make docker-build-integration ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null || true
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "IT_BUILT=true" >> "$GITHUB_ENV"
+
+      # Ruling 901: the image this job built carries no private address in
+      # its history or config, on a pool runner.
+      # CUSTOMIZE (go-luks2): this job builds the integration image alone.
+      - name: Check the images carry no private address
+        if: ${{ !cancelled() && env.IT_BUILT == 'true' && runner.environment != 'github-hosted' }}
+        run: make ci-image-history IMAGES="$IT_IMAGE"
+
+      - name: Hand the integration image to the run's jobs
+        id: save
+        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/handoff-it"
+          id=$(make -s ci-image-cache-save IMAGE_FAMILY=it IMAGE_FILE="$RUNNER_TEMP/handoff-it/it.tar")
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "artifact=integration-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - if: ${{ steps.save.outputs.artifact != '' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.save.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-it/it.tar
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Tear down
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain" "$RUNNER_TEMP/handoff-it"
 
   # v1.78 (pilot): the lint-gates job (7s on #538) is gone; its probe and
   # `make lint-gates` run as steps of the lint job, with the same path gate
@@ -2989,16 +3326,19 @@ jobs:
   merge-check:
     name: Merged Tree
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
-    needs: preflight   # v1.34
+    needs: [preflight, toolchain]   # v1.34; v1.85.0: the run's one toolchain image
     # v1.26: never on a draft. v1.30: only on the guard's `run`.
     # CUSTOMIZE (go-luks2, CI speed): pull_request only. A push, merge_group,
     # schedule or dispatch run already builds the merged tree as its HEAD;
     # CI Gate reads this job as `pull` (a skip off pull_request passes).
-    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) }}
     timeout-minutes: 60
     env:
       # CUSTOMIZE (v1.22): the image job's cache class, for its stage.
-      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    permissions:            # v1.85.0: packages: read pulls the run's toolchain image from ghcr.io
+      contents: read
+      packages: read
     steps:
       # Full history: merge-tree needs the base branch.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -3049,9 +3389,49 @@ jobs:
           fi
           echo "MERGED_TREE=.merged" >> "$GITHUB_ENV"
 
-      - name: Build the toolchain image
-        if: env.MERGED_TREE != ''
+      # v1.85.0: the run's one toolchain build, handed over as an artifact
+      # when preflight's lookup missed. Only a GitHub-hosted job downloads it;
+      # a pool job never pulls an artifact over the WAN (ruling 862) and
+      # builds from its host's cache instead.
+      - name: Download the run's toolchain image (v1.85.0)
+        if: ${{ env.MERGED_TREE != '' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      # v1.85.0: the toolchain image the run resolved (preflight) or built
+      # once (the toolchain job); a miss falls through to the build below.
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        if: ${{ env.MERGED_TREE != '' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+          # v1.85.0: the digest preflight resolved once, or the run's one build
+          # (artifact and image id); empty on a pool runner's miss.
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
+          if make -s ci-image-cache-pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
+
+      - name: Build the toolchain image
+        if: ${{ env.MERGED_TREE != '' && steps.tcache.outputs.hit != 'true' }}   # v1.85.0
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+        run: |
+          # v1.85.0: the run resolved or built its one toolchain image; on a
+          # GitHub-hosted runner a job that could not take it fails and never
+          # builds a second copy. A pool runner builds from its host's cache
+          # (ruling 862: no artifact over the WAN).
+          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
@@ -3062,28 +3442,43 @@ jobs:
           fi
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
 
-      # v1.78 (pilot): the hosted Go cache, as in the lint job, only when
-      # there is a merged tree to compile (so no empty cache is saved).
-      - name: Name the hosted Go cache
-        id: gocache   # v1.78 (pilot)
-        if: ${{ env.MERGED_TREE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
-        run: |   # v1.78 (pilot)
-          tc=$(make -s toolchain-image)   # v1.78 (pilot)
-          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
-          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
-          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+      # v1.85.0 (ruling 1906): the hosted Go build, lint and module caches.
+      # On a GitHub-hosted runner only, $RUNNER_TEMP/go-cache (build/, mod/,
+      # golangci/) is restored from the Actions cache in every event class
+      # and bound into the toolchain container (CI_GO_CACHE_DIR, make
+      # ci-toolchain-run). The key is the job class (GO_CACHE_JOB: one entry
+      # per class of build flags), the OS, the toolchain image's input hash,
+      # go.sum and the build tags; it falls back to the newest entry of the
+      # class. Only a run on main (a push or a schedule) saves, so no pull
+      # request or merge_group run ever writes an entry a trusted run
+      # restores. A pool runner keeps its class-scoped volumes.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ env.MERGED_TREE != '' && !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
+        env:
+          GO_CACHE_JOB: unit   # CUSTOMIZE (go-luks2): lint, unit, race, fips, cover: one class per build-flag set
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${TOOLCHAIN_IMAGE##*:}-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/go-cache"
+          { echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache"; echo "GO_CACHE_T0=$(date +%s)"; } >> "$GITHUB_ENV"
 
-      # v1.78 (pilot)
-      - name: Restore the hosted Go cache
-        if: ${{ env.MERGED_TREE != '' && steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:   # v1.78 (pilot)
-          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
-          key: go-merged-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
-          restore-keys: |   # v1.78 (pilot)
-            go-merged-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            go-merged-${{ runner.os }}-
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
 
       - name: Compile the merged tree (toolchain image)
         if: env.MERGED_TREE != ''
@@ -3093,7 +3488,7 @@ jobs:
 
       - name: Tear down
         if: always()
-        run: rm -rf "$RUNNER_TEMP/gomodauth.env" .merged
+        run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain" .merged
 
   # v1.29.2 (ruling 239(8)): a CUSTOMIZE job that runs only when certain
   # paths change (the preflight job gains an output for them, `optee` here)
@@ -3143,7 +3538,10 @@ jobs:
         shard: ${{ fromJSON(github.server_url == 'https://github.com' && '[1, 2, 3]' || '[0]') }}
     # v1.26: never on a draft PR, ci:full or not. v1.30: only on the guard's
     # `run` (a dispatch off main is refused).
-    needs: preflight   # v1.34
+    needs: [preflight, integration-image]   # v1.34; v1.85.0: the run's one integration image
+    # v1.85.0: integration-image ran past a skipped toolchain job (a registry
+    # hit), and Actions skips a job whose needs chain holds a skip unless its
+    # if: has a status function, so it names integration-image's success.
     # v1.41 (ruling 742 (2)): every PR, as main; a docs-only PR skips it, as
     # it skips build and make coverage, and CI Gate reads it as `code`.
     # v1.67 (Tenant Agent order 2026-12-01 18:17Z, replacing 742 (2)): CI_FULL_TIER's
@@ -3151,7 +3549,7 @@ jobs:
     # the merge_group run always does. CI Gate reads it as `full`.
     # v1.76 (item 412): a ci:full PR also needs a changed file matching
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
-    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && needs.preflight.outputs.integration_paths != 'false' }}
+    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && needs.preflight.outputs.integration_paths != 'false' && !cancelled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success' }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     timeout-minutes: 120
     env:
@@ -3163,6 +3561,10 @@ jobs:
       # CUSTOMIZE: coverage-combined's shard; empty for the forge's shard 0,
       # so coverage-combined runs every package and gates locally.
       SHARD: ${{ matrix.shard != 0 && matrix.shard || '' }}
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    permissions:            # v1.85.0: packages: read pulls main's integration image by digest
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -3203,17 +3605,47 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
 
-      # v1.29: the Alpine package index checksum (as in the image job).
+      # v1.85.0: the package index sums the integration-image job hashed into
+      # the image's tag, so this job names the very image it handed over.
       - name: Read the Alpine package index
+        env:
+          SUM: ${{ needs.integration-image.outputs.apk_index_sum }}
+          APT_SUM: ${{ needs.integration-image.outputs.apt_index_sum }}
         run: |
-          sum=$(make -s apk-index-sum)
-          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
-          sum=$(make -s apt-index-sum)
-          echo "APT_INDEX_SUM=$sum" >> "$GITHUB_ENV"
+          [ -n "$SUM" ] || { echo "::error::the integration-image job handed over no package index sum"; exit 1; }
+          echo "APK_INDEX_SUM=$SUM" >> "$GITHUB_ENV"
+          echo "APT_INDEX_SUM=$APT_SUM" >> "$GITHUB_ENV"
 
       # v1.23: the content-addressed integration image (as in the image job).
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      # v1.85.0: the run's one integration image: main's digest (the
+      # integration-image job's hit) or the artifact it built. A hosted job
+      # that cannot take it fails; it never builds a second copy.
+      - name: Download the run's integration image (v1.85.0)
+        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.integration-image.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-it
+
+      - name: Take the run's integration image (v1.85.0)
+        if: ${{ github.server_url == 'https://github.com' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ needs.integration-image.outputs.ref }}
+          IMAGE_TAR: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-it/it.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.integration-image.outputs.id }}
+        run: |
+          if make -s ci-image-cache-pull IMAGE_FAMILY=it; then
+            exit 0
+          fi
+          # A handover this hosted job cannot take fails it: no second build.
+          if [ -n "$IMAGE_REF$IMAGE_TAR" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "::error::the run's integration image $IT_IMAGE could not be taken"
+            exit 1
+          fi
 
       # v1.23: a lease on the integration image (from a Codex review). A
       # reused image can be older than REAP_IMAGE_MIN_AGE, so its age alone
@@ -3357,14 +3789,19 @@ jobs:
   # tier in its container, and this job passes only when that leg succeeded.
   integration-coverage:
     name: Integration coverage [toolchain image]
-    needs: [preflight, test-race, integration]   # CUSTOMIZE (go-luks2): test-race uploads coverage-unit
+    needs: [preflight, toolchain, test-race, integration]   # CUSTOMIZE (go-luks2): test-race uploads coverage-unit; v1.85.0: the run's one toolchain image
+    # v1.85.0: the handover terms' !cancelled() would run it after a skipped
+    # or failed Race or Integration, so it names both successes itself.
     # v1.80 (CUSTOMIZE (go-luks2)): a merge_group run skips it, as integration,
     # when a green PR run of the same tree proved it.
-    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',integration-coverage,') }}
+    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.test-race.result == 'success' && needs.integration.result == 'success' && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',integration-coverage,') }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     timeout-minutes: 30
     env:
-      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    permissions:            # v1.85.0: packages: read pulls the run's toolchain image from ghcr.io
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -3403,8 +3840,48 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - name: Build the toolchain image
+      # v1.85.0: the run's one toolchain build, handed over as an artifact
+      # when preflight's lookup missed. Only a GitHub-hosted job downloads it;
+      # a pool job never pulls an artifact over the WAN (ruling 862) and
+      # builds from its host's cache instead.
+      - name: Download the run's toolchain image (v1.85.0)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      # v1.85.0: the toolchain image the run resolved (preflight) or built
+      # once (the toolchain job); a miss falls through to the build below.
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+          # v1.85.0: the digest preflight resolved once, or the run's one build
+          # (artifact and image id); empty on a pool runner's miss.
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
+          if make -s ci-image-cache-pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
+
+      - name: Build the toolchain image
+        if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.85.0
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+        run: |
+          # v1.85.0: the run resolved or built its one toolchain image; on a
+          # GitHub-hosted runner a job that could not take it fails and never
+          # builds a second copy. A pool runner builds from its host's cache
+          # (ruling 862: no artifact over the WAN).
+          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
@@ -3415,6 +3892,7 @@ jobs:
           fi
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
 
       - name: Download the unit profile
         if: github.server_url == 'https://github.com'   # CUSTOMIZE: artifacts
@@ -3430,27 +3908,41 @@ jobs:
           pattern: coverage-integration-*
           path: profiles
 
-      # v1.78 (pilot): the hosted Go cache, as in the lint job; the combined
-      # gate compiles the coverage tools in the toolchain image.
-      - name: Name the hosted Go cache
-        id: gocache   # v1.78 (pilot)
-        if: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
-        run: |   # v1.78 (pilot)
-          tc=$(make -s toolchain-image)   # v1.78 (pilot)
-          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
-          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
-          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+      # v1.85.0 (ruling 1906): the hosted Go build, lint and module caches.
+      # On a GitHub-hosted runner only, $RUNNER_TEMP/go-cache (build/, mod/,
+      # golangci/) is restored from the Actions cache in every event class
+      # and bound into the toolchain container (CI_GO_CACHE_DIR, make
+      # ci-toolchain-run). The key is the job class (GO_CACHE_JOB: one entry
+      # per class of build flags), the OS, the toolchain image's input hash,
+      # go.sum and the build tags; it falls back to the newest entry of the
+      # class. Only a run on main (a push or a schedule) saves, so no pull
+      # request or merge_group run ever writes an entry a trusted run
+      # restores. A pool runner keeps its class-scoped volumes.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
+        env:
+          GO_CACHE_JOB: cover   # CUSTOMIZE (go-luks2): lint, unit, race, fips, cover: one class per build-flag set
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${TOOLCHAIN_IMAGE##*:}-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/go-cache"
+          { echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache"; echo "GO_CACHE_T0=$(date +%s)"; } >> "$GITHUB_ENV"
 
-      # v1.78 (pilot)
-      - name: Restore the hosted Go cache
-        if: ${{ steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:   # v1.78 (pilot)
-          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
-          key: go-covgate-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
-          restore-keys: |   # v1.78 (pilot)
-            go-covgate-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            go-covgate-${{ runner.os }}-
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
 
       - name: Combined coverage gate, unit and three shards (toolchain image)
         if: github.server_url == 'https://github.com'   # CUSTOMIZE: the shards' gate
@@ -3470,9 +3962,38 @@ jobs:
             exit 1
           fi
 
+      # v1.85.0: the save, on main only (a push or a schedule; a pull request
+      # or merge_group run never saves). The entry keeps only what this job
+      # used: files the job did not touch (older than its start less two
+      # hours) are dropped from this private copy, and an entry still over
+      # CI_GO_CACHE_MAX_MB is not saved, so the classes stay within the
+      # repository's 10 GB limit.
+      - name: Bound the hosted Go cache (v1.85.0)
+        id: gobound
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        env:
+          CI_GO_CACHE_MAX_MB: 1000   # CUSTOMIZE (go-luks2): five classes (lint, unit, race, fips, cover) x 2 toolchain generations x 1000 MB stay under 10 GB
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
+          find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
+          mb=$(du -sm "$CI_GO_CACHE_DIR" | cut -f1)
+          if [ "$mb" -gt "$CI_GO_CACHE_MAX_MB" ]; then
+            echo "::warning title=go-cache::the Go cache is $mb MB, over CI_GO_CACHE_MAX_MB ($CI_GO_CACHE_MAX_MB); not saved"
+            exit 0
+          fi
+          echo "save=true" >> "$GITHUB_OUTPUT"
+          echo "Go cache: $mb MB"
+
+      - name: Save the hosted Go cache (v1.85.0)
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.gobound.outputs.save == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+
       - name: Tear down
         if: always()
-        run: rm -f "$RUNNER_TEMP/gomodauth.env"
+        run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain"
 
   # Soak (v1.23): the integration suite looped in the integration image until
   # SOAK_MINUTES have passed, each iteration its own compose stack, torn down
@@ -3484,8 +4005,11 @@ jobs:
   soak:
     name: Soak [integration image]
     # v1.30: a dispatch off main is refused, so soak runs only on `run`.
-    needs: preflight   # v1.34
-    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.verdict == 'run' }}
+    needs: [preflight, integration-image]   # v1.34; v1.85.0: the run's one integration image
+    # v1.85.0: integration-image ran past a skipped toolchain job (a registry
+    # hit), and Actions skips a job whose needs chain holds a skip unless its
+    # if: has a status function, so it names integration-image's success.
+    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.verdict == 'run' && !cancelled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success' }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     timeout-minutes: 90       # CUSTOMIZE: SOAK_MINUTES plus one iteration
     env:
@@ -3493,6 +4017,10 @@ jobs:
       SOAK_MINUTES: 30        # CUSTOMIZE
       SOAK_TARGET: integration-test   # CUSTOMIZE: a make target of the integration image
       IT_PROJECT: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-soak
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    permissions:            # v1.85.0: packages: read pulls main's integration image by digest
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -3533,17 +4061,47 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
 
-      # v1.29: the Alpine package index checksum (as in the image job).
+      # v1.85.0: the package index sums the integration-image job hashed into
+      # the image's tag, so this job names the very image it handed over.
       - name: Read the Alpine package index
+        env:
+          SUM: ${{ needs.integration-image.outputs.apk_index_sum }}
+          APT_SUM: ${{ needs.integration-image.outputs.apt_index_sum }}
         run: |
-          sum=$(make -s apk-index-sum)
-          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
-          sum=$(make -s apt-index-sum)
-          echo "APT_INDEX_SUM=$sum" >> "$GITHUB_ENV"
+          [ -n "$SUM" ] || { echo "::error::the integration-image job handed over no package index sum"; exit 1; }
+          echo "APK_INDEX_SUM=$SUM" >> "$GITHUB_ENV"
+          echo "APT_INDEX_SUM=$APT_SUM" >> "$GITHUB_ENV"
 
       # v1.23: the content-addressed integration image (as in the image job).
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      # v1.85.0: the run's one integration image: main's digest (the
+      # integration-image job's hit) or the artifact it built. A hosted job
+      # that cannot take it fails; it never builds a second copy.
+      - name: Download the run's integration image (v1.85.0)
+        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.integration-image.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-it
+
+      - name: Take the run's integration image (v1.85.0)
+        if: ${{ github.server_url == 'https://github.com' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ needs.integration-image.outputs.ref }}
+          IMAGE_TAR: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-it/it.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.integration-image.outputs.id }}
+        run: |
+          if make -s ci-image-cache-pull IMAGE_FAMILY=it; then
+            exit 0
+          fi
+          # A handover this hosted job cannot take fails it: no second build.
+          if [ -n "$IMAGE_REF$IMAGE_TAR" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "::error::the run's integration image $IT_IMAGE could not be taken"
+            exit 1
+          fi
 
       # v1.23: a lease on the integration image (from a Codex review). A
       # reused image can be older than REAP_IMAGE_MIN_AGE, so its age alone
@@ -3680,6 +4238,79 @@ jobs:
           rm -f "$RUNNER_TEMP/soak-project"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null || true
 
+  # v1.85.0: the integration image's one writer. On a push or dispatch on
+  # main only, when the integration-image job built the image (ghcr.io had no
+  # `ci-it:<hash>-main`), it publishes that very build (never a rebuild) after
+  # the trivy image scan and the private-address check. This workflow's one
+  # job with packages: write; no pull request or merge_group run reaches it.
+  publish-integration-image:
+    name: Publish the integration image [main]
+    needs: [preflight, toolchain, integration-image]
+    if: ${{ !cancelled() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.integration-image.result == 'success' && needs.integration-image.outputs.artifact != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write         # the push to ghcr.io, on main only
+    env:
+      APK_INDEX_SUM: ${{ needs.integration-image.outputs.apk_index_sum }}
+      APT_INDEX_SUM: ${{ needs.integration-image.outputs.apt_index_sum }}   # CUSTOMIZE (go-luks2): the Debian index too
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # v1.21.1: mask the forge credentials before any other step (as above).
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887: the LAN addresses this runner's environment names, masked
+      # before any step that builds can print one.
+      # CUSTOMIZE (go-luks2): Makefile target, no shell scripts (#211).
+      - name: Mask the LAN addresses
+        run: make ci-mask-lan
+
+      - name: Download the run's toolchain image (v1.85.0)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+
+      - name: Take the toolchain image (the scan runs in it)
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
+        run: make -s ci-image-cache-pull IMAGE_FAMILY=toolchain
+
+      - name: Download the run's integration image
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.integration-image.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-it
+
+      - name: Publish the integration image when ghcr.io lacks its hash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_TAR: ${{ runner.temp }}/handoff-it/it.tar
+          IMAGE_ID: ${{ needs.integration-image.outputs.id }}
+          IN_IMAGE_NETWORK: bridge   # the scan reads the trivy database
+        run: |
+          make -s ci-image-cache-pull IMAGE_FAMILY=it
+          make ci-image-cache-publish IMAGE_FAMILY=it
+
+      - name: Tear down
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/handoff-toolchain" "$RUNNER_TEMP/handoff-it"
+
   # ---- PR tier, continued ----
   #
   # CUSTOMIZE: THE RACE LEGS, a job of the integration job's shape in
@@ -3694,18 +4325,21 @@ jobs:
   test-race:
     name: Race
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
-    needs: preflight   # v1.34
+    needs: [preflight, toolchain]   # v1.34; v1.85.0: the run's one toolchain image
     # v1.26: never on a draft. v1.30: only on the guard's `run`.
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) }}
     timeout-minutes: 60
     env:
       # CUSTOMIZE (v1.22): the image job's cache class, for its stage.
-      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
       # CUSTOMIZE (v1.29.4's memory bound): the -race run of pkg/luks2 holds
       # several Argon2id derivations at once, each up to its memory cost and
       # multiplied by the race detector's shadow memory, and was OOM-killed
       # under the 8g default. 14g fits a 16 GB hosted runner.
       IN_IMAGE_MEMORY: 14g
+    permissions:            # v1.85.0: packages: read pulls the run's toolchain image from ghcr.io
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -3728,9 +4362,49 @@ jobs:
       - name: Reap stale CI stacks
         run: make ci-reap-stacks
 
-      - name: Build the toolchain image
-        if: needs.preflight.outputs.docs_only != 'true'
+      # v1.85.0: the run's one toolchain build, handed over as an artifact
+      # when preflight's lookup missed. Only a GitHub-hosted job downloads it;
+      # a pool job never pulls an artifact over the WAN (ruling 862) and
+      # builds from its host's cache instead.
+      - name: Download the run's toolchain image (v1.85.0)
+        if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      # v1.85.0: the toolchain image the run resolved (preflight) or built
+      # once (the toolchain job); a miss falls through to the build below.
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        if: ${{ needs.preflight.outputs.docs_only != 'true' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+          # v1.85.0: the digest preflight resolved once, or the run's one build
+          # (artifact and image id); empty on a pool runner's miss.
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
+          if make -s ci-image-cache-pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
+
+      - name: Build the toolchain image
+        if: ${{ needs.preflight.outputs.docs_only != 'true' && steps.tcache.outputs.hit != 'true' }}   # v1.85.0
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+        run: |
+          # v1.85.0: the run resolved or built its one toolchain image; on a
+          # GitHub-hosted runner a job that could not take it fails and never
+          # builds a second copy. A pool runner builds from its host's cache
+          # (ruling 862: no artifact over the WAN).
+          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
@@ -3741,28 +4415,43 @@ jobs:
           fi
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
 
-      # v1.78 (pilot): the hosted Go cache, as in the lint job, apart from
-      # the non-race build caches by its key (go-race-...).
-      - name: Name the hosted Go cache
-        id: gocache   # v1.78 (pilot)
-        if: ${{ needs.preflight.outputs.docs_only != 'true' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
-        run: |   # v1.78 (pilot)
-          tc=$(make -s toolchain-image)   # v1.78 (pilot)
-          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
-          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
-          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+      # v1.85.0 (ruling 1906): the hosted Go build, lint and module caches.
+      # On a GitHub-hosted runner only, $RUNNER_TEMP/go-cache (build/, mod/,
+      # golangci/) is restored from the Actions cache in every event class
+      # and bound into the toolchain container (CI_GO_CACHE_DIR, make
+      # ci-toolchain-run). The key is the job class (GO_CACHE_JOB: one entry
+      # per class of build flags), the OS, the toolchain image's input hash,
+      # go.sum and the build tags; it falls back to the newest entry of the
+      # class. Only a run on main (a push or a schedule) saves, so no pull
+      # request or merge_group run ever writes an entry a trusted run
+      # restores. A pool runner keeps its class-scoped volumes.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ needs.preflight.outputs.docs_only != 'true' && !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
+        env:
+          GO_CACHE_JOB: race   # CUSTOMIZE (go-luks2): lint, unit, race, fips, cover: one class per build-flag set
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${TOOLCHAIN_IMAGE##*:}-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/go-cache"
+          { echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache"; echo "GO_CACHE_T0=$(date +%s)"; } >> "$GITHUB_ENV"
 
-      # v1.78 (pilot)
-      - name: Restore the hosted Go cache
-        if: ${{ needs.preflight.outputs.docs_only != 'true' && steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:   # v1.78 (pilot)
-          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
-          key: go-race-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
-          restore-keys: |   # v1.78 (pilot)
-            go-race-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            go-race-${{ runner.os }}-
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
 
       # CUSTOMIZE (go-luks2, CI speed): the unit tier runs ONCE, here, under
       # -race. Its legs write the per-package profiles and the coverage gate
@@ -3782,9 +4471,38 @@ jobs:
           name: coverage-unit
           path: coverage.out
 
+      # v1.85.0: the save, on main only (a push or a schedule; a pull request
+      # or merge_group run never saves). The entry keeps only what this job
+      # used: files the job did not touch (older than its start less two
+      # hours) are dropped from this private copy, and an entry still over
+      # CI_GO_CACHE_MAX_MB is not saved, so the classes stay within the
+      # repository's 10 GB limit.
+      - name: Bound the hosted Go cache (v1.85.0)
+        id: gobound
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        env:
+          CI_GO_CACHE_MAX_MB: 1000   # CUSTOMIZE (go-luks2): five classes (lint, unit, race, fips, cover) x 2 toolchain generations x 1000 MB stay under 10 GB
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
+          find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
+          mb=$(du -sm "$CI_GO_CACHE_DIR" | cut -f1)
+          if [ "$mb" -gt "$CI_GO_CACHE_MAX_MB" ]; then
+            echo "::warning title=go-cache::the Go cache is $mb MB, over CI_GO_CACHE_MAX_MB ($CI_GO_CACHE_MAX_MB); not saved"
+            exit 0
+          fi
+          echo "save=true" >> "$GITHUB_OUTPUT"
+          echo "Go cache: $mb MB"
+
+      - name: Save the hosted Go cache (v1.85.0)
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.gobound.outputs.save == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+
       - name: Tear down
         if: always()
-        run: rm -f "$RUNNER_TEMP/gomodauth.env"
+        run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain"
 
   # CUSTOMIZE: THE FIPS 140-3 GATE, a job of the integration job's shape in
   # the toolchain image; `make test-fips-mode` holds its mode, packages and
@@ -3808,12 +4526,15 @@ jobs:
     # v1.67's as the integration job does: a pull_request runs it only when
     # labelled ci:full, the merge_group run always does, and CI Gate reads it
     # as `full`.
-    needs: preflight   # v1.34
-    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
+    needs: [preflight, toolchain]   # v1.34; v1.85.0: the run's one toolchain image
+    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.docs_only != 'true' }}
     timeout-minutes: 30
     env:
       # CUSTOMIZE (v1.22): the image job's cache class, for its stage.
-      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    permissions:            # v1.85.0: packages: read pulls the run's toolchain image from ghcr.io
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -3836,8 +4557,48 @@ jobs:
       - name: Reap stale CI stacks
         run: make ci-reap-stacks
 
-      - name: Build the toolchain image
+      # v1.85.0: the run's one toolchain build, handed over as an artifact
+      # when preflight's lookup missed. Only a GitHub-hosted job downloads it;
+      # a pool job never pulls an artifact over the WAN (ruling 862) and
+      # builds from its host's cache instead.
+      - name: Download the run's toolchain image (v1.85.0)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      # v1.85.0: the toolchain image the run resolved (preflight) or built
+      # once (the toolchain job); a miss falls through to the build below.
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+          # v1.85.0: the digest preflight resolved once, or the run's one build
+          # (artifact and image id); empty on a pool runner's miss.
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
+          if make -s ci-image-cache-pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
+
+      - name: Build the toolchain image
+        if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.85.0
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+        run: |
+          # v1.85.0: the run resolved or built its one toolchain image; on a
+          # GitHub-hosted runner a job that could not take it fails and never
+          # builds a second copy. A pool runner builds from its host's cache
+          # (ruling 862: no artifact over the WAN).
+          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
@@ -3848,35 +4609,79 @@ jobs:
           fi
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
 
-      # v1.78 (pilot): the hosted Go cache, as in the lint job; its own key
-      # keeps the GOFIPS140 build cache apart from the others.
-      - name: Name the hosted Go cache
-        id: gocache   # v1.78 (pilot)
-        if: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}   # v1.78 (pilot)
-        run: |   # v1.78 (pilot)
-          tc=$(make -s toolchain-image)   # v1.78 (pilot)
-          echo "toolchain=${tc##*:}" >> "$GITHUB_OUTPUT"   # v1.78 (pilot)
-          mkdir -p "$RUNNER_TEMP/go-cache"   # v1.78 (pilot)
-          echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"   # v1.78 (pilot)
+      # v1.85.0 (ruling 1906): the hosted Go build, lint and module caches.
+      # On a GitHub-hosted runner only, $RUNNER_TEMP/go-cache (build/, mod/,
+      # golangci/) is restored from the Actions cache in every event class
+      # and bound into the toolchain container (CI_GO_CACHE_DIR, make
+      # ci-toolchain-run). The key is the job class (GO_CACHE_JOB: one entry
+      # per class of build flags), the OS, the toolchain image's input hash,
+      # go.sum and the build tags; it falls back to the newest entry of the
+      # class. Only a run on main (a push or a schedule) saves, so no pull
+      # request or merge_group run ever writes an entry a trusted run
+      # restores. A pool runner keeps its class-scoped volumes.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
+        env:
+          GO_CACHE_JOB: fips   # CUSTOMIZE (go-luks2): lint, unit, race, fips, cover: one class per build-flag set
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${TOOLCHAIN_IMAGE##*:}-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/go-cache"
+          { echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache"; echo "GO_CACHE_T0=$(date +%s)"; } >> "$GITHUB_ENV"
 
-      # v1.78 (pilot)
-      - name: Restore the hosted Go cache
-        if: ${{ steps.gocache.outputs.toolchain != '' }}   # v1.78 (pilot)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:   # v1.78 (pilot)
-          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)
-          key: go-fips-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)
-          restore-keys: |   # v1.78 (pilot)
-            go-fips-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-            go-fips-${{ runner.os }}-
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
 
       - name: FIPS build, import proof and unit tests (toolchain image)
         run: make ci-toolchain-run CMD="make test-fips-mode"
 
+      # v1.85.0: the save, on main only (a push or a schedule; a pull request
+      # or merge_group run never saves). The entry keeps only what this job
+      # used: files the job did not touch (older than its start less two
+      # hours) are dropped from this private copy, and an entry still over
+      # CI_GO_CACHE_MAX_MB is not saved, so the classes stay within the
+      # repository's 10 GB limit.
+      - name: Bound the hosted Go cache (v1.85.0)
+        id: gobound
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        env:
+          CI_GO_CACHE_MAX_MB: 1000   # CUSTOMIZE (go-luks2): five classes (lint, unit, race, fips, cover) x 2 toolchain generations x 1000 MB stay under 10 GB
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
+          find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
+          mb=$(du -sm "$CI_GO_CACHE_DIR" | cut -f1)
+          if [ "$mb" -gt "$CI_GO_CACHE_MAX_MB" ]; then
+            echo "::warning title=go-cache::the Go cache is $mb MB, over CI_GO_CACHE_MAX_MB ($CI_GO_CACHE_MAX_MB); not saved"
+            exit 0
+          fi
+          echo "save=true" >> "$GITHUB_OUTPUT"
+          echo "Go cache: $mb MB"
+
+      - name: Save the hosted Go cache (v1.85.0)
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.gobound.outputs.save == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+
       - name: Tear down
         if: always()
-        run: rm -f "$RUNNER_TEMP/gomodauth.env"
+        run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain"
 
   # v1.78 (DS-11247, Tenant Agent order 2026-12-03 04:47Z): the template's
   # harness scripts, through the repository's Go wrappers, on a hosted
@@ -4079,7 +4884,7 @@ jobs:
     # check line below; remove none of the template's jobs.
     # CUSTOMIZE (go-luks2, CI speed): integration is the three-shard matrix
     # (one result for all three), integration-coverage its combined gate.
-    needs: [preflight, lint, image, merge-check, test-race, integration, integration-coverage, fips, soak, template-harness, gitleaks]   # v1.34; v1.35.2 signatures.yml; v1.78 template-harness; v1.78 (pilot): lint-gates is in lint; v1.80 gitleaks
+    needs: [preflight, toolchain, lint, image, merge-check, test-race, integration-image, integration, integration-coverage, fips, soak, template-harness, gitleaks]   # v1.34; v1.35.2 signatures.yml; v1.78 template-harness; v1.78 (pilot): lint-gates is in lint; v1.80 gitleaks; v1.85.0 toolchain, integration-image
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -4159,11 +4964,15 @@ jobs:
             case "${MQ_SKIP}" in *",$1,"*) return 0;; esac
             return 1
           }
-          check() { # <job> <result> <pr|code|scoped|full|pull|nightly|diff>
+          check() { # <job> <result> <pr|code|scoped|full|pull|nightly|diff|once>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
-                if [ "${SCHEDULE_GUARD}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
+                # v1.85.0: a `once` job builds an image only when the run
+                # found none to pull; its consumers fail if they get none.
+                if [ "$3" = once ]; then
+                  echo "SKIP $1 (the image came from the registry, or this run's jobs build it on their pool hosts)"
+                elif [ "${SCHEDULE_GUARD}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
                   echo "SKIP $1 (tree proven by run ${PROOF})"
                 elif mqproven "$1"; then
                   echo "SKIP $1 (tree tested by pull_request run ${MQ_PROOF})"
@@ -4200,8 +5009,10 @@ jobs:
             echo "FAIL preflight (verdict '${SCHEDULE_GUARD:-none}': the guarded jobs skipped because the guard could not read the API; see its log)"; BAD=1
           fi
           check preflight   "${{ needs.preflight.result }}" pr
+          check toolchain   "${{ needs.toolchain.result }}" once   # v1.85.0
           check lint        "${{ needs.lint.result }}" pr
           check image       "${{ needs.image.result }}" code
+          check integration-image "${{ needs.integration-image.result }}" code   # v1.85.0
           # v1.78 (pilot): no lint-gates check; Lint Gates are steps of lint, whose result is checked above
           check merge-check "${{ needs.merge-check.result }}" pull   # CUSTOMIZE (go-luks2): pull_request only
           check test-race   "${{ needs.test-race.result }}" pr
@@ -4228,7 +5039,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, lint, image, merge-check, integration, integration-coverage, soak, test-race, fips, template-harness, gitleaks, ci-gate]
+    needs: [preflight, toolchain, lint, image, merge-check, integration-image, integration, integration-coverage, soak, publish-integration-image, test-race, fips, template-harness, gitleaks, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

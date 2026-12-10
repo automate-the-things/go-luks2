@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-pull ci-image-cache-publish
+.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish
 
 # Default target
 .DEFAULT_GOAL := help
@@ -1232,6 +1232,7 @@ override CI_STACK_PREFIX := go-luks2-ci-
 #   make ci-toolchain-run CMD="make build-linux" CI_OUT="luks-linux-amd64 luks-linux-arm64"
 #
 # v1.78 (pilot): CI_GO_CACHE_DIR, an absolute host directory (a GitHub-hosted job's runner.temp/go-cache, which actions/cache restores and saves), replaces the named cache volumes: its build/, golangci/ and, on bridge, mod/ are bind-mounted as GOCACHE, GOLANGCI_LINT_CACHE and GOMODCACHE, chowned to the container user first; the files stay world-readable for the save.
+# v7 (in-toolchain-image.sh v7, ci-template v1.85): CI_CACHE_CLASS also takes mq (a merge_group run), and a pr or mq cache volume that is still empty is seeded once from main's, mounted read-only; no class but main ever writes main's.
 IN_IMAGE_NETWORK ?= none
 CI_OUT ?=
 CI_OUT_DIR ?= $(CURDIR)
@@ -1261,8 +1262,8 @@ ci-toolchain-run: ## Run CMD in the toolchain image over a copy of the checkout 
 	esac; \
 	class="$${CI_CACHE_CLASS:-pr}"; \
 	case "$$class" in \
-		pr|main) ;; \
-		*) echo "$(COLOR_RED)CI_CACHE_CLASS must be pr or main: $$class$(COLOR_RESET)" >&2; exit 2 ;; \
+		pr|mq|main) ;; \
+		*) echo "$(COLOR_RED)CI_CACHE_CLASS must be pr, mq or main: $$class$(COLOR_RESET)" >&2; exit 2 ;; \
 	esac; \
 	cpus="$${IN_IMAGE_CPUS:-}"; \
 	if [ -z "$$cpus" ]; then \
@@ -1334,10 +1335,16 @@ ci-toolchain-run: ## Run CMD in the toolchain image over a copy of the checkout 
 		fi; \
 	elif [ "$$cache" = on ]; then \
 		vols="$(CI_STACK_PREFIX)cache-$$class"; \
+		mainvols="$(CI_STACK_PREFIX)cache-main"; \
+		seed=; margs=; \
+		if [ "$$class" != main ]; then \
+			seed="for k in gobuild golangci gomod; do [ -n \"\$$(ls -A /c/\$$k 2>/dev/null)\" ] || [ ! -d /m/\$$k ] || cp -a /m/\$$k/. /c/\$$k/ 2>/dev/null || true; done; "; \
+			margs="-v $$mainvols-gobuild:/m/gobuild:ro -v $$mainvols-golangci:/m/golangci:ro -v $$mainvols-gomod:/m/gomod:ro"; \
+		fi; \
 		docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
 			--security-opt no-new-privileges:true --user 0:0 \
-			-v "$$vols-gobuild:/c/gobuild" -v "$$vols-golangci:/c/golangci" -v "$$vols-gomod:/c/gomod" \
-			"$$TR_IMAGE" sh -c "for d in /c/*; do [ \"\$$(stat -c %u:%g \"\$$d\")\" = $$uid:$$uid ] || chown $$uid:$$uid \"\$$d\"; done" >/dev/null; \
+			-v "$$vols-gobuild:/c/gobuild" -v "$$vols-golangci:/c/golangci" -v "$$vols-gomod:/c/gomod" $$margs \
+			"$$TR_IMAGE" sh -c "$${seed}for d in /c/*; do [ \"\$$(stat -c %u:%g \"\$$d\")\" = $$uid:$$uid ] || chown -R $$uid:$$uid \"\$$d\"; done" >/dev/null; \
 		set -- "$$@" \
 			-v "$$vols-gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild \
 			-v "$$vols-golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci; \
@@ -1648,71 +1655,156 @@ ci-image-history: ## Fail when an image's history or config carries a private ad
 	done; \
 	exit "$$status"
 
-# ci-image-cache-pull and ci-image-cache-publish: the template's ci-image-cache.sh v5 (ci-template v1.77) as
-# Makefile recipes, github.com path only (the other-forge registry path is not adopted here).
-# pull tags the ghcr.io toolchain image, resolved to its digest and pulled by digest, as `make -s toolchain-image`;
-# it fails (the job builds the image) on any miss. publish builds, scans and pushes it from main (toolchain-image.yml).
+# ci-image-cache-resolve, -pull, -save and -publish: the template's ci-image-cache.sh v6 (ci-template v1.85) as
+# Makefile recipes, github.com path only (the other-forge registry path is not adopted here). IMAGE_FAMILY is
+# toolchain (the default) or it; the local tag is `make -s <family>-image`, the ghcr.io name
+# ghcr.io/<owner>/<repo>/toolchain:<hash>-main or .../ci-it:<hash>-main, where <hash> is `make -s <family>-hash`
+# when a tracked Makefile or *.mk defines it, else the local tag's tag. Every event class reads that one tag;
+# only a push or dispatch on main writes it. An image is built at most once per run:
+#   resolve  read-only, no Docker daemon: prints the digest reference of main's tag for this content hash, or exits 1
+#   pull     takes the run's image: IMAGE_TAR (+ IMAGE_ID), the one build handed over as an artifact, loaded and
+#            refused unless its id is the builder's; else IMAGE_REF, the digest resolved once; else the lookup
+#            itself. A handover that cannot be taken fails, never builds. Exits 1 on a miss (the job builds).
+#   save     writes the daemon's image to IMAGE_FILE and prints its id
+#   publish  main only: builds (toolchain) or takes the run's build (it), scans it with trivy image and
+#            ci-image-history, and pushes it when ghcr.io lacks its tag (toolchain-image.yml, publish-integration-image)
+# IMAGE_TAR, IMAGE_ID and IMAGE_REF come from the job step's environment; the token (GHCR_TOKEN) reaches curl and
+# docker on stdin only, never a command line.
 define CI_IMAGE_CACHE_RECIPE
 die() { echo "ci-image-cache: $*" >&2; exit 1; }
 
 if [ "${GITHUB_SERVER_URL:-}" != https://github.com ]; then
   case $mode in
-    pull) echo "ci-image-cache: no toolchain image cache on this forge; the job builds the image"; exit 1 ;;
+    pull) echo "ci-image-cache: no image cache on this forge; the job builds the image"; exit 1 ;;
+    resolve) echo "ci-image-cache: no image cache on this forge" >&2; exit 1 ;;
+    save) ;;
     *) die "publish runs on github.com only" ;;
   esac
 fi
-local_tag=$(make -s toolchain-image) || die "make -s toolchain-image failed"
+case $fam in
+  toolchain | it) ;;
+  *) die "IMAGE_FAMILY must be toolchain or it: $fam" ;;
+esac
+local_tag=$(make -s "$fam-image") || die "make -s $fam-image failed"
 case $local_tag in
   *:*) ;;
-  *) die "make -s toolchain-image printed '$local_tag', not <name>:<tag>" ;;
+  *) die "make -s $fam-image printed '$local_tag', not <name>:<tag>" ;;
 esac
+if [ "$mode" = save ]; then
+  [ -n "${CIC_FILE:-}" ] || die "usage: make -s ci-image-cache-save IMAGE_FAMILY=toolchain|it IMAGE_FILE=<file>"
+  got=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || die "the daemon holds no $local_tag to save"
+  docker save -o "$CIC_FILE" "$local_tag" || die "docker save of $local_tag failed"
+  printf '%s\n' "$got"
+  exit 0
+fi
 repo=${GITHUB_REPOSITORY:-}
 [ -n "$repo" ] || die "GITHUB_REPOSITORY is not set"
-path="$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')/toolchain"
-tag="${local_tag##*:}-main"
+if [ "$fam" = it ]; then leaf=ci-it; else leaf=toolchain; fi
+path="$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')/$leaf"
+# The CONTENT hash: `make -s <family>-hash` when a tracked Makefile or *.mk defines it, else the local tag's tag.
+mapfile -t mk < <(git ls-files -- Makefile '*.mk' 2>/dev/null)
+if [ "${#mk[@]}" -gt 0 ] && grep -qE "^$fam-hash[[:space:]]*:([^=]|$)" "${mk[@]}"; then
+  hash=$(make -s "$fam-hash") || die "make -s $fam-hash failed"
+else
+  hash=${local_tag##*:}
+fi
+[[ $hash =~ ^[A-Za-z0-9_.-]{1,100}$ ]] || die "the $fam content hash '$hash' is not a tag"
+# The ONE tag every event class reads, and only main writes.
+tag="$hash-main"
 ref="ghcr.io/$path:$tag"
+# The digest of ghcr.io/$path:$tag, read-only, with the job token on stdin: sha256:<64 hex> and 0, or nothing and 1.
+ghcr_digest() {
+  local tok digest
+  [ -n "${GHCR_TOKEN:-}" ] || return 1
+  tok=$(printf 'user = "x-access-token:%s"\n' "$GHCR_TOKEN" \
+    | curl -fsS --max-time 20 -K - "https://ghcr.io/token?scope=repository:$path:pull" 2>/dev/null \
+    | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p') || tok=''
+  [ -n "$tok" ] || return 1
+  digest=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" \
+    | curl -fsSI --max-time 20 -K - \
+        -H 'Accept: application/vnd.oci.image.index.v1+json' \
+        -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
+        -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+        -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+        "https://ghcr.io/v2/$path/manifests/$tag" 2>/dev/null \
+    | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p') || digest=''
+  unset tok
+  [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$digest"
+}
+if [ "$mode" = resolve ]; then
+  if digest=$(ghcr_digest); then
+    printf 'ghcr.io/%s@%s\n' "$path" "$digest"
+    exit 0
+  fi
+  echo "ci-image-cache: $ref is not in ghcr.io (or the lookup failed)" >&2
+  exit 1
+fi
 cfg=$(mktemp -d)
-trap 'rm -f "$cfg/config.json"; rmdir "$cfg" 2>/dev/null || true' EXIT
+trap 'rm -f "${cfg:-/nonexistent}/config.json"; rmdir "${cfg:-/nonexistent}" 2>/dev/null || true' EXIT
 case $mode in
   pull)
-    if docker image inspect "$local_tag" >/dev/null 2>&1; then
-      echo "ci-image-cache: the daemon holds $local_tag; no pull"
+    # The trust class (CI_CACHE_CLASS, else from the event): `main` for a push or schedule, `mq` for merge_group,
+    # `pr` for the rest. A `main` or `mq` job never uses a tag the daemon already holds unless it is the very
+    # image main published for this hash; a held tag that is not is untagged. A `pr` job may use it.
+    class=${CI_CACHE_CLASS:-}
+    if [ -z "$class" ]; then
+      case ${GITHUB_EVENT_NAME:-} in
+        push | schedule) class=main ;;
+        merge_group) class=mq ;;
+        *) class='pr' ;;
+      esac
+    fi
+    case $class in pr | mq | main) ;; *) die "CI_CACHE_CLASS must be pr, mq or main: $class" ;; esac
+    held=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || held=''
+    distrust() {
+      [ -n "$held" ] || return 0
+      docker image rm "$local_tag" >/dev/null 2>&1 \
+        || die "the daemon's $local_tag ($held) is not main's build and is in use; a $class job refuses it"
+      echo "ci-image-cache: the daemon's $local_tag ($held) is not main's published build; a $class job does not use it"
+      held=''
+    }
+    # The run's one build, handed over as an artifact: it must load as $local_tag with the builder's image id.
+    if [ -n "${IMAGE_TAR:-}" ]; then
+      [ -s "$IMAGE_TAR" ] || die "the handed-over $fam image $IMAGE_TAR is missing or empty"
+      docker load -q -i "$IMAGE_TAR" >/dev/null || die "docker load of $IMAGE_TAR failed"
+      got=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || die "$IMAGE_TAR does not hold $local_tag"
+      want=${IMAGE_ID:-}
+      [ -n "$want" ] && [ "$got" = "$want" ] || die "$local_tag loaded as $got, not the builder's ${want:-<no id>}"
+      echo "ci-image-cache: loaded $local_tag ($got), built once in this run"
+      exit 0
+    fi
+    if [ -n "$held" ] && [ "$class" = pr ]; then
+      echo "ci-image-cache: the daemon holds $local_tag; no pull (a pr job)"
       exit 0
     fi
     if [ -z "${GHCR_TOKEN:-}" ]; then
+      distrust
       echo "ci-image-cache: no GHCR_TOKEN (the job's GITHUB_TOKEN); the job builds $local_tag"
       exit 1
     fi
-    # The registry's pull token for this path, from the job token on stdin.
-    tok=$(printf 'user = "x-access-token:%s"\n' "$GHCR_TOKEN" \
-      | curl -fsS --max-time 20 -K - "https://ghcr.io/token?scope=repository:$path:pull" 2>/dev/null \
-      | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p') || tok=''
-    if [ -z "$tok" ]; then
-      echo "ci-image-cache: ghcr.io gave no pull token for $path; the job builds $local_tag"
-      exit 1
-    fi
-    digest=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" \
-      | curl -fsSI --max-time 20 -K - \
-          -H 'Accept: application/vnd.oci.image.index.v1+json' \
-          -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
-          -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-          -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
-          "https://ghcr.io/v2/$path/manifests/$tag" 2>/dev/null \
-      | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p') || digest=''
-    unset tok
-    case $digest in
-      sha256:[0-9a-f]*) [ ${#digest} = 71 ] || digest='' ;;
-      *) digest='' ;;
-    esac
-    if [ -z "$digest" ]; then
+    # IMAGE_REF is the digest reference the run resolved once; without it the job looks the tag up itself.
+    if [ -n "${IMAGE_REF:-}" ]; then
+      case $IMAGE_REF in
+        "ghcr.io/$path@sha256:"*) digest=${IMAGE_REF#*@} ;;
+        *) die "IMAGE_REF '$IMAGE_REF' is not a ghcr.io/$path digest reference" ;;
+      esac
+      [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die "IMAGE_REF carries no sha256 digest"
+    elif ! digest=$(ghcr_digest); then
+      distrust
       echo "ci-image-cache: $ref is not in ghcr.io (or the lookup failed); the job builds $local_tag"
       exit 1
     fi
     printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG=$cfg docker login ghcr.io -u x-access-token --password-stdin >/dev/null 2>&1 \
-      || { echo "ci-image-cache: the ghcr.io login failed; the job builds $local_tag"; exit 1; }
+      || { distrust; echo "ci-image-cache: the ghcr.io login failed; the job builds $local_tag"; exit 1; }
     if ! DOCKER_CONFIG=$cfg docker pull -q "ghcr.io/$path@$digest" >/dev/null 2>&1; then
+      distrust
       echo "ci-image-cache: the pull of ghcr.io/$path@$digest failed; the job builds $local_tag"
       exit 1
+    fi
+    got=$(docker image inspect -f '{{.Id}}' "ghcr.io/$path@$digest" 2>/dev/null) || got=''
+    if [ -n "$held" ] && [ "$held" != "$got" ]; then
+      echo "ci-image-cache: the daemon's $local_tag ($held) is not main's build ($got); main's replaces it"
     fi
     docker tag "ghcr.io/$path@$digest" "$local_tag"
     docker image rm "ghcr.io/$path@$digest" >/dev/null 2>&1 || true   # untags only
@@ -1722,17 +1814,23 @@ case $mode in
     [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] \
       || die "publish runs on a push to main or a dispatch on main only"
     [ "${GITHUB_REF:-}" = refs/heads/main ] || die "publish runs on main only"
-    [ -n "${GHCR_TOKEN:-}" ] || die "GHCR_TOKEN is not set (toolchain-image.yml passes the workflow GITHUB_TOKEN)"
+    [ -n "${GHCR_TOKEN:-}" ] || die "GHCR_TOKEN is not set (the publishing job passes the workflow GITHUB_TOKEN)"
     printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG=$cfg docker login ghcr.io -u x-access-token --password-stdin >/dev/null
     if DOCKER_CONFIG=$cfg docker manifest inspect "$ref" >/dev/null 2>&1; then
       echo "ci-image-cache: ghcr.io holds $ref; nothing to publish"
       exit 0
     fi
-    make docker-build-toolchain ${CIC_BUILD_ARGS:-}
-    tar=toolchain-image.tar
-    trap 'rm -f "$cfg/config.json"; rmdir "$cfg" 2>/dev/null || true; rm -f "$tar"' EXIT
+    if [ "$fam" = toolchain ]; then
+      make docker-build-toolchain ${CIC_BUILD_ARGS:-}
+    else
+      # The integration image is published as the run built it (its build upgrades packages, so a rebuild can
+      # differ); never rebuilt here.
+      docker image inspect "$local_tag" >/dev/null 2>&1 || die "the daemon holds no $local_tag to publish (load the run's build first)"
+    fi
+    tar=$fam-image.tar
+    trap 'rm -f "${cfg:-/nonexistent}/config.json"; rmdir "${cfg:-/nonexistent}" 2>/dev/null || true; rm -f "$tar"' EXIT
     docker save -o "$tar" "$local_tag"
-    if ! make ci-toolchain-run TOOLCHAIN_IMAGE="$local_tag" \
+    if ! make ci-toolchain-run TOOLCHAIN_IMAGE="$(make -s toolchain-image)" \
         CMD="trivy image --input $tar --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1"; then
       die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push"
     fi
@@ -1740,26 +1838,45 @@ case $mode in
     make ci-image-history IMAGES="$local_tag" \
       || die "$local_tag carries a private address in its history or config; refusing the push"
     docker tag "$local_tag" "$ref"
-    DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null
+    # v7: ghcr.io at times denies the push that creates a new package and
+    # takes the same push a minute later: a bounded retry, then a failure
+    # that says what to check.
+    try=1
+    until DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null; do
+      [ "$try" -lt "${CI_PUBLISH_TRIES:-4}" ] \
+        || die "ghcr.io refused the push of $ref $try times; if the package ghcr.io/$path exists, an organization owner adds this repository with the Write role under the package's Manage Actions access"
+      echo "ci-image-cache: ghcr.io refused the push of $ref (attempt $try); retrying in ${CI_PUBLISH_WAIT:-30}s"
+      sleep "${CI_PUBLISH_WAIT:-30}"
+      try=$((try + 1))
+    done
     digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ref" 2>/dev/null || echo unknown)
     docker image rm "$ref" >/dev/null 2>&1 || true
     echo "ci-image-cache: published $local_tag as $digest"
-    echo "::notice title=toolchain-image::$digest"
+    echo "::notice title=$fam-image::$digest"
     ;;
 esac
 endef
 
-ci-image-cache-pull ci-image-cache-publish: SHELL := /bin/bash
-ci-image-cache-pull ci-image-cache-publish: .SHELLFLAGS := -euo pipefail -c
-ci-image-cache-pull ci-image-cache-publish: export CI_IMAGE_CACHE_SH := $(value CI_IMAGE_CACHE_RECIPE)
+IMAGE_FAMILY ?= toolchain
+IMAGE_FILE ?=
+CI_IMAGE_CACHE_TARGETS := ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish
+$(CI_IMAGE_CACHE_TARGETS): SHELL := /bin/bash
+$(CI_IMAGE_CACHE_TARGETS): .SHELLFLAGS := -euo pipefail -c
+$(CI_IMAGE_CACHE_TARGETS): export CI_IMAGE_CACHE_SH := $(value CI_IMAGE_CACHE_RECIPE)
+$(CI_IMAGE_CACHE_TARGETS): export CIC_FAMILY := $(IMAGE_FAMILY)
+ci-image-cache-save: export CIC_FILE := $(IMAGE_FILE)
 # GO_BUILD_PROXY and APT_PROXY reach the sub-make through the environment (both
 # exported), never through CIC_BUILD_ARGS: its unquoted expansion word-splits
 # but keeps any quotes, which would end up inside the BuildKit secret.
 ci-image-cache-publish: export CIC_BUILD_ARGS := $(strip $(if $(MODULE_ENV_FILE),MODULE_ENV_FILE=$(MODULE_ENV_FILE)))
-ci-image-cache-pull: ## Pull the ghcr.io toolchain image for this hash by digest, or fail so the job builds it (CI, ci-template v1.77)
-	@mode=pull; eval "$$CI_IMAGE_CACHE_SH"
-ci-image-cache-publish: ## Build, scan and push the toolchain image to ghcr.io when it lacks this hash (toolchain-image.yml)
-	@mode=publish; eval "$$CI_IMAGE_CACHE_SH"
+ci-image-cache-resolve: ## Print the digest reference of main's ghcr.io image for this content hash (IMAGE_FAMILY=toolchain|it), read-only, or fail (CI, ci-template v1.85)
+	@mode=resolve fam=$$CIC_FAMILY; eval "$$CI_IMAGE_CACHE_SH"
+ci-image-cache-pull: ## Take the run's image (IMAGE_TAR+IMAGE_ID, else IMAGE_REF, else a lookup) as `make -s <family>-image`, or fail so the job builds it (CI, ci-template v1.85)
+	@mode=pull fam=$$CIC_FAMILY; eval "$$CI_IMAGE_CACHE_SH"
+ci-image-cache-save: ## Write the daemon's IMAGE_FAMILY image to IMAGE_FILE for the run's other jobs and print its id (CI, ci-template v1.85)
+	@mode=save fam=$$CIC_FAMILY; eval "$$CI_IMAGE_CACHE_SH"
+ci-image-cache-publish: ## Scan and push the IMAGE_FAMILY image to ghcr.io when it lacks this hash, on main only (toolchain-image.yml, ci.yml publish-integration-image)
+	@mode=publish fam=$$CIC_FAMILY; eval "$$CI_IMAGE_CACHE_SH"
 
 
 # Never build through a go.work workspace.
