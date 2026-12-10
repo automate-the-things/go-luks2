@@ -223,9 +223,11 @@ verification digests (their values are inputs) and the requirement flag.
 `ReencryptCheckpoint` returns the header at a checkpoint: the segment table of
 `ReencryptSegmentsAt` with each digest's `segments` list reassigned.
 
-`pkg/luks2` now writes the init and checkpoint headers, for key rotation with
-checksum resilience only, through an unexported data path (the API comes in a
-later slice). It is the only writer of a header in reencryption: it encodes
+`pkg/luks2` now writes the init and checkpoint headers through an exported
+data path: `Volume.Reencrypt` rotates the volume key (with an optional change
+among the ciphers `Format` writes) under checksum, journal or none resilience,
+and `Volume.ResumeReencrypt` continues a run this library or cryptsetup
+started. It is the only writer of a header in reencryption: it encodes
 with `EncodeMetadataIgnoringRequirements`, and every other write still refuses
 the container (`EncodeMetadata` refuses an online reencryption header). The
 final header drops the requirement and goes through the normal write path.
