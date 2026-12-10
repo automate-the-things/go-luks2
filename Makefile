@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish
+.PHONY: api-dump api-diff api-baseline coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish
 
 # Default target
 .DEFAULT_GOAL := help
@@ -665,15 +665,26 @@ host-integration-test: build ## Run integration tests on host (requires sudo, NO
 
 test-integration: integration-test ## Alias for integration-test
 
-# api-diff checks every disposition in test/tools/apidump/baseline is honoured by the current API.
+# api-diff gates the exported API of every pkg/ package: pkg/luks2 honors every
+# redesign disposition in test/tools/apidump/baseline, and every pkg/ package
+# matches its listing in test/tools/apidump/surface exactly (a removed export
+# is an incompatible change; an addition is recorded with make api-baseline).
 API_BASELINE=test/tools/apidump/baseline
+API_SURFACE=test/tools/apidump/surface
+API_PKGS=$(sort $(notdir $(patsubst %/,%,$(wildcard pkg/*/))))
 
-api-dump: ## Print the exported API of pkg/luks2 and cmd/luks2
-	@$(GO) run ./test/tools/apidump dump ./pkg/luks2
+api-dump: ## Print the exported API of every pkg/ package and cmd/luks2
+	@for p in $(API_PKGS); do $(GO) run ./test/tools/apidump dump ./pkg/$$p || exit 1; done
 	@$(GO) run ./test/tools/apidump dump ./cmd/luks2
 
-api-diff: ## Gate: the current pkg/luks2 API honors every disposition in baseline/disposition-luks2.tsv
+api-diff: ## Gate: every pkg/ package matches its listing in test/tools/apidump/surface; pkg/luks2 honors baseline/disposition-luks2.tsv
 	@$(GO) run ./test/tools/apidump honor $(API_BASELINE)/luks2.tsv $(API_BASELINE)/disposition-luks2.tsv ./pkg/luks2
+	@$(GO) run ./test/tools/apidump surface $(API_SURFACE) ./pkg
+
+api-baseline: ## Record a deliberate API change: rewrite every test/tools/apidump/surface listing from the tree
+	@rm -f $(API_SURFACE)/*.tsv
+	@for p in $(API_PKGS); do $(GO) run ./test/tools/apidump dump ./pkg/$$p > $(API_SURFACE)/$$p.tsv || exit 1; done
+	@echo "recorded $(API_PKGS) in $(API_SURFACE); review git diff $(API_SURFACE)"
 
 bench: ## Run benchmarks
 	@echo "$(COLOR_BOLD)Running benchmarks...$(COLOR_RESET)"
