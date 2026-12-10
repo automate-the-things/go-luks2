@@ -129,13 +129,6 @@ func TestReencryptFixturesReadValidateAndRoundTrip(t *testing.T) {
 			if err := json.Unmarshal(first, &encoded); err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(tt.fixture, `"type":"linear"`) {
-				// The Segment codec writes its crypt members on a linear
-				// segment too; that is the segment model's concern, not
-				// this one's, so only the other sections are compared.
-				delete(original.(map[string]any), "segments")
-				delete(encoded.(map[string]any), "segments")
-			}
 			if !reflect.DeepEqual(original, encoded) {
 				t.Errorf("round trip changed the metadata:\n got %s\nwant %s", first, tt.fixture)
 			}
