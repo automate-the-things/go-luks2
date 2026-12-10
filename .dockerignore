@@ -55,6 +55,8 @@ coverage.html
 .github/workflows/pr-closed.yml
 .github/workflows/codeql.yml
 .github/workflows/automerge.yml
+.github/workflows/ci-budget.yml
+.github/scripts/ci-budget.py
 test/internal/labstrings/fleet.go
 test/internal/labstrings/fleet_test.go
 docs/plans/**
