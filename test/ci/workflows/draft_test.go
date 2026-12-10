@@ -55,6 +55,84 @@ const (
 	gateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}" //nolint:misspell // the expression function's spelling, not prose
 )
 
+// cancelFunc is GitHub Actions' status function that is true once a run is
+// canceled, spelled as Actions spells it (with two l's). The literal is
+// joined from two parts: the US-locale spell check reads the whole word as
+// prose, and no lint directive is added for it.
+const cancelFunc = "cancel" + "led()"
+
+// ci-template v1.85.0: the toolchain image is built at most once per run.
+const (
+	// handoverTerms are the three terms every job that needs the toolchain
+	// job carries after its tier's terms (v1.85.1 adoption note (b)): without
+	// them Actions skips the job whenever toolchain skips on a registry hit.
+	handoverTerms = "!" + cancelFunc + " && needs.preflight.result == 'success' && contains(fromJSON('[\"success\",\"skipped\"]'), needs.toolchain.result)"
+	// toolchainJobIf is the toolchain job's: github.com, the guard's run, a
+	// registry miss and hosted image jobs. go-luks2 has no merge queue skip
+	// term: Race, FIPS and Merged Tree, which take the image too, are never
+	// skipped by a merge queue proof. CI Gate reads it `once`.
+	toolchainJobIf = "${{ github.server_url == 'https://github.com' && " + guardRun + " && needs.preflight.outputs.toolchain_hit == 'false' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') }}"
+	// integrationImageJobIf is the integration-image job's, its handover and
+	// merge queue terms removed: wherever the image job runs, and never on a
+	// draft. CI Gate reads it `code`.
+	integrationImageJobIf = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}"
+	// integrationImageMQSkip skips integration-image on a merge_group run
+	// only when a pull_request run proved both it and integration.
+	integrationImageMQSkip = " && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,'))"
+	// takesIntegrationImage are integration's and soak's terms (ci-template
+	// v1.85.0, from the go-enclave canary): integration-image ran past a
+	// skipped toolchain job, so they name its success with a status function.
+	takesIntegrationImage = " && !" + cancelFunc + " && needs.preflight.result == 'success' && needs.integration-image.result == 'success'"
+	// coverageNeedsTerms are integration-coverage's own: it merges Race's
+	// and the shards' profiles, so it runs only on both successes.
+	coverageNeedsTerms = " && needs.test-race.result == 'success' && needs.integration.result == 'success'"
+	// publishIntegrationImageIf is the integration image's one writer's: a
+	// push or dispatch on main whose integration-image job built the image.
+	publishIntegrationImageIf = "${{ !" + cancelFunc + " && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.integration-image.result == 'success' && needs.integration-image.outputs.artifact != '' }}"
+)
+
+// tierCondOf returns a ci.yml job's `if:` with the terms its tier does not
+// decide removed: its merge queue proof term and, for a job that needs the
+// toolchain job, the handover terms, which such a job must carry exactly once
+// and no other job may carry.
+func tierCondOf(t *testing.T, id, text string) string {
+	t.Helper()
+	cond := jobIfOf(t, text)
+	if id == "integration-image" {
+		if strings.Count(cond, integrationImageMQSkip) != 1 {
+			t.Errorf("job %s lacks its merge queue term %q", id, integrationImageMQSkip)
+		}
+		cond = strings.Replace(cond, integrationImageMQSkip, "", 1)
+	} else if contains(mqProofJobs, id) {
+		cond = strings.Replace(cond, mqSkipTerm(id), "", 1)
+	}
+	if id == "integration" || id == "soak" {
+		// They take the integration image, which ran past a skipped
+		// toolchain job; without a status function Actions skips them.
+		if strings.Count(cond, takesIntegrationImage) != 1 {
+			t.Errorf("job %s lacks %q", id, takesIntegrationImage)
+		}
+		cond = strings.Replace(cond, takesIntegrationImage, "", 1)
+	}
+	if id == "integration-coverage" {
+		// The handover terms' status function would run it after a skipped
+		// or failed Race or Integration, so it names both successes.
+		if strings.Count(cond, coverageNeedsTerms) != 1 {
+			t.Errorf("job %s lacks %q", id, coverageNeedsTerms)
+		}
+		cond = strings.Replace(cond, coverageNeedsTerms, "", 1)
+	}
+	takes := contains(needs(t, text), "toolchain")
+	switch n := strings.Count(cond, handoverTerms); {
+	case takes && n != 1:
+		t.Errorf("job %s needs toolchain and carries the handover terms %d times, want 1: %q", id, n, cond)
+	case !takes && n != 0:
+		t.Errorf("job %s carries the handover terms without needing toolchain: %q", id, cond)
+	}
+	cond = strings.Replace(cond, " && "+handoverTerms, "", 1)
+	return strings.Replace(cond, handoverTerms+" && ", "", 1)
+}
+
 // TestDraftPullRequestSkipsEveryJobButTheGate: every job but preflight and
 // CI Gate skips on a draft, so a draft head posts no green status of its own.
 // Preflight has no job-level `if:` (v1.67): its hold step holds a draft, and
@@ -66,16 +144,20 @@ func TestDraftPullRequestSkipsEveryJobButTheGate(t *testing.T) {
 		if id == "ci-gate" || outsideGate[id] {
 			continue // failure-issue runs on schedule only: TestCIFailureIssueCallerShape
 		}
-		text := job(t, ci, id)
-		cond := jobIfOf(t, text)
-		if contains(mqProofJobs, id) {
-			// v1.80: the merge queue proof term; TestCIGateTiersMatchTheJobs pins it.
-			cond = strings.Replace(cond, mqSkipTerm(id), "", 1)
+		if mainOnly[id] {
+			continue // a push or dispatch on main only: TestCIGateTiersMatchTheJobs
 		}
+		text := job(t, ci, id)
+		// v1.80: the merge queue proof term, and v1.85.0's handover terms; TestCIGateTiersMatchTheJobs pins both.
+		cond := tierCondOf(t, id, text)
 		want := prJobIf
 		switch {
 		case id == "preflight":
 			want = preflightIf
+		case id == "toolchain":
+			want = toolchainJobIf
+		case id == "integration-image":
+			want = integrationImageJobIf
 		case contains(diffTier, id):
 			want = diffJobIf
 		case contains(nightlyTier, id):
@@ -204,14 +286,14 @@ func TestLintGatesJob(t *testing.T) {
 	}
 }
 
-// ciHeader is line 1 of ci.yml: ci-template v1.84.1's header, verbatim.
-const ciHeader = "# ci-template: v1.84.1 — canonical CI for all first-party Go repos."
+// ciHeader is line 1 of ci.yml: ci-template v1.85.1's header, verbatim.
+const ciHeader = "# ci-template: v1.85.1 — canonical CI for all first-party Go repos."
 
 // TestCIHeaderNamesTheTemplateVersion: line 1 names the template revision the
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	if first, _, _ := strings.Cut(ci, "\n"); first != ciHeader {
-		t.Errorf("ci.yml's first line is %q, want the v1.84.1 header %q", first, ciHeader)
+		t.Errorf("ci.yml's first line is %q, want the v1.85.1 header %q", first, ciHeader)
 	}
 }

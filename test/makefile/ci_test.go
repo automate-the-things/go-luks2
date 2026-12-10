@@ -498,6 +498,8 @@ func TestCIToolchainRunMountsTheCacheVolumesOfItsTrustClass(t *testing.T) {
 		{"push to main, no network", "none", "main", "main"},
 		{"pull request, bridge", "bridge", "pr", "pr"},
 		{"push to main, bridge", "bridge", "main", "main"},
+		{"merge queue, no network", "none", "mq", "mq"},
+		{"merge queue, bridge", "bridge", "mq", "mq"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			set := map[string]string{}
@@ -517,7 +519,7 @@ func TestCIToolchainRunMountsTheCacheVolumesOfItsTrustClass(t *testing.T) {
 			for _, want := range []string{
 				"--rm --network none --cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges:true --user 0:0",
 				"-v " + vols + "-gobuild:/c/gobuild", "-v " + vols + "-golangci:/c/golangci", "-v " + vols + "-gomod:/c/gomod",
-				"example/toolchain:t sh -c ", "chown 10001:10001",
+				"example/toolchain:t sh -c ", "chown -R 10001:10001",
 			} {
 				if !strings.Contains(helper, want) {
 					t.Errorf("the helper lacks %q:\n%s", want, helper)
@@ -545,9 +547,31 @@ func TestCIToolchainRunMountsTheCacheVolumesOfItsTrustClass(t *testing.T) {
 			} else if strings.Contains(create, "-gomod:") || mc != "" {
 				t.Errorf("a no-network stage leaves the image's read-only module cache:\n%s", create)
 			}
-			other := map[string]string{"pr": "main", "main": "pr"}[tc.want]
-			if strings.Contains(helper+create, "cache-"+other+"-") {
-				t.Errorf("a %s run mounts the %s caches:\n%s\n%s", tc.want, other, helper, create)
+			// in-toolchain-image.sh v7: a pr or mq run seeds its empty
+			// volumes from main's, mounted read-only in the helper only; no
+			// run mounts another class's caches writable.
+			for _, other := range []string{"pr", "mq", "main"} {
+				if other == tc.want {
+					continue
+				}
+				if strings.Contains(create, "cache-"+other+"-") {
+					t.Errorf("a %s run's stage mounts the %s caches:\n%s", tc.want, other, create)
+				}
+				for _, k := range []string{"gobuild", "golangci", "gomod"} {
+					v := "go-luks2-ci-cache-" + other + "-" + k
+					ro := "-v " + v + ":/m/" + k + ":ro"
+					switch {
+					case other == "main" && tc.want != "main":
+						if !strings.Contains(helper, ro) {
+							t.Errorf("a %s run's helper does not seed from main's %s read-only:\n%s", tc.want, k, helper)
+						}
+						if strings.Count(helper, v+":") != 1 {
+							t.Errorf("a %s run's helper mounts main's %s other than read-only:\n%s", tc.want, k, helper)
+						}
+					case strings.Contains(helper, v+":"):
+						t.Errorf("a %s run's helper mounts the %s caches:\n%s", tc.want, other, helper)
+					}
+				}
 			}
 		})
 	}
