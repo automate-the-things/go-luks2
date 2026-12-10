@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -857,5 +858,179 @@ func TestReencryptCheckpointRefusesMissingDigests(t *testing.T) {
 	}
 	if _, err := ReencryptCheckpoint(nil, nil, 0, 0, 0); !errors.Is(err, errs.ErrInvalidHeader) {
 		t.Fatalf("nil input error = %v, want ErrInvalidHeader", err)
+	}
+}
+
+// stripReencryptInit undoes what reencrypt_init added to a fixture and
+// returns the stripped header with the parameters read from the fixture.
+func stripReencryptInit(t *testing.T, m *Metadata, s *ReencryptState) (*Metadata, ReencryptInitParams) {
+	t.Helper()
+	p := ReencryptInitParams{
+		Keyslot:          s.Keyslot,
+		MoveFirstSegment: s.BackupMoved != "",
+		Version:          s.Version,
+	}
+	if final := m.Segments[s.BackupFinal]; final.Type == "crypt" {
+		p.Encryption, p.SectorSize = final.Encryption, final.SectorSize
+	}
+	if s.Keyslot.Mode != ReencryptModeDecrypt {
+		p.NewDigestID, p.NewDigest = s.NewDigest, m.Digests[s.NewDigest]
+		delete(m.Digests, s.NewDigest)
+	}
+	if s.VerificationDigest != "" {
+		p.VerificationDigestID, p.VerificationDigest = s.VerificationDigest, m.Digests[s.VerificationDigest]
+		delete(m.Digests, s.VerificationDigest)
+	}
+	delete(m.Keyslots, s.KeyslotID)
+	backups := []string{s.BackupPrevious, s.BackupFinal, s.BackupMoved}
+	for _, id := range backups {
+		delete(m.Segments, id)
+	}
+	for _, d := range m.Digests {
+		d.Segments = slices.DeleteFunc(d.Segments, func(id string) bool { return slices.Contains(backups, id) })
+	}
+	r := m.Config.Requirements
+	r.Mandatory = slices.DeleteFunc(r.Mandatory, func(f string) bool { return f == s.Requirement })
+	if len(r.Mandatory) == 0 {
+		m.Config.Requirements = nil
+	}
+	if _, in, err := m.ReencryptState(); in || err != nil {
+		t.Fatalf("stripped header still in reencryption (err %v)", err)
+	}
+	return m, p
+}
+
+func TestReencryptInitReproducesEachInitOnlyFixture(t *testing.T) {
+	for _, tt := range []struct{ name, fixture string }{
+		{"reencrypt checksum forward", reencryptChecksumForward},
+		{"reencrypt journal forward", reencryptJournalForward},
+		{"reencrypt datashift backward", reencryptDatashiftBackward},
+		{"encrypt datashift moved", encryptDatashiftMoved},
+		{"decrypt none backward", decryptNoneBackward},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := parseReencryptFixture(t, tt.fixture)
+			want := encodeReencryptFixture(t, fixture)
+			s := reencryptStateOf(t, fixture)
+			stripped, p := stripReencryptInit(t, parseReencryptFixture(t, tt.fixture), s)
+			before := encodeReencryptFixture(t, stripped)
+			got, err := ReencryptInit(stripped, p)
+			if err != nil {
+				t.Fatalf("ReencryptInit: %v", err)
+			}
+			if g := encodeReencryptFixture(t, got); !bytes.Equal(g, want) {
+				t.Fatalf("ReencryptInit does not encode as the fixture\n got %s\nwant %s", g, want)
+			}
+			if again := encodeReencryptFixture(t, stripped); !bytes.Equal(again, before) {
+				t.Fatal("ReencryptInit changed its input")
+			}
+			back, in, err := got.ReencryptState()
+			if err != nil || !in {
+				t.Fatalf("ReencryptState of the init header: in %v, err %v", in, err)
+			}
+			if back.KeyslotID != s.KeyslotID || back.Keyslot != s.Keyslot {
+				t.Fatalf("ReencryptState = %+v, want %+v", back, s)
+			}
+		})
+	}
+}
+
+func TestReencryptInitRefusals(t *testing.T) {
+	base := func(t *testing.T) (*Metadata, ReencryptInitParams) {
+		m := parseReencryptFixture(t, reencryptChecksumForward)
+		return stripReencryptInit(t, m, reencryptStateOf(t, m))
+	}
+	tests := []struct {
+		name   string
+		change func(m *Metadata, p *ReencryptInitParams)
+		want   error
+	}{
+		{"already in reencryption", func(m *Metadata, _ *ReencryptInitParams) {
+			m.Config.Requirements = &Requirements{Mandatory: []string{"online-reencrypt-v2"}}
+		}, errs.ErrInvalidHeader},
+		{"reencrypt keyslot present", func(m *Metadata, _ *ReencryptInitParams) {
+			m.Keyslots["5"] = reencryptKeyslotJSON(ReencryptKeyslot{Mode: "reencrypt", Direction: "forward", Resilience: "none"}, 0, 0)
+		}, errs.ErrInvalidHeader},
+		{"backup segment present", func(m *Metadata, _ *ReencryptInitParams) {
+			seg := cloneSegment(m.Segments["0"])
+			if err := addSegmentFlag(seg, SegmentFlagBackupFinal); err != nil {
+				panic(err)
+			}
+			m.Segments["1"] = seg
+		}, errs.ErrInvalidHeader},
+		{"no old digest for reencrypt", func(m *Metadata, _ *ReencryptInitParams) {
+			for _, d := range m.Digests {
+				d.Segments = []string{}
+			}
+		}, errs.ErrInvalidHeader},
+		{"no free keyslot area", func(m *Metadata, _ *ReencryptInitParams) {
+			m.Keyslots["1"].Area.Size = "16486400"
+		}, errs.ErrInvalidHeader},
+		{"no free keyslot id", func(m *Metadata, _ *ReencryptInitParams) {
+			for i := 0; i < MaxKeyslots; i++ {
+				if id := strconv.Itoa(i); m.Keyslots[id] == nil {
+					m.Keyslots[id] = m.Keyslots["0"]
+				}
+			}
+		}, errs.ErrInvalidHeader},
+		{"forward shift past data offset", func(_ *Metadata, p *ReencryptInitParams) {
+			p.Keyslot = ReencryptKeyslot{Mode: "reencrypt", Direction: "forward", Resilience: "datashift", ShiftSize: 1 << 30}
+		}, errs.ErrInvalidHeader},
+		{"no segment", func(m *Metadata, _ *ReencryptInitParams) {
+			m.Segments = map[string]*Segment{}
+		}, errs.ErrInvalidHeader},
+		{"version 0", func(_ *Metadata, p *ReencryptInitParams) { p.Version = 0 }, errs.ErrInvalidArgument},
+		{"bad mode", func(_ *Metadata, p *ReencryptInitParams) { p.Keyslot.Mode = "rotate" }, errs.ErrInvalidArgument},
+		{"shift without datashift", func(_ *Metadata, p *ReencryptInitParams) { p.Keyslot.ShiftSize = 512 }, errs.ErrInvalidArgument},
+		{"move outside encrypt", func(_ *Metadata, p *ReencryptInitParams) { p.MoveFirstSegment = true }, errs.ErrInvalidArgument},
+		{"missing new digest", func(_ *Metadata, p *ReencryptInitParams) { p.NewDigest = nil }, errs.ErrInvalidArgument},
+		{"new digest is old", func(_ *Metadata, p *ReencryptInitParams) { p.NewDigestID = "0" }, errs.ErrInvalidArgument},
+		{"new digest id taken", func(m *Metadata, p *ReencryptInitParams) { m.Digests[p.NewDigestID] = m.Digests["0"] }, errs.ErrInvalidArgument},
+		{"decrypt with new digest", func(_ *Metadata, p *ReencryptInitParams) { p.Keyslot.Mode = "decrypt" }, errs.ErrInvalidArgument},
+		{"no encryption", func(_ *Metadata, p *ReencryptInitParams) { p.Encryption = "" }, errs.ErrInvalidArgument},
+		{"bad sector size", func(_ *Metadata, p *ReencryptInitParams) { p.SectorSize = 1000 }, errs.ErrInvalidArgument},
+		{"v2 without verification digest", func(_ *Metadata, p *ReencryptInitParams) { p.VerificationDigest = nil }, errs.ErrInvalidArgument},
+		{"v1 with verification digest", func(_ *Metadata, p *ReencryptInitParams) { p.Version = 1 }, errs.ErrInvalidArgument},
+		{"shared digest ids", func(_ *Metadata, p *ReencryptInitParams) { p.VerificationDigestID = p.NewDigestID }, errs.ErrInvalidArgument},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, p := base(t)
+			tt.change(m, &p)
+			if _, err := ReencryptInit(m, p); !errors.Is(err, tt.want) {
+				t.Fatalf("ReencryptInit error = %v, want %v", err, tt.want)
+			}
+		})
+	}
+	if _, err := ReencryptInit(nil, ReencryptInitParams{}); !errors.Is(err, errs.ErrInvalidHeader) {
+		t.Fatalf("nil metadata error = %v, want ErrInvalidHeader", err)
+	}
+}
+
+func TestReencryptInitVersionOneAndForwardDatashift(t *testing.T) {
+	m := parseReencryptFixture(t, reencryptChecksumForward)
+	stripped, p := stripReencryptInit(t, m, reencryptStateOf(t, m))
+	p.Version, p.VerificationDigestID, p.VerificationDigest = 1, "", nil
+	p.Keyslot = ReencryptKeyslot{Mode: "reencrypt", Direction: "forward", Resilience: "datashift", ShiftSize: 8388608}
+	got, err := ReencryptInit(stripped, p)
+	if err != nil {
+		t.Fatalf("ReencryptInit: %v", err)
+	}
+	s, in, err := got.ReencryptState()
+	if err != nil || !in {
+		t.Fatalf("ReencryptState: in %v, err %v", in, err)
+	}
+	if s.Requirement != "online-reencrypt" || s.Version != 1 {
+		t.Fatalf("requirement %q version %d", s.Requirement, s.Version)
+	}
+	// LUKS2_set_keyslots_size: keyslots end at the new data offset.
+	if got.Config.KeyslotsSize != "8355840" {
+		t.Fatalf("keyslots_size = %s, want 8355840", got.Config.KeyslotsSize)
+	}
+	if final := got.Segments[s.BackupFinal]; final.Offset != "8388608" {
+		t.Fatalf("final offset = %s, want 8388608", final.Offset)
+	}
+	if area := got.Keyslots[s.KeyslotID].Area; area.Offset != "548864" || area.Size != "4096" {
+		t.Fatalf("area = %s+%s, want 548864+4096", area.Offset, area.Size)
 	}
 }

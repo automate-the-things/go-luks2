@@ -761,6 +761,488 @@ func reencryptAssignSegments(m *Metadata, s *ReencryptState, offset uint64) erro
 	return nil
 }
 
+// ReencryptInitParams are the inputs of ReencryptInit. Digest values are
+// inputs only: ReencryptInit computes no digest and handles no key.
+type ReencryptInitParams struct {
+	// Keyslot describes the reencrypt keyslot: mode, direction, resilience
+	// and, by resilience, hash and sector size or shift size.
+	Keyslot ReencryptKeyslot
+	// Encryption and SectorSize describe the new crypt segment; unused in
+	// decrypt mode.
+	Encryption string
+	SectorSize int
+	// MoveFirstSegment is CRYPT_REENCRYPT_MOVE_FIRST_SEGMENT.
+	MoveFirstSegment bool
+	// DeviceSize is params->device_size in bytes; 0 means dynamic.
+	DeviceSize uint64
+	// DetachedHeader is true when the metadata device is not the data
+	// device; it keeps keyslots_size as is for forward datashift runs.
+	DetachedHeader bool
+	// Version is the reencryption metadata version of the requirement flag.
+	Version int
+	// NewDigestID and NewDigest are the digest of the new volume key, with
+	// its keyslots; absent in decrypt mode.
+	NewDigestID string
+	NewDigest   *Digest
+	// VerificationDigestID and VerificationDigest are the reencryption
+	// metadata digest; required from version 2 on, absent for version 1.
+	VerificationDigestID string
+	VerificationDigest   *Digest
+}
+
+func reencryptArgError(format string, args ...any) error {
+	return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: fmt.Sprintf(format, args...)}
+}
+
+// canonicalID reports whether id is a decimal object id as cryptsetup writes.
+func canonicalID(id string) bool {
+	n, err := strconv.Atoi(id)
+	return err == nil && n >= 0 && strconv.Itoa(n) == id
+}
+
+// ReencryptInit returns a deep copy of m with the metadata cryptsetup's
+// reencrypt_init writes for an online reencryption: the reencrypt keyslot,
+// the backup segments, the new and verification digests and the
+// online-reencrypt requirement. m is never changed.
+func ReencryptInit(m *Metadata, p ReencryptInitParams) (*Metadata, error) {
+	if m == nil || m.Config == nil {
+		return nil, headerStructureError("reencryption init needs metadata with a config")
+	}
+	if err := checkReencryptInitParams(p); err != nil {
+		return nil, err
+	}
+	if err := checkReencryptInitHeader(m); err != nil {
+		return nil, err
+	}
+	mode := p.Keyslot.Mode
+	// reencrypt_make_backup_segments: LUKS2_digest_by_segment(CRYPT_DEFAULT_SEGMENT).
+	var oldDigest string
+	if mode != ReencryptModeEncrypt {
+		if digests := digestsNamingSegment(m, firstRegularID(m)); len(digests) > 0 {
+			oldDigest = digests[0]
+		} else {
+			return nil, headerStructureError("%s mode needs a digest naming the default segment", mode)
+		}
+		if p.NewDigestID == oldDigest {
+			return nil, reencryptArgError("new digest id %q is the old digest's", oldDigest)
+		}
+	}
+	for _, id := range []string{p.NewDigestID, p.VerificationDigestID} {
+		if id != "" && m.Digests[id] != nil && id != oldDigest {
+			return nil, reencryptArgError("digest id %q is already in use", id)
+		}
+	}
+	// LUKS2_keyslot_find_empty(cd, hdr, 0).
+	rkID := ""
+	for i := 0; i < MaxKeyslots; i++ {
+		if id := strconv.Itoa(i); m.Keyslots[id] == nil {
+			rkID = id
+			break
+		}
+	}
+	if rkID == "" {
+		return nil, headerStructureError("no free keyslot id for the reencrypt keyslot")
+	}
+
+	out, err := cloneReencryptMetadata(m)
+	if err != nil {
+		return nil, err
+	}
+	if mode != ReencryptModeDecrypt {
+		d, err := cloneDigest(p.NewDigest)
+		if err != nil {
+			return nil, err
+		}
+		d.Segments = []string{}
+		out.Digests[p.NewDigestID] = d
+	}
+	finalOffset, err := reencryptMakeBackupSegments(out, p, oldDigest)
+	if err != nil {
+		return nil, err
+	}
+	// reencrypt_make_backup_segments: a forward datashift run on a header
+	// that shares the data device shrinks keyslots_size up to the new data
+	// offset (LUKS2_set_keyslots_size).
+	if p.Keyslot.Direction == ReencryptDirectionForward && p.Keyslot.ShiftSize != 0 && !p.DetachedHeader {
+		if err := reencryptSetKeyslotsSize(out.Config, finalOffset); err != nil {
+			return nil, err
+		}
+	}
+	// LUKS2_keyslot_reencrypt_allocate.
+	area, err := reencryptAllocateArea(out, p.Keyslot)
+	if err != nil {
+		return nil, err
+	}
+	zero := 0
+	out.Keyslots[rkID] = &Keyslot{
+		Type:     "reencrypt",
+		KeySize:  1,
+		Area:     area,
+		Priority: &zero,
+		unknown: unknownFields{
+			"mode":      jsonString(p.Keyslot.Mode),
+			"direction": jsonString(p.Keyslot.Direction),
+		},
+	}
+	// LUKS2_keyslot_reencrypt_digest_create: the verification digest names
+	// the reencrypt keyslot and no segment.
+	if p.Version >= 2 {
+		d, err := cloneDigest(p.VerificationDigest)
+		if err != nil {
+			return nil, err
+		}
+		d.Keyslots, d.Segments = []string{rkID}, []string{}
+		out.Digests[p.VerificationDigestID] = d
+	}
+	// LUKS2_config_set_requirement_version: the requirement flag goes last.
+	flag := "online-reencrypt"
+	if p.Version >= 2 {
+		flag = fmt.Sprintf("online-reencrypt-v%d", p.Version)
+	}
+	if out.Config.Requirements == nil {
+		out.Config.Requirements = &Requirements{}
+	}
+	out.Config.Requirements.Mandatory = append(out.Config.Requirements.Mandatory, flag)
+	return out, nil
+}
+
+func jsonString(s string) json.RawMessage {
+	raw, _ := json.Marshal(s) // a string always marshals
+	return raw
+}
+
+func cloneDigest(d *Digest) (*Digest, error) {
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return nil, reencryptArgError("copy digest: %v", err)
+	}
+	out := &Digest{}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return nil, reencryptArgError("copy digest: %v", err)
+	}
+	return out, nil
+}
+
+// checkReencryptInitParams refuses parameters cryptsetup never writes.
+func checkReencryptInitParams(p ReencryptInitParams) error {
+	if p.Version < 1 {
+		return reencryptArgError("reencryption version %d; versions start at 1", p.Version)
+	}
+	view, err := reencryptView("reencrypt keyslot", reencryptKeyslotJSON(p.Keyslot, 0, 0))
+	if err != nil {
+		return reencryptArgError("reencrypt keyslot: %v", err)
+	}
+	switch view.Resilience {
+	case ReencryptResilienceDatashift, ReencryptResilienceDatashiftJournal, ReencryptResilienceDatashiftChecksum:
+	default:
+		if p.Keyslot.ShiftSize != 0 {
+			return reencryptArgError("shift size %d with %s resilience", p.Keyslot.ShiftSize, view.Resilience)
+		}
+	}
+	mode := p.Keyslot.Mode
+	// reencrypt_init: moving the first segment is an encrypt-mode feature,
+	// and ReencryptSegmentsAt reads it back only for backward runs.
+	if p.MoveFirstSegment && (mode != ReencryptModeEncrypt || p.Keyslot.Direction != ReencryptDirectionBackward) {
+		return reencryptArgError("moving the first segment needs encrypt mode and backward direction")
+	}
+	if mode == ReencryptModeDecrypt {
+		if p.NewDigest != nil || p.NewDigestID != "" {
+			return reencryptArgError("decrypt mode takes no new digest")
+		}
+	} else {
+		if p.NewDigest == nil || !canonicalID(p.NewDigestID) {
+			return reencryptArgError("%s mode needs a new digest with a numeric id", mode)
+		}
+		if p.Encryption == "" {
+			return reencryptArgError("%s mode needs the new segment encryption", mode)
+		}
+		if p.SectorSize < SectorSize || p.SectorSize > 4096 || p.SectorSize&(p.SectorSize-1) != 0 {
+			return reencryptArgError("new segment sector size %d", p.SectorSize)
+		}
+	}
+	if p.Version >= 2 {
+		if p.VerificationDigest == nil || !canonicalID(p.VerificationDigestID) {
+			return reencryptArgError("reencryption version %d needs a verification digest with a numeric id", p.Version)
+		}
+		if p.VerificationDigestID == p.NewDigestID {
+			return reencryptArgError("verification and new digests share id %q", p.NewDigestID)
+		}
+	} else if p.VerificationDigest != nil || p.VerificationDigestID != "" {
+		return reencryptArgError("reencryption version 1 takes no verification digest")
+	}
+	return nil
+}
+
+// checkReencryptInitHeader refuses a header already in reencryption.
+func checkReencryptInitHeader(m *Metadata) error {
+	if _, in, err := m.ReencryptState(); in || err != nil {
+		return headerStructureError("header is already in reencryption")
+	}
+	for _, id := range sortedNumericIDs(m.Keyslots) {
+		if k := m.Keyslots[id]; k != nil && k.Type == "reencrypt" {
+			return headerStructureError("keyslot %s is a reencrypt keyslot", id)
+		}
+	}
+	if len(m.Segments) == 0 {
+		return headerStructureError("header has no segment")
+	}
+	for _, id := range sortedNumericIDs(m.Segments) {
+		flags, err := segmentFlags(id, m.Segments[id])
+		if err != nil {
+			return err
+		}
+		if hasFlagPrefix(flags, "backup-") || slices.Contains(flags, SegmentFlagInReencryption) {
+			return headerStructureError("segment %s is a reencryption segment", id)
+		}
+	}
+	return nil
+}
+
+// reencryptKeyslotJSON builds the reencrypt keyslot as
+// LUKS2_keyslot_reencrypt_allocate and reenc_keyslot_store_data write it.
+func reencryptKeyslotJSON(k ReencryptKeyslot, offset, size uint64) *Keyslot {
+	area := &KeyslotArea{
+		Type:    k.Resilience,
+		Offset:  strconv.FormatUint(offset, 10),
+		Size:    strconv.FormatUint(size, 10),
+		unknown: unknownFields{},
+	}
+	switch k.Resilience {
+	case ReencryptResilienceChecksum, ReencryptResilienceDatashiftChecksum:
+		area.unknown["hash"] = jsonString(k.Hash)
+		area.unknown["sector_size"] = json.RawMessage(strconv.FormatUint(uint64(k.SectorSize), 10))
+	}
+	switch k.Resilience {
+	case ReencryptResilienceDatashift, ReencryptResilienceDatashiftJournal, ReencryptResilienceDatashiftChecksum:
+		area.unknown["shift_size"] = jsonString(strconv.FormatUint(k.ShiftSize, 10))
+	}
+	return &Keyslot{
+		Type:    "reencrypt",
+		KeySize: 1,
+		Area:    area,
+		unknown: unknownFields{"mode": jsonString(k.Mode), "direction": jsonString(k.Direction)},
+	}
+}
+
+// reencryptAllocateArea mirrors LUKS2_keyslot_reencrypt_allocate: a plain
+// datashift run takes the first gap of one AF-split byte
+// (LUKS2_find_area_gap); every other resilience takes the largest gap
+// (LUKS2_find_area_max_gap).
+func reencryptAllocateArea(m *Metadata, k ReencryptKeyslot) (*KeyslotArea, error) {
+	geo, err := configGeometry(m.Config)
+	if err != nil {
+		return nil, err
+	}
+	start := 2 * geo.metadataSize
+	end := start + geo.keyslotsSize
+	type span struct{ offset, length uint64 }
+	var areas []span
+	for _, id := range sortedNumericIDs(m.Keyslots) {
+		ks := m.Keyslots[id]
+		if ks == nil || ks.Area == nil {
+			continue
+		}
+		off, ok1 := parseNumberedUint64(ks.Area.Offset)
+		size, ok2 := parseNumberedUint64(ks.Area.Size)
+		if ok1 && ok2 && size != 0 {
+			areas = append(areas, span{off, size})
+		}
+	}
+	slices.SortStableFunc(areas, func(a, b span) int {
+		switch {
+		case a.offset < b.offset:
+			return -1
+		case a.offset > b.offset:
+			return 1
+		}
+		return 0
+	})
+	var offset, length uint64
+	if k.Resilience == ReencryptResilienceDatashift {
+		// LUKS2_find_area_gap(cd, hdr, 1, ...).
+		length = roundUp4096(1 * AFStripes)
+		offset = start
+		for _, a := range areas {
+			if offset+length <= a.offset {
+				break
+			}
+			offset = roundUp4096(a.offset + a.length)
+		}
+		if offset+length > end {
+			return nil, headerStructureError("no free keyslot area of %d bytes for the reencrypt keyslot", length)
+		}
+	} else {
+		// LUKS2_find_area_max_gap: the largest gap, the first one on ties.
+		at := start
+		for _, a := range areas {
+			if a.offset > at && a.offset-at > length {
+				offset, length = at, a.offset-at
+			}
+			at = max(at, a.offset+a.length)
+		}
+		if end > at && end-at > length {
+			offset, length = at, end-at
+		}
+		if length == 0 {
+			return nil, headerStructureError("no free keyslot area for the reencrypt keyslot")
+		}
+	}
+	return reencryptKeyslotJSON(k, offset, length).Area, nil
+}
+
+func roundUp4096(n uint64) uint64 {
+	return (n + 4095) &^ 4095
+}
+
+// reencryptSetKeyslotsSize mirrors LUKS2_set_keyslots_size.
+func reencryptSetKeyslotsSize(c *Config, dataOffset uint64) error {
+	geo, err := configGeometry(c)
+	if err != nil {
+		return err
+	}
+	if dataOffset < 2*geo.metadataSize {
+		return headerStructureError("new data offset %d is inside the metadata areas", dataOffset)
+	}
+	size := min(dataOffset-2*geo.metadataSize, MaxKeyslotsSize)
+	size -= size % 4096
+	c.KeyslotsSize = strconv.FormatUint(size, 10)
+	return nil
+}
+
+// reencryptMakeBackupSegments mirrors reencrypt_make_backup_segments. It
+// adds the backup segments to m, assigns them to the digests and returns
+// the new data offset.
+func reencryptMakeBackupSegments(m *Metadata, p ReencryptInitParams, oldDigest string) (uint64, error) {
+	mode := p.Keyslot.Mode
+	// LUKS2_get_data_offset: the minimal segment offset.
+	var dataOffset uint64
+	ids := sortedNumericIDs(m.Segments)
+	for i, id := range ids {
+		off, ok := parseNumberedUint64(m.Segments[id].Offset)
+		if !ok {
+			return 0, headerStructureError("segment %s has offset %q", id, m.Segments[id].Offset)
+		}
+		if i == 0 || off < dataOffset {
+			dataOffset = off
+		}
+	}
+	// LUKS2_segment_first_unused_id: one past the largest id.
+	next := 0
+	for _, id := range ids {
+		if n, err := strconv.Atoi(id); err == nil && n >= next {
+			next = n + 1
+		}
+	}
+	add := func(seg *Segment, flag string) (string, error) {
+		if err := addSegmentFlag(seg, flag); err != nil {
+			return "", err
+		}
+		id := strconv.Itoa(next)
+		next++
+		m.Segments[id] = seg
+		return id, nil
+	}
+	first := m.Segments["0"]
+	if p.MoveFirstSegment {
+		if first == nil {
+			return 0, headerStructureError("moving the first segment needs segment 0")
+		}
+		id, err := add(cloneSegment(first), SegmentFlagBackupMoved)
+		if err != nil {
+			return 0, err
+		}
+		if first.Type == "crypt" {
+			assignDigestSegment(m, oldDigest, id)
+		}
+	}
+
+	var previous *Segment
+	switch {
+	case oldDigest != "" && p.MoveFirstSegment:
+		iv, ok := parseNumberedUint64(first.IVTweak)
+		if !ok {
+			return 0, headerStructureError("segment 0 has iv_tweak %q", first.IVTweak)
+		}
+		var size *uint64
+		if p.DeviceSize != 0 {
+			size = &p.DeviceSize
+		}
+		previous = reencryptMakeSegment(true, first, dataOffset, iv*SectorSize, size, false)
+	case oldDigest != "":
+		previous = cloneSegment(m.Segments[firstRegularID(m)])
+	default:
+		// Encrypt mode: a linear segment over the data (LUKS2_get_data_size).
+		var total uint64
+		var size *uint64 = &total
+		for _, id := range ids {
+			n, ok := parseNumberedUint64(m.Segments[id].Size)
+			if !ok {
+				size = nil
+				break
+			}
+			total += n
+		}
+		if total == 0 {
+			size = nil
+		}
+		at := dataOffset
+		if p.MoveFirstSegment {
+			at = 0
+		}
+		previous = reencryptMakeSegment(false, nil, at, 0, size, false)
+	}
+	id, err := add(previous, SegmentFlagBackupPrevious)
+	if err != nil {
+		return 0, err
+	}
+	assignDigestSegment(m, oldDigest, id)
+
+	// modify_offset: forward runs move the data down, backward runs up;
+	// encrypt mode keeps the offset.
+	finalOffset := dataOffset
+	if mode != ReencryptModeEncrypt {
+		shift := p.Keyslot.ShiftSize
+		if p.Keyslot.Direction == ReencryptDirectionForward {
+			if finalOffset < shift {
+				return 0, headerStructureError("shift %d exceeds the data offset %d", shift, finalOffset)
+			}
+			finalOffset -= shift
+		} else {
+			finalOffset += shift
+		}
+	}
+	var final *Segment
+	if mode == ReencryptModeDecrypt {
+		final = reencryptMakeSegment(false, nil, finalOffset, 0, nil, false)
+	} else {
+		final = reencryptMakeSegment(true, &Segment{Encryption: p.Encryption, SectorSize: p.SectorSize}, finalOffset, 0, nil, false)
+	}
+	id, err = add(final, SegmentFlagBackupFinal)
+	if err != nil {
+		return 0, err
+	}
+	assignDigestSegment(m, p.NewDigestID, id)
+	return finalOffset, nil
+}
+
+// addSegmentFlag mirrors LUKS2_segment_set_flag: it appends flag to the
+// segment's flags list.
+func addSegmentFlag(seg *Segment, flag string) error {
+	flags, err := segmentFlags("", seg)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(append(flags, flag))
+	if err != nil {
+		return fmt.Errorf("%w: segment flags: %w", errs.ErrInvalidHeader, err)
+	}
+	if seg.unknown == nil {
+		seg.unknown = unknownFields{}
+	}
+	seg.unknown["flags"] = raw
+	return nil
+}
+
 // checkReencryptZone refuses a checkpoint cryptsetup would never write.
 func checkReencryptZone(m *Metadata, s *ReencryptState, p ReencryptProgress, offset, length, dataSize uint64) error {
 	if dataSize == 0 || dataSize%SectorSize != 0 {
