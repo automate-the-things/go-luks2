@@ -220,7 +220,7 @@ func TestAddKeyslotRefusesACBCKeyslotCipherInFIPSMode(t *testing.T) {
 }
 
 // TestMigrateToFIPSRewritesTheDigestAtTheRequestedHash pins the existing
-// behaviour the keyslot-parameters row documents: MigrateToFIPS rewrites a
+// behavior the keyslot-parameters row documents: MigrateToFIPS rewrites a
 // PBKDF2-SHA1 digest at the hash MigrateParams.KDF.Hash names.
 func TestMigrateToFIPSRewritesTheDigestAtTheRequestedHash(t *testing.T) {
 	defer parallel(t)()
