@@ -57,6 +57,9 @@ UNIT_TEST_FLAGS ?=
 # Race detector for the unit legs; test-unit-norace empties it.
 UNIT_TEST_RACE ?= -race
 UNIT_TEST_MODE = $(if $(strip $(UNIT_TEST_RACE)),under -race,without -race)
+# Packages of the unit, race, coverage and lint targets (the CI template passes its affected-package selection); empty means every package.
+GO_TEST_PKGS ?=
+GO_TEST_PKG_ARGS := $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),./...)
 
 # Simple expansion keeps GOPATH from re-expanding an empty GO; GOPATH is asked only of a go that exists.
 GO := $(shell which go 2>/dev/null || echo /usr/local/go/bin/go)
@@ -141,7 +144,7 @@ install: ## Install the CLI binary to $GOPATH/bin
 # Never suppress a failure that is the result (go test, guards); || true is only for absent-is-fine cases like docker rm -f.
 test: ## Run unit tests only (no I/O, no root required)
 	@echo "$(COLOR_BOLD)Running unit tests only...$(COLOR_RESET)"
-	@$(GO) test -v ./...
+	@$(GO) test -v $(GO_TEST_PKG_ARGS)
 	@echo "$(COLOR_GREEN)✓ Unit tests complete$(COLOR_RESET)"
 
 # Unit tier, raced, in two legs: ./pkg/luks2 timed alone, then every other package; -count=1 so nothing is cached.
@@ -149,6 +152,14 @@ test-unit: ## Run only unit tests with coverage and the race detector (fast, no 
 	@echo "$(COLOR_BOLD)Running unit tests with coverage $(UNIT_TEST_MODE)...$(COLOR_RESET)"
 	@rm -f $(COVERAGE_UNIT_LEGS) $(COVERAGE_FILE)
 	@set -u; \
+	if [ -n "$(strip $(GO_TEST_PKGS))" ]; then \
+		sel=$$($(GO) list $(GO_TEST_PKG_ARGS)) || exit 1; \
+		if ! printf '%s\n' "$$sel" | grep -qx 'github.com/jeremyhahn/go-luks2/pkg/luks2'; then \
+			echo "GO_TEST_PKGS does not name pkg/luks2: its leg is skipped"; \
+			echo "mode: atomic" > $(COVERAGE_LEG_PKG); \
+			exit 0; \
+		fi; \
+	fi; \
 	start=$$(date +%s); rc=0; \
 	$(GO) test $(UNIT_TEST_FLAGS) -count=1 $(UNIT_TEST_RACE) -timeout $(UNIT_TEST_TIMEOUT) -covermode=atomic \
 		-coverprofile=$(COVERAGE_LEG_PKG) ./pkg/luks2 || rc=$$?; \
@@ -158,7 +169,14 @@ test-unit: ## Run only unit tests with coverage and the race detector (fast, no 
 		echo "::warning::pkg/luks2 $(UNIT_TEST_MODE) took $${elapsed}s, over its $(UNIT_TEST_TARGET)s budget (#92). Profile it with go test -json -race and move the slowest setup onto shared fixtures; do not raise the budget."; \
 	fi; \
 	exit $$rc
-	@pkgs=$$($(GO) list ./... | grep -vx 'github.com/jeremyhahn/go-luks2/pkg/luks2') && test -n "$$pkgs" || \
+	@all=$$($(GO) list $(GO_TEST_PKG_ARGS)) || exit 1; \
+	pkgs=$$(printf '%s\n' "$$all" | grep -vx 'github.com/jeremyhahn/go-luks2/pkg/luks2' || true); \
+	if [ -z "$$pkgs" ] && [ -n "$(strip $(GO_TEST_PKGS))" ]; then \
+		echo "GO_TEST_PKGS names no package besides pkg/luks2: the rest leg is skipped"; \
+		echo "mode: atomic" > $(COVERAGE_LEG_REST); \
+		exit 0; \
+	fi; \
+	test -n "$$pkgs" || \
 		{ echo "$(COLOR_RED)go list named no package besides pkg/luks2$(COLOR_RESET)"; exit 1; }; \
 	$(GO) test $(UNIT_TEST_FLAGS) -count=1 $(UNIT_TEST_RACE) -timeout $(UNIT_TEST_TIMEOUT) -covermode=atomic \
 		-coverprofile=$(COVERAGE_LEG_REST) $$pkgs
@@ -241,17 +259,17 @@ test-cli: ## Run CLI unit tests only
 test-verbose: ## Run tests with verbose output
 	@echo "$(COLOR_BOLD)Running tests (verbose)...$(COLOR_RESET)"
 	@if [ "$$(id -u)" -eq 0 ]; then \
-		$(GO) test -v -race ./...; \
+		$(GO) test -v -race $(GO_TEST_PKG_ARGS); \
 	else \
-		sudo -E PATH="$(PATH)" $(GO) test -v -race ./...; \
+		sudo -E PATH="$(PATH)" $(GO) test -v -race $(GO_TEST_PKG_ARGS); \
 	fi
 
 test-coverage: ## Run tests with coverage report
 	@echo "$(COLOR_BOLD)Running tests with coverage...$(COLOR_RESET)"
 	@if [ "$$(id -u)" -eq 0 ]; then \
-		$(GO) test -v -coverprofile=$(COVERAGE_FILE) -covermode=atomic ./...; \
+		$(GO) test -v -coverprofile=$(COVERAGE_FILE) -covermode=atomic $(GO_TEST_PKG_ARGS); \
 	else \
-		sudo -E PATH="$(PATH)" $(GO) test -v -coverprofile=$(COVERAGE_FILE) -covermode=atomic ./...; \
+		sudo -E PATH="$(PATH)" $(GO) test -v -coverprofile=$(COVERAGE_FILE) -covermode=atomic $(GO_TEST_PKG_ARGS); \
 	fi
 	@echo "$(COLOR_BOLD)Generating coverage report...$(COLOR_RESET)"
 	@$(GO) tool cover -html=$(COVERAGE_FILE) -o $(COVERAGE_HTML)
@@ -424,7 +442,7 @@ integration-test-cli: build docker-run-bin ## Run CLI integration tests in Docke
 # Coverage gate: test/tools/covergate, reached through these targets by CI and the devcontainer alike.
 
 coverage-gate: ## Refuse unit coverage below any package's floor (reads test-unit's profiles)
-	@$(COVERAGE_GATE) -tier unit $(foreach leg,$(COVERAGE_UNIT_LEGS),-profile $(leg)) $$($(GO) list ./...)
+	@$(COVERAGE_GATE) -tier unit $(foreach leg,$(COVERAGE_UNIT_LEGS),-profile $(leg)) $$($(GO) list $(GO_TEST_PKG_ARGS))
 
 coverage: test-unit ## Measure unit coverage, gate it per package, and write the HTML report
 	@$(MAKE) --no-print-directory coverage-gate
@@ -710,7 +728,7 @@ vet: ## Run go vet, including the integration build tag
 ACTIONLINT_CONFIG   = .github/actionlint.yaml
 
 # With GO_BUILD_TAGS set, golangci-lint runs untagged with every linter, then tagged without unused.
-LINT_TAGGED_PASS = $$LINTER run --output.text.print-issued-lines=false --build-tags=$(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS))) --disable=unused ./... || exit 1;
+LINT_TAGGED_PASS = $$LINTER run --output.text.print-issued-lines=false --build-tags=$(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS))) --disable=unused $(GO_TEST_PKG_ARGS) || exit 1;
 
 lint: export AL_CONFIG := $(ACTIONLINT_CONFIG)
 lint: ## Run gofmt, golangci-lint and actionlint over .github/workflows (all required)
@@ -728,7 +746,7 @@ lint: ## Run gofmt, golangci-lint and actionlint over .github/workflows (all req
 		echo "  Install: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)"; \
 		exit 1; \
 	fi; \
-	$$LINTER run --output.text.print-issued-lines=false ./... || exit 1; \
+	$$LINTER run --output.text.print-issued-lines=false $(GO_TEST_PKG_ARGS) || exit 1; \
 	$(if $(strip $(GO_BUILD_TAGS)),$(LINT_TAGGED_PASS)) \
 	echo "$(COLOR_GREEN)✓ Lint passed$(COLOR_RESET)"
 	@echo "$(COLOR_BOLD)Running actionlint...$(COLOR_RESET)"
