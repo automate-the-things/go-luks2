@@ -649,7 +649,7 @@ lock, in cryptsetup's order:
 **Run** (`reencryptRun`, cryptsetup `reencrypt_load` then `reencrypt_step`
 per hot zone). The verification digest is checked against both keys first
 (`LUKS2_reencrypt_digest_verify`); a wrong or swapped key is `ErrWrongKey`
-and nothing is written. Then each hot zone goes through five writes, each
+and nothing is written. Then each hot zone goes through four writes, each
 preceded by the device's write step hook:
 
 | # | Write | cryptsetup |
