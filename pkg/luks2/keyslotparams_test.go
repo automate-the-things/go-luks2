@@ -12,6 +12,9 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 )
 
+// unknownAreaSpec is a cipher specification the keyslot area does not support.
+const unknownAreaSpec = "serpent-xts-plain64"
+
 // formatWithKeyslotArea formats a fresh image with the given keyslot-area
 // parameters, then reopens it and unlocks it with the passphrase.
 func formatWithKeyslotArea(t *testing.T, name, spec string, bits int) string {
@@ -113,7 +116,7 @@ func TestAddKeyslotWritesTheChosenKeyslotArea(t *testing.T) {
 	assertKeyslotArea(t, path, "0", "aes-xts-plain64", 64)
 
 	if _, err := v.AddKeyslot(context.Background(), key, added, KeyslotParams{
-		KeyslotCipher: "serpent-xts-plain64",
+		KeyslotCipher: unknownAreaSpec,
 		KDF:           KDFParams{Type: KDFPBKDF2, IterTime: time.Millisecond},
 	}); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("AddKeyslot with an unknown keyslot cipher = %v, want ErrUnsupported", err)
@@ -129,7 +132,7 @@ func TestFormatRefusesABadKeyslotArea(t *testing.T) {
 		fips bool
 		want error
 	}{
-		{"unknown spec", "serpent-xts-plain64", 0, false, ErrUnsupported},
+		{"unknown spec", unknownAreaSpec, 0, false, ErrUnsupported},
 		{"cbc size", "aes-cbc-essiv:sha256", 512, false, ErrInvalidArgument},
 		{"xts size", "aes-xts-plain64", 128, false, ErrInvalidArgument},
 		{"partial byte", "aes-xts-plain64", 260, false, ErrInvalidArgument},
