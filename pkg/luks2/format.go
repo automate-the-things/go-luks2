@@ -36,9 +36,6 @@ var formatCiphers = map[string][]int{
 	"aes-cbc-essiv:sha256": {256},
 }
 
-// validateFormatChoices refuses a cipher combination outside formatCiphers and
-// a label or subsystem that does not fit its header field. Empty values are
-// judged as the defaults Format substitutes for them.
 // areaKeyBytes is the key size of keyslot 0's area cipher (AES-XTS). It
 // matches the volume key for a plain segment. An authenticated segment's
 // volume key (cipher key plus integrity key) is no AES-XTS key size, so the
@@ -50,6 +47,9 @@ func areaKeyBytes(opts formatOptionsForTest, masterKeySize int) int {
 	return masterKeySize
 }
 
+// validateFormatChoices refuses a cipher combination outside formatCiphers and
+// a label or subsystem that does not fit its header field. Empty values are
+// judged as the defaults Format substitutes for them.
 func validateFormatChoices(opts formatOptionsForTest) error {
 	cipher, mode, keySize := opts.Cipher, opts.CipherMode, opts.KeySize
 	if cipher == "" {
@@ -525,7 +525,15 @@ func (v *Volume) Format(ctx context.Context, pass enclave.ByteAccess, p FormatPa
 
 // formatHeader writes the header under the volume lock. For an
 // authenticated segment it leaves a copy of the volume key in *keep.
-func (v *Volume) formatHeader(ctx context.Context, pass enclave.ByteAccess, p FormatParams, keep *enclave.ByteAccess) error {
+func (v *Volume) formatHeader(ctx context.Context, pass enclave.ByteAccess, p FormatParams, keep *enclave.ByteAccess) (retErr error) {
+	// A volume key kept before a later failure is destroyed here; the caller
+	// receives it only on success.
+	defer func() {
+		if retErr != nil && *keep != nil {
+			v.sys.custody.Release(*keep)
+			*keep = nil
+		}
+	}()
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if err := v.checkOpen("Volume.Format"); err != nil {
