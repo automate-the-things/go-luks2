@@ -1,0 +1,111 @@
+# The luks2 command's public surface: verbs, flags (name, kind, default)
+# and exit statuses. Checked by make api-diff; rewritten by make api-baseline.
+global	help	-h	--help
+global	version	-v	--version
+verb	addkey
+flag	addkey	--key-file	string	
+flag	addkey	--new-key-file	string	
+flag	addkey	--slot	int	-1
+flag	addkey	--pbkdf	string	
+flag	addkey	--hash	string	
+flag	addkey	--iter-time	string	
+flag	addkey	--pbkdf-force-iterations	string	
+flag	addkey	--pbkdf-memory	string	
+flag	addkey	--pbkdf-parallel	string	
+verb	changekey
+flag	changekey	--key-file	string	
+flag	changekey	--new-key-file	string	
+flag	changekey	--pbkdf	string	
+flag	changekey	--hash	string	
+flag	changekey	--iter-time	string	
+flag	changekey	--pbkdf-force-iterations	string	
+flag	changekey	--pbkdf-memory	string	
+flag	changekey	--pbkdf-parallel	string	
+verb	close
+verb	create
+flag	create	--key-file	string	
+flag	create	--pbkdf	string	
+flag	create	--hash	string	
+flag	create	--iter-time	string	
+flag	create	--pbkdf-force-iterations	string	
+flag	create	--pbkdf-memory	string	
+flag	create	--pbkdf-parallel	string	
+flag	create	--batch-mode	bool	
+flag	create	--yes	bool	
+flag	create	--force	bool	
+verb	header restore
+flag	header restore	--batch-mode	bool	
+flag	header restore	--yes	bool	
+flag	header restore	--force	bool	
+verb	header secondary
+verb	header show
+verb	info
+verb	isluks
+flag	isluks	--luks2	bool	
+flag	isluks	--verbose	bool	
+flag	isluks	-v	bool	
+verb	keyslots
+verb	killslot
+flag	killslot	--key-file	string	
+verb	mount
+flag	mount	--type	string	
+flag	mount	-t	string	
+flag	mount	--allow-suid	bool	
+flag	mount	--allow-dev	bool	
+verb	open
+flag	open	--key-file	string	
+verb	recovery add
+flag	recovery add	--key-file	string	
+flag	recovery add	--format	string	dashed
+flag	recovery add	--length	int	32
+flag	recovery add	--slot	int	-1
+flag	recovery add	--output	string	
+flag	recovery add	--pbkdf	string	
+flag	recovery add	--hash	string	
+flag	recovery add	--iter-time	string	
+flag	recovery add	--pbkdf-force-iterations	string	
+flag	recovery add	--pbkdf-memory	string	
+flag	recovery add	--pbkdf-parallel	string	
+verb	recovery generate
+flag	recovery generate	--format	string	dashed
+flag	recovery generate	--length	int	32
+flag	recovery generate	--output	string	
+verb	recovery verify
+flag	recovery verify	--recovery-file	string	
+verb	removekey
+flag	removekey	--key-file	string	
+verb	testkey
+flag	testkey	--key-file	string	
+verb	token count
+verb	token exists
+verb	token export
+flag	token export	--file	string	
+verb	token free
+verb	token import
+flag	token import	--file	string	
+verb	token list
+verb	token remove
+verb	token show
+verb	unmount
+verb	wipe
+flag	wipe	--full	bool	
+flag	wipe	--random	bool	
+flag	wipe	--trim	bool	
+flag	wipe	--verify	bool	
+flag	wipe	--no-verify	bool	
+flag	wipe	--passes	string	1
+flag	wipe	--standard	string	
+flag	wipe	--batch-mode	bool	
+flag	wipe	--yes	bool	
+exit	2	luks2.ErrWrongKey
+exit	2	luks2.ErrInvalidCredential
+exit	2	luks2.ErrPermissionDenied
+exit	2	cli.ErrPassphraseMismatch
+exit	3	luks2.ErrProtectedMemory
+exit	4	luks2.ErrDeviceNotFound
+exit	4	luks2.ErrNotLUKS2
+exit	4	luks2.ErrInvalidHeader
+exit	5	luks2.ErrDeviceInUse
+exit	5	luks2.ErrLockContended
+exit	5	dmcrypt.ErrActive
+exit	5	dmcrypt.ErrBusy
