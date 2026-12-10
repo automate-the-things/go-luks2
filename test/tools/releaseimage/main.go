@@ -20,7 +20,15 @@
 // test proves the recovered volume key through the header digest rather than
 // a known plaintext sector.
 //
-// It prints the image as gzip, then base64 (76-column lines), to stdout.
+// It prints the image as gzip, then base64 (76-column lines), to stdout, and
+// with -sidecar writes the <tag>.json of expected header facts, read straight
+// from the bytes the release wrote.
+//
+// Module cache: when a release's go.mod names a dependency version the
+// offline cache lacks, the release-images target requires this tree's
+// direct-dependency versions inside the worktree only (golang.org/x/crypto,
+// golang.org/x/sys, go-enclave and the rest of go.mod's direct requires). The
+// format code is the release's own; only the libraries under it move.
 package main
 
 import (
@@ -30,10 +38,13 @@ import (
 	"crypto"
 	_ "crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -49,7 +60,30 @@ const (
 	iterations = 600000 // the PBKDF2-SHA256 floor
 )
 
+var (
+	tagName     = flag.String("tag", "", "release tag the image is written by (sidecar only)")
+	sourceRev   = flag.String("rev", "", "commit the release's code was checked out at (sidecar only)")
+	sidecarPath = flag.String("sidecar", "", "write the expected header facts to this JSON file")
+)
+
+// Sidecar is the <tag>.json next to an image: the binary-header fields and
+// the JSON metadata exactly as the release wrote them.
+type Sidecar struct {
+	Tag        string          `json:"tag"`
+	SourceRev  string          `json:"source_rev"`
+	UUID       string          `json:"uuid"`
+	Label      string          `json:"label"`
+	Subsystem  string          `json:"subsystem"`
+	SequenceID uint64          `json:"seqid"`
+	Keyslots   []string        `json:"keyslots"`
+	Digests    []string        `json:"digests"`
+	Segments   []string        `json:"segments"`
+	TokenTypes []string        `json:"token_types"`
+	Metadata   json.RawMessage `json:"metadata"`
+}
+
 func main() {
+	flag.Parse()
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "releaseimage:", err)
 		os.Exit(1)
@@ -114,6 +148,11 @@ func run() error {
 	}
 	if err := zeroUnusedKeyslotArea(raw); err != nil {
 		return err
+	}
+	if *sidecarPath != "" {
+		if err := writeSidecar(*sidecarPath, raw); err != nil {
+			return err
+		}
 	}
 	var gz bytes.Buffer
 	zw, err := gzip.NewWriterLevel(&gz, gzip.BestCompression)
@@ -186,4 +225,72 @@ func zeroUnusedKeyslotArea(raw []byte) error {
 		}
 	}
 	return nil
+}
+
+// writeSidecar records the primary header of raw: the binary fields at their
+// LUKS2 offsets and the JSON area up to its terminating NUL, verbatim.
+func writeSidecar(path string, raw []byte) error {
+	const jsonStart = 4096
+	field := func(off, n int) string {
+		b := raw[off : off+n]
+		if i := bytes.IndexByte(b, 0); i >= 0 {
+			b = b[:i]
+		}
+		return string(b)
+	}
+	end := bytes.IndexByte(raw[jsonStart:], 0)
+	if end < 0 {
+		return fmt.Errorf("no JSON terminator in the primary header")
+	}
+	metadata := raw[jsonStart : jsonStart+end]
+	var md struct {
+		Keyslots map[string]json.RawMessage `json:"keyslots"`
+		Digests  map[string]json.RawMessage `json:"digests"`
+		Segments map[string]json.RawMessage `json:"segments"`
+		Tokens   map[string]struct {
+			Type string `json:"type"`
+		} `json:"tokens"`
+	}
+	if err := json.Unmarshal(metadata, &md); err != nil {
+		return err
+	}
+	keys := func(m map[string]json.RawMessage) []string {
+		out := make([]string, 0, len(m))
+		for k := range m {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+	var tokenIDs []string
+	for id := range md.Tokens {
+		tokenIDs = append(tokenIDs, id)
+	}
+	sort.Strings(tokenIDs)
+	types := make([]string, 0, len(tokenIDs))
+	for _, id := range tokenIDs {
+		types = append(types, md.Tokens[id].Type)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, metadata); err != nil {
+		return err
+	}
+	sc := Sidecar{
+		Tag:        *tagName,
+		SourceRev:  *sourceRev,
+		UUID:       field(168, 40),
+		Label:      field(24, 48),
+		Subsystem:  field(208, 48),
+		SequenceID: binary.BigEndian.Uint64(raw[16:24]),
+		Keyslots:   keys(md.Keyslots),
+		Digests:    keys(md.Digests),
+		Segments:   keys(md.Segments),
+		TokenTypes: types,
+		Metadata:   compact.Bytes(),
+	}
+	out, err := json.MarshalIndent(sc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(out, '\n'), 0o644)
 }
