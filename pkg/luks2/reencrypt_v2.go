@@ -3,6 +3,7 @@ package luks2
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -41,7 +42,9 @@ type ReencryptParams struct {
 	// Keyslots names every active keyslot bound to the current volume key
 	// with the credential that opens it. Each is rebound to the new key.
 	Keyslots []ReencryptKeyslot
-	// Progress, when set, is called after each hot zone is committed.
+	// Progress, when set, is called after each hot zone is committed. It
+	// runs on the caller's goroutine with the volume lock held, so it must
+	// not call any Volume method: such a call deadlocks.
 	Progress func(ReencryptProgress)
 }
 
@@ -217,7 +220,11 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	}
 	if resilience == ReencryptResilienceChecksum {
 		init.Keyslot.Hash = "sha256"
-		init.Keyslot.SectorSize = uint32(seg.SectorSize) // #nosec G115 -- a validated sector size
+		size := seg.SectorSize
+		if size < 0 || size > math.MaxUint32 {
+			return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment %s sector size %d", segID, size)})
+		}
+		init.Keyslot.SectorSize = uint32(size)
 	}
 
 	err = borrowPasses(op, p.Keyslots, nil, func(rebind []reencryptRebind) error {

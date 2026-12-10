@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha512"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -33,12 +34,13 @@ var errReencTestCrash = errors.New("simulated crash")
 
 // reencFixture is a formatted image with known plaintext under the old key.
 type reencFixture struct {
-	path       string
-	sectorSize int
-	zone       uint64
-	plain      []byte
-	oldKey     []byte
-	newKey     []byte
+	path        string
+	sectorSize  int
+	sectorBytes uint32
+	zone        uint64
+	plain       []byte
+	oldKey      []byte
+	newKey      []byte
 }
 
 // reencTestSys is testVolumeSys with a cheap stand-in for the keyslot KDF,
@@ -83,13 +85,28 @@ func reencKeyFor(t *testing.T, path, passphrase string) []byte {
 	return out
 }
 
+// reencTestPos is the file offset of the device position pos.
+func reencTestPos(t *testing.T, pos uint64) int64 {
+	t.Helper()
+
+	off, err := reencryptFileOffset(pos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return off
+}
+
 func newReencFixture(t *testing.T, sectorSize int) *reencFixture {
 	t.Helper()
 
+	if sectorSize <= 0 || sectorSize > 4096 {
+		t.Fatalf("sector size %d", sectorSize)
+	}
 	f := &reencFixture{
-		path:       filepath.Join(t.TempDir(), "volume.img"),
-		sectorSize: sectorSize,
-		zone:       uint64(2 * sectorSize), // #nosec G115 -- test constant
+		path:        filepath.Join(t.TempDir(), "volume.img"),
+		sectorSize:  sectorSize,
+		sectorBytes: uint32(sectorSize),
+		zone:        2 * uint64(sectorSize),
 	}
 	dataLen := int(f.zone)*reencTestZones + sectorSize
 	img, err := os.Create(f.path)
@@ -148,7 +165,7 @@ func (f *reencFixture) writeData(t *testing.T, id string, key, plain []byte) {
 		t.Fatal(err)
 	}
 	defer func() { _ = img.Close() }()
-	if _, err := img.WriteAt(buf, s.offset); err != nil {
+	if _, err := img.WriteAt(buf, reencTestPos(t, s.offset)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -157,7 +174,7 @@ func (f *reencFixture) readPlain(t *testing.T, id string, key []byte) []byte {
 	t.Helper()
 
 	s := f.side(t, id)
-	buf := f.raw(t, s.offset, len(f.plain))
+	buf := f.raw(t, reencTestPos(t, s.offset), len(f.plain))
 	if err := s.crypt(enclaveFrom(t, key), buf, 0, true); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +203,7 @@ func (f *reencFixture) params() header.ReencryptInitParams {
 			Direction:  header.ReencryptDirectionForward,
 			Resilience: header.ReencryptResilienceChecksum,
 			Hash:       "sha256",
-			SectorSize: uint32(f.sectorSize), // #nosec G115 -- test sector size
+			SectorSize: f.sectorBytes,
 		},
 		Encryption: reencryptDataCipher,
 		SectorSize: f.sectorSize,
@@ -328,18 +345,19 @@ func TestReencryptCrashTornZone(t *testing.T) {
 			t.Fatalf("start: %v", err)
 		}
 		old := f.side(t, "0")
-		before := f.raw(t, old.offset, len(f.plain))
+		oldPos := reencTestPos(t, old.offset)
+		before := f.raw(t, oldPos, len(f.plain))
 		const zone = 2
 		if err := f.run(t, context.Background(), crashSys("write the post-zone header", zone), f.oldKey, f.newKey); !errors.Is(err, errReencTestCrash) {
 			t.Fatalf("run: %v, want the simulated crash", err)
 		}
 		// Put the old ciphertext back on the first block of the hot zone.
-		at := int64(zone) * int64(f.zone) // #nosec G115 -- test sizes
+		at := int64(zone) * 2 * int64(ss)
 		img, err := os.OpenFile(f.path, os.O_RDWR, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := img.WriteAt(before[at:at+int64(ss)], old.offset+at); err != nil {
+		if _, err := img.WriteAt(before[at:at+int64(ss)], oldPos+at); err != nil {
 			t.Fatal(err)
 		}
 		if err := img.Close(); err != nil {
@@ -469,6 +487,94 @@ func TestReencryptRefusals(t *testing.T) {
 	t.Run("start twice", func(t *testing.T) {
 		if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); !errors.Is(err, ErrInvalidArgument) && !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("start: %v, want a refusal", err)
+		}
+	})
+}
+
+// TestReencryptStartRefusesShortDevice: a device too short for its data
+// segment is refused before the init header, so the image is unchanged and
+// stays out of reencryption.
+func TestReencryptStartRefusesShortDevice(t *testing.T) {
+	f := newReencFixture(t, 512)
+	side := f.side(t, "0")
+	short := reencTestPos(t, side.offset) - 512
+	if err := os.Truncate(f.path, short); err != nil {
+		t.Fatal(err)
+	}
+	pristine := f.raw(t, 0, int(short))
+	if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); !errors.Is(err, ErrInvalidHeader) {
+		t.Fatalf("start: %v, want ErrInvalidHeader", err)
+	}
+	if !bytes.Equal(f.raw(t, 0, int(short)), pristine) {
+		t.Fatal("a refused start wrote the image")
+	}
+	_, m, err := readHeaderForTest(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, in, err := m.ReencryptState(); err != nil || in {
+		t.Fatalf("a refused start left the volume in reencryption (%v)", err)
+	}
+}
+
+// reencTestAddIntegrity rewrites the header of path with an integrity member
+// on every crypt segment, as a cryptsetup --integrity volume carries.
+func reencTestAddIntegrity(t *testing.T, path string) {
+	t.Helper()
+
+	_, m, err := readHeaderForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	segs, ok := doc["segments"].(map[string]any)
+	if !ok {
+		t.Fatal("the header JSON has no segments object")
+	}
+	for _, s := range segs {
+		if seg, ok := s.(map[string]any); ok && seg["type"] == "crypt" {
+			seg["integrity"] = map[string]any{"type": "hmac(sha256)", "journal_encryption": "none", "journal_integrity": "none"}
+		}
+	}
+	if raw, err = json.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	writeHeaderJSON(t, path, string(raw))
+}
+
+// TestReencryptRefusesIntegrity: a segment with dm-integrity is refused with
+// ErrUnsupported before any write, at start and at resume.
+func TestReencryptRefusesIntegrity(t *testing.T) {
+	t.Run("start", func(t *testing.T) {
+		f := newReencFixture(t, 512)
+		reencTestAddIntegrity(t, f.path)
+		pristine := f.raw(t, 0, 16<<20+len(f.plain))
+		if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("start: %v, want ErrUnsupported", err)
+		}
+		if !bytes.Equal(f.raw(t, 0, 16<<20+len(f.plain)), pristine) {
+			t.Fatal("a refused start wrote the image")
+		}
+	})
+	t.Run("resume", func(t *testing.T) {
+		f := newReencFixture(t, 512)
+		if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		reencTestAddIntegrity(t, f.path)
+		pristine := f.raw(t, 0, 16<<20+len(f.plain))
+		if err := f.run(t, context.Background(), reencTestSys(), f.oldKey, f.newKey); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("run: %v, want ErrUnsupported", err)
+		}
+		if !bytes.Equal(f.raw(t, 0, 16<<20+len(f.plain)), pristine) {
+			t.Fatal("a refused run wrote the image")
 		}
 	})
 }

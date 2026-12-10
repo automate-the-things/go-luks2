@@ -23,6 +23,7 @@ package header
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 
@@ -179,10 +180,10 @@ func reencryptView(label string, k *Keyslot) (ReencryptKeyslot, error) {
 		}
 		// validate_json_uint32, then sector_size >= SECTOR_SIZE and a power of two.
 		size, err := strconv.ParseUint(string(raw), 10, 32)
-		if err != nil || size < SectorSize || size&(size-1) != 0 {
+		if err != nil || size < SectorSize || size > math.MaxUint32 || size&(size-1) != 0 {
 			return view, reencryptKeyslotError(label, "declares checksum sector_size %s; it must be a power of two of at least %d", raw, SectorSize)
 		}
-		view.Hash, view.SectorSize = hash, uint32(size) // #nosec G115 -- parsed as 32 bits
+		view.Hash, view.SectorSize = hash, uint32(size)
 	}
 	if datashift {
 		text, ok := carriedString(area, "shift_size")
@@ -1295,8 +1296,12 @@ func checkReencryptZone(m *Metadata, s *ReencryptState, p ReencryptProgress, off
 func reencryptAlignment(m *Metadata, s *ReencryptState) uint64 {
 	align := uint64(SectorSize)
 	for _, id := range []string{s.BackupPrevious, s.BackupFinal} {
-		if seg := m.Segments[id]; seg != nil && segmentTypeCarriesCrypt(seg.Type) && seg.SectorSize > 0 {
-			align = max(align, uint64(seg.SectorSize)) // #nosec G115 -- a sector size is positive
+		seg := m.Segments[id]
+		if seg == nil || !segmentTypeCarriesCrypt(seg.Type) {
+			continue
+		}
+		if size := seg.SectorSize; size > 0 {
+			align = max(align, uint64(size))
 		}
 	}
 	return max(align, uint64(s.Keyslot.SectorSize))

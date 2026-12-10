@@ -11,6 +11,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash"
+	"math"
+	"os"
 	"slices"
 	"strconv"
 
@@ -100,10 +102,12 @@ func checkReencryptSupported(k header.ReencryptKeyslot, newEncryption string) er
 // reencryptSide is one side of the rewrite: the backup-previous segment the
 // data is read from, or the backup-final segment it is written to.
 type reencryptSide struct {
-	offset     int64
-	ivTweak    uint64
-	sectorSize int
-	transform  areacipher.Transform
+	// offset is the segment's byte offset, at most math.MaxInt64.
+	offset      uint64
+	ivTweak     uint64
+	sectorSize  int
+	sectorBytes uint64
+	transform   areacipher.Transform
 }
 
 func reencryptSideOf(m *header.Metadata, id string, sys volumeSys) (reencryptSide, error) {
@@ -114,11 +118,19 @@ func reencryptSideOf(m *header.Metadata, id string, sys volumeSys) (reencryptSid
 	if _, ok := formatCiphers[seg.Encryption]; seg.Type != "crypt" || !ok {
 		return reencryptSide{}, reencryptUnsupported("segment %s is %s %q; only crypt aes-xts-plain64 or aes-cbc-essiv:sha256 is supported for reencryption", id, seg.Type, seg.Encryption)
 	}
+	// A dm-integrity segment holds tags interleaved with the data; a plain
+	// sector rewrite would destroy them, so it is refused before any write.
+	if seg.HasIntegrity() {
+		return reencryptSide{}, reencryptUnsupported("segment %s carries integrity; reencryption of an integrity-protected volume", id)
+	}
 	transform, ok := areacipher.Parse(seg.Encryption)
 	if !ok {
 		return reencryptSide{}, reencryptUnsupported("data cipher %q is not supported", seg.Encryption)
 	}
-	offset, err := parseSize(seg.Offset)
+	offset, err := strconv.ParseUint(seg.Offset, 10, 64)
+	if err == nil && offset > math.MaxInt64 {
+		err = strconv.ErrRange
+	}
 	if err != nil {
 		return reencryptSide{}, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment %s offset %q", id, seg.Offset), Err: err}
 	}
@@ -126,10 +138,51 @@ func reencryptSideOf(m *header.Metadata, id string, sys volumeSys) (reencryptSid
 	if err != nil {
 		return reencryptSide{}, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment %s iv_tweak %q", id, seg.IVTweak), Err: err}
 	}
-	if seg.SectorSize < reencryptIVUnit || seg.SectorSize > 4096 || seg.SectorSize&(seg.SectorSize-1) != 0 {
-		return reencryptSide{}, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment %s sector size %d", id, seg.SectorSize)}
+	size := seg.SectorSize
+	if size < reencryptIVUnit || size > 4096 || size&(size-1) != 0 {
+		return reencryptSide{}, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment %s sector size %d", id, size)}
 	}
-	return reencryptSide{offset: offset, ivTweak: tweak, sectorSize: seg.SectorSize, transform: transform.WithFIPS(sys.fipsMode())}, nil
+	return reencryptSide{offset: offset, ivTweak: tweak, sectorSize: size, sectorBytes: uint64(size), transform: transform.WithFIPS(sys.fipsMode())}, nil
+}
+
+// reencryptFileOffset converts a byte position on the device to a file
+// offset, refusing one past the largest offset a file can address.
+func reencryptFileOffset(pos uint64) (int64, error) {
+	if pos > math.MaxInt64 {
+		return 0, &errs.Error{Kind: ErrInvalidHeader, Detail: "a data position past the largest file offset"}
+	}
+	return int64(pos), nil
+}
+
+// reencryptDataSize returns the byte length of the data segment seg that
+// starts at offset: its fixed size, or for a dynamic segment the device size
+// (BLKGETSIZE64 on a block device) less the offset. The whole segment must
+// fit a file offset.
+func reencryptDataSize(f *os.File, seg *header.Segment, offset uint64) (uint64, error) {
+	var size uint64
+	if seg.Size == "dynamic" {
+		devSize, err := deviceSizeFromFile(f)
+		if err != nil {
+			return 0, &errs.Error{Kind: ErrIO, Detail: "failed to size the device", Err: err}
+		}
+		if devSize < 0 {
+			return 0, &errs.Error{Kind: ErrIO, Detail: "the device reports a negative size"}
+		}
+		end := uint64(devSize)
+		if end < offset {
+			return 0, &errs.Error{Kind: ErrInvalidHeader, Detail: "the data segment starts past the end of the device"}
+		}
+		size = end - offset
+	} else {
+		var err error
+		if size, err = strconv.ParseUint(seg.Size, 10, 64); err != nil {
+			return 0, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment size %q", seg.Size), Err: err}
+		}
+	}
+	if offset > math.MaxInt64 || size > math.MaxInt64-offset {
+		return 0, &errs.Error{Kind: ErrInvalidHeader, Detail: "the data segment ends past the largest file offset"}
+	}
+	return size, nil
 }
 
 // firstIV is the dm-crypt IV of the sector at byte rel of the segment:
@@ -137,7 +190,7 @@ func reencryptSideOf(m *header.Metadata, id string, sys volumeSys) (reencryptSid
 // cryptsetup sets on every LUKS2 segment with sectors over 512, counts in
 // sector_size units.
 func (s reencryptSide) firstIV(rel uint64) uint64 {
-	return (s.ivTweak + rel/reencryptIVUnit) / uint64(s.sectorSize/reencryptIVUnit) // #nosec G115 -- sector size checked positive
+	return (s.ivTweak + rel/reencryptIVUnit) / (s.sectorBytes / reencryptIVUnit)
 }
 
 // crypt decrypts or encrypts buf in place, buf lying at byte rel of the
@@ -231,7 +284,11 @@ func reencryptVerificationMetadata(m *header.Metadata, s *header.ReencryptState)
 			if err := str(seg.Encryption); err != nil {
 				return nil, err
 			}
-			b = binary.BigEndian.AppendUint32(b, uint32(seg.SectorSize)) // #nosec G115 -- validated sector size
+			size := seg.SectorSize
+			if size < 0 || size > math.MaxUint32 {
+				return nil, bad("backup segment %s sector size %d", id, size)
+			}
+			b = binary.BigEndian.AppendUint32(b, uint32(size))
 		default:
 			return nil, bad("backup segment %s has type %q", id, seg.Type)
 		}
@@ -243,9 +300,11 @@ func reencryptVerificationMetadata(m *header.Metadata, s *header.ReencryptState)
 // reencrypt mode: 'v', '0'+version, the old key, the new key, then the
 // metadata. It holds both volume keys, so it lives in custody.
 func reencryptVerificationData(m *header.Metadata, s *header.ReencryptState, oldKey, newKey enclave.ByteAccess) (enclave.ByteAccess, error) {
-	if s.Version < 1 || s.Version > 0xff-0x30 {
+	tag := 0x30 + s.Version
+	if tag < 0x31 || tag > 0xff {
 		return nil, reencryptUnsupported("reencryption version %d", s.Version)
 	}
+	tagByte := byte(tag)
 	meta, err := reencryptVerificationMetadata(m, s)
 	if err != nil {
 		return nil, err
@@ -255,7 +314,7 @@ func reencryptVerificationData(m *header.Metadata, s *header.ReencryptState, old
 		return nil, err
 	}
 	err = secret.Borrow("reencryption verification data", data, func(dst []byte) error {
-		dst[0], dst[1] = 0x76, byte(0x30+s.Version) // #nosec G115 -- bounded above
+		dst[0], dst[1] = 0x76, tagByte
 		n := 2
 		for _, k := range []enclave.ByteAccess{oldKey, newKey} {
 			if err := secret.Borrow("volume key", k, func(b []byte) error {
@@ -349,7 +408,13 @@ func reencryptStart(ctx context.Context, dev *keyslotDevice, oldKey, newKey encl
 	for id := range m.Segments {
 		segID = id
 	}
-	if _, err := reencryptSideOf(m, segID, dev.sys); err != nil {
+	side, err := reencryptSideOf(m, segID, dev.sys)
+	if err != nil {
+		return err
+	}
+	// Size the data before the first write, so a device the run could not
+	// cover leaves the volume untouched rather than stuck in reencryption.
+	if _, err := reencryptDataSize(dev.file, m.Segments[segID], side.offset); err != nil {
 		return err
 	}
 	oldDigestID := ""
@@ -445,6 +510,7 @@ type reencryptRunner struct {
 	old, new       reencryptSide
 	areaOffset     int64
 	sum            func() hash.Hash
+	hashSize       uint64
 	block          uint64
 	zone           uint64
 	resilience     string
@@ -535,32 +601,22 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 		if r.sum, err = reencryptChecksumHash(state.Keyslot.Hash); err != nil {
 			return nil, err
 		}
+		hashSize := r.sum().Size()
+		if hashSize <= 0 {
+			return nil, reencryptUnsupported("checksum hash %q has no digest size", state.Keyslot.Hash)
+		}
+		r.hashSize = uint64(hashSize)
 	}
 
 	area := m.Keyslots[state.KeyslotID].Area
-	if r.areaOffset, err = parseSize(area.Offset); err != nil {
+	if r.areaOffset, err = parseSize(area.Offset); err != nil || r.areaOffset < 0 {
 		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "reencrypt keyslot area offset", Err: err}
 	}
-	areaSize, err := parseSize(area.Size)
-	if err != nil {
+	if r.areaSize, err = strconv.ParseUint(area.Size, 10, 64); err != nil {
 		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "reencrypt keyslot area size", Err: err}
 	}
-
-	if final.Size == "dynamic" {
-		st, err := dev.file.Stat()
-		if err != nil {
-			return nil, &errs.Error{Kind: ErrIO, Detail: "failed to size the device", Err: err}
-		}
-		if st.Size() < r.new.offset {
-			return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "the data segment starts past the end of the device"}
-		}
-		r.dataSize = uint64(st.Size() - r.new.offset) // #nosec G115 -- checked non-negative
-	} else {
-		size, err := parseSize(final.Size)
-		if err != nil {
-			return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "backup-final segment size", Err: err}
-		}
-		r.dataSize = uint64(size) // #nosec G115 -- parseSize refuses negatives
+	if r.dataSize, err = reencryptDataSize(dev.file, final, r.new.offset); err != nil {
+		return nil, err
 	}
 
 	// reencrypt_length: for checksum one hash per checksum block fits the
@@ -568,18 +624,17 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 	// the maximum hot zone. Each is capped at
 	// LUKS2_REENCRYPT_MAX_HOTZONE_LENGTH and the caller's maximum, and
 	// aligned to reencrypt_get_alignment.
-	alignment := uint64(max(r.old.sectorSize, r.new.sectorSize)) // #nosec G115 -- validated sector sizes
+	alignment := max(r.old.sectorBytes, r.new.sectorBytes)
 	var zone uint64
 	switch r.resilience {
 	case header.ReencryptResilienceChecksum:
 		alignment = max(alignment, r.block)
-		zone = uint64(areaSize) / uint64(r.sum().Size()) * r.block // #nosec G115 -- parseSize refuses negatives
+		zone = r.areaSize / r.hashSize * r.block
 	case header.ReencryptResilienceJournal:
-		zone = uint64(areaSize) // #nosec G115 -- parseSize refuses negatives
+		zone = r.areaSize
 	default:
 		zone = reencryptNoneHotzoneLength
 	}
-	r.areaSize = uint64(areaSize) // #nosec G115 -- parseSize refuses negatives
 	if r.block == 0 {
 		r.block = alignment
 	}
@@ -625,8 +680,12 @@ func (r *reencryptRunner) checkpoint(ctx context.Context, offset, length uint64,
 }
 
 func (r *reencryptRunner) readData(offset, length uint64) ([]byte, error) {
+	pos, err := reencryptFileOffset(r.old.offset + offset)
+	if err != nil {
+		return nil, err
+	}
 	buf := make([]byte, length)
-	if _, err := r.dev.reader().ReadAt(buf, r.old.offset+int64(offset)); err != nil { // #nosec G115 -- bounded by the device size
+	if _, err := r.dev.reader().ReadAt(buf, pos); err != nil {
 		return nil, &errs.Error{Kind: ErrIO, Detail: "failed to read the hot zone", Err: err}
 	}
 	return buf, nil
@@ -636,7 +695,11 @@ func (r *reencryptRunner) writeData(ctx context.Context, offset uint64, buf []by
 	if err := r.dev.sys.keyslotWriteStep(ctx, r.dev, op); err != nil {
 		return err
 	}
-	if _, err := r.dev.file.WriteAt(buf, r.new.offset+int64(offset)); err != nil { // #nosec G115 -- bounded by the device size
+	pos, err := reencryptFileOffset(r.new.offset + offset)
+	if err != nil {
+		return err
+	}
+	if _, err := r.dev.file.WriteAt(buf, pos); err != nil {
 		return &errs.Error{Kind: ErrIO, Detail: "failed to write the hot zone", Err: err}
 	}
 	if err := r.dev.sys.syncDevice(r.dev.file); err != nil {
@@ -667,7 +730,7 @@ func (r *reencryptRunner) step(ctx context.Context, offset, length uint64) error
 			return err
 		}
 	case header.ReencryptResilienceJournal:
-		if err := r.dev.writeArea(ctx, "store the hot zone journal", r.areaOffset, buf, int64(len(buf))); err != nil { // #nosec G115 -- a hot zone length
+		if err := r.dev.writeArea(ctx, "store the hot zone journal", r.areaOffset, buf, int64(len(buf))); err != nil {
 			return err
 		}
 	}
@@ -703,7 +766,7 @@ func (r *reencryptRunner) recoverZone(ctx context.Context, zone header.Reencrypt
 		// reencrypt_recover_segment has no recovery for REENC_PROTECTION_NONE.
 		return &errs.Error{Kind: ErrInvalidHeader, Detail: "a hot zone under none resilience cannot be recovered"}
 	}
-	hashSize := uint64(r.sum().Size()) // #nosec G115 -- a hash size
+	hashSize := r.hashSize
 	stored := make([]byte, zone.Length/r.block*hashSize)
 	if _, err := r.dev.reader().ReadAt(stored, r.areaOffset); err != nil {
 		return &errs.Error{Kind: ErrIO, Detail: "failed to read the hot zone checksums", Err: err}
