@@ -23,8 +23,9 @@ var (
 	prTier = []string{"preflight", "lint", "test-race"}
 	// pullTier runs on a pull_request only (pullJobIf); a skip on push,
 	// merge_group, schedule or dispatch passes CI Gate (`pull`).
-	pullTier   = []string{"merge-check"}
-	codeTier   = []string{"image", "template-harness"}
+	pullTier = []string{"merge-check"}
+	// codeTier: v1.85.0 adds integration-image, which runs wherever image does.
+	codeTier   = []string{"image", "template-harness", "integration-image"}
 	scopedTier = []string{} // v1.78 (pilot): Lint Gates are steps of lint
 	// fullTier carries CI_FULL_TIER's condition (fullJobIf): since ci-template
 	// v1.67 a pull_request runs it only when it carries ci:full, and the merge
@@ -37,19 +38,33 @@ var (
 	// ci-template v1.80's gitleaks); a skip on any other event passes CI
 	// Gate (`diff`).
 	diffTier = []string{"gitleaks"}
+	// onceTier builds an image only when the run found none to pull
+	// (ci-template v1.85.0): a skip passes CI Gate, a failure fails it.
+	onceTier = []string{"toolchain"}
 	// mqProofJobs are the jobs a merge_group run skips when a green
 	// pull_request run of the same tree proved them (ci-template v1.80): each
 	// carries mqSkipTerm with its own id, and preflight's MQ_PROOF_JOBS names
 	// each once. go-luks2 has no lint-gates job (Lint Gates are steps of
 	// lint) and adds integration-coverage, which needs the integration
 	// shards; test-race, fips and merge-check are never proven.
-	mqProofJobs = []string{"lint", "image", "template-harness", "integration", "integration-coverage", "gitleaks"}
+	mqProofJobs = []string{"lint", "image", "template-harness", "integration", "integration-image", "integration-coverage", "gitleaks"}
 )
 
 // outsideGate names the jobs CI Gate neither needs nor checks: the
 // ci-template v1.81 failure-issue caller, which needs CI Gate itself and is
 // held to its own exact shape by TestCIFailureIssueCallerShape.
 var outsideGate = map[string]bool{"failure-issue": true}
+
+// mainOnly names the jobs that run on a push or dispatch on main only and
+// that CI Gate neither needs nor checks: ci-template v1.85.0's
+// publish-integration-image, the integration image's one writer, held to
+// publishIntegrationImageIf by TestCIGateTiersMatchTheJobs.
+var mainOnly = map[string]bool{"publish-integration-image": true}
+
+// hostedOnly names the ci.yml jobs that run GitHub-hosted on every event
+// (ci-template v1.85.0): the toolchain job, whose handover a pool job never
+// downloads, and the integration image's publisher.
+var hostedOnly = map[string]bool{"toolchain": true, "publish-integration-image": true}
 
 // failureIssueJob matches the failure-issue job of ci.yml.
 var failureIssueJob = regexp.MustCompile(`(?m)^  failure-issue:\n(?:(?:    |      |\n).*\n)*`)
@@ -323,6 +338,7 @@ const freeDiskStep = "Free runner disk"
 // fit the stock disk and carry no such step.
 var freeDiskThresholds = map[string]int{
 	"image":                16,
+	"integration-image":    16,
 	"integration":          12,
 	"integration-coverage": 10,
 	"soak":                 12,
@@ -344,6 +360,12 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 		}
 		if (id == "template-harness" || id == "gitleaks") && len(got) == 1 && isTemplateHarnessRunsOn(t, ".github/workflows/ci.yml", ci, got[0][1]) {
 			continue // v1.78: ubuntu-latest (python3) on every event
+		}
+		if hostedOnly[id] {
+			if len(got) != 1 || got[0][1] != hostedRunner {
+				t.Errorf("job %s runs on %v, want %s (ci-template v1.85.0: GitHub-hosted only)", id, got, hostedRunner)
+			}
+			continue
 		}
 		if len(got) != 1 || got[0][1] != selectRunsOn(id)+selectRunsOnNote {
 			t.Errorf("job %s runs on %v, want %s (ci-template v1.66)", id, got, selectRunsOn(id)+selectRunsOnNote)
@@ -671,26 +693,48 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	}
 	gateNeeds := needs(t, gate)
 
-	var pr, pull, code, scoped, full, nightly, diff, proven []string
+	var pr, pull, code, scoped, full, nightly, diff, once, proven []string
 	for _, id := range jobIDs(t, ci) {
 		text := job(t, ci, id)
 		if id == "ci-gate" || outsideGate[id] {
+			continue
+		}
+		if mainOnly[id] {
+			if got := jobIfOf(t, text); got != publishIntegrationImageIf {
+				t.Errorf("job %s has if %q, want %q", id, got, publishIntegrationImageIf)
+			}
+			if contains(gateNeeds, id) || len(checks[id]) != 0 {
+				t.Errorf("CI Gate needs or checks %s, which runs on main only", id)
+			}
 			continue
 		}
 		if m := jobName.FindStringSubmatch(text); m != nil && (m[1] == "CI Gate" || m[1] == "Full Gate") {
 			t.Errorf("job %s is named %q; CI Gate is the only gate", id, m[1])
 		}
 		want := "pr"
-		cond := jobIfOf(t, text)
-		if strings.Contains(cond, "mq_skip") {
-			// v1.80: the merge queue proof term, once and with the job's own id.
-			if strings.Count(cond, "mq_skip") != 1 || !strings.Contains(cond, mqSkipTerm(id)) {
+		raw := jobIfOf(t, text)
+		if strings.Contains(raw, "mq_skip") {
+			// v1.80: the merge queue proof term, once and with the job's own
+			// id; v1.85.0: integration-image's names integration too.
+			switch {
+			case id == "integration-image":
+				if strings.Count(raw, "mq_skip") != 2 || !strings.Contains(raw, integrationImageMQSkip) {
+					t.Errorf("job %s reads mq_skip other than by %q", id, integrationImageMQSkip)
+				}
+			case strings.Count(raw, "mq_skip") != 1 || !strings.Contains(raw, mqSkipTerm(id)):
 				t.Errorf("job %s reads mq_skip other than by %q", id, mqSkipTerm(id))
 			}
 			proven = append(proven, id)
-			cond = strings.Replace(cond, mqSkipTerm(id), "", 1)
 		}
+		// v1.85.0: the handover terms of a job that needs toolchain.
+		cond := tierCondOf(t, id, text)
 		switch cond {
+		case toolchainJobIf:
+			want = "once"
+			once = append(once, id)
+		case integrationImageJobIf:
+			want = "code"
+			code = append(code, id)
 		case fullJobIf, integrationJobIf:
 			want = "full"
 			full = append(full, id)
@@ -728,7 +772,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	for id := range checks {
 		t.Errorf("CI Gate checks %s, which is not a job", id)
 	}
-	if len(gateNeeds) != len(jobIDs(t, ci))-1-len(outsideGate) {
+	if len(gateNeeds) != len(jobIDs(t, ci))-1-len(outsideGate)-len(mainOnly) {
 		t.Errorf("CI Gate needs %v, want every other job exactly once", gateNeeds)
 	}
 	if !sameSet(pr, prTier) {
@@ -751,6 +795,9 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	}
 	if !sameSet(nightly, nightlyTier) {
 		t.Errorf("the nightly tier is %v, want %v", nightly, nightlyTier)
+	}
+	if !sameSet(once, onceTier) {
+		t.Errorf("the once tier is %v, want %v", once, onceTier)
 	}
 	if !sameSet(diff, diffTier) {
 		t.Errorf("the diff tier is %v, want %v", diff, diffTier)
