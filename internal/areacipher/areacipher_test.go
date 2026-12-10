@@ -715,3 +715,66 @@ func TestKeyslotAreaRoundTripAES192CBCVolumeKey(t *testing.T) {
 		t.Fatalf("borrowing the decrypted material failed: %v", err)
 	}
 }
+
+// TestEncryptSectorsOffset pins the data-segment transform: a buffer
+// transformed at firstIV=k equals the k-th sector slice of the same transform
+// run from IV 0, and decryption at the same firstIV restores the plaintext.
+func TestEncryptSectorsOffset(t *testing.T) {
+	transforms := map[string]struct {
+		tr     Transform
+		keyLen int
+	}{
+		"aes-xts-plain64":     {Transform{mode: modeXTS, iv: ivPlain64}, 64},
+		"aes-cbc-essiv":       {Transform{mode: modeCBC, iv: ivESSIVSHA256}, 32},
+		"aes-cbc-plain64":     {Transform{mode: modeCBC, iv: ivPlain64}, 32},
+		"aes-xts-plain64-256": {Transform{mode: modeXTS, iv: ivPlain64}, 32},
+	}
+	for name, tc := range transforms {
+		for _, sectorSize := range []int{512, 4096} {
+			for _, k := range []int{0, 1, 3, 7} {
+				t.Run(name+"/"+strconv.Itoa(sectorSize)+"/"+strconv.Itoa(k), func(t *testing.T) {
+					const sectors = 8
+					key := katKey(tc.keyLen)
+					plain := make([]byte, sectors*sectorSize)
+					for i := range plain {
+						plain[i] = byte(i * 7)
+					}
+					whole := make([]byte, len(plain))
+					if err := tc.tr.EncryptSectors(testCustody, whole, plain, key, sectorSize, 0); err != nil {
+						t.Fatalf("EncryptSectors from 0: %v", err)
+					}
+					src := plain[k*sectorSize:]
+					part := make([]byte, len(src))
+					if err := tc.tr.EncryptSectors(testCustody, part, src, key, sectorSize, uint64(k)); err != nil {
+						t.Fatalf("EncryptSectors from %d: %v", k, err)
+					}
+					if !bytes.Equal(part, whole[k*sectorSize:]) {
+						t.Fatalf("firstIV=%d is not the %d-th slice of the run from 0", k, k)
+					}
+					back := make([]byte, len(part))
+					if err := tc.tr.DecryptSectors(testCustody, back, part, key, sectorSize, uint64(k)); err != nil {
+						t.Fatalf("DecryptSectors: %v", err)
+					}
+					if !bytes.Equal(back, src) {
+						t.Fatal("round trip changed the plaintext")
+					}
+				})
+			}
+		}
+	}
+
+	// firstIV 0 at 512 bytes is the keyslot-area transform, byte for byte.
+	key := katKey(64)
+	plain := bytes.Repeat(katPlaintext(), 4)
+	area := make([]byte, len(plain))
+	if err := Default().run(testCustody, area, plain, key, SectorSize, encrypt); err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, len(plain))
+	if err := Default().EncryptSectors(testCustody, data, plain, key, SectorSize, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(area, data) {
+		t.Fatal("EncryptSectors at IV 0 differs from the keyslot-area transform")
+	}
+}
