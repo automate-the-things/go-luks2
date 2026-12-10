@@ -360,18 +360,85 @@ func (x *Segment) HasIntegrity() bool {
 // which case the integrity type's default key size applies. The member stays
 // in the raw integrity object, so it re-encodes exactly as read.
 func (x *Segment) IntegrityKeySize() (size int64, present bool) {
-	var integrity struct {
-		KeySize *json.RawMessage `json:"key_size"`
-	}
-	raw, ok := x.unknown["integrity"]
-	if !ok || json.Unmarshal(raw, &integrity) != nil || integrity.KeySize == nil {
+	integrity, ok, err := x.Integrity()
+	if !ok || err != nil || integrity.KeySize == nil {
 		return 0, false
 	}
-	size, err := strconv.ParseInt(string(*integrity.KeySize), 10, 64)
+	return *integrity.KeySize, true
+}
+
+// SegmentIntegrity is the typed view of a segment's "integrity" object (LUKS2
+// On-Disk Format 1.1.4): the dm-integrity tag algorithm and the journal
+// algorithms. KeySize is integrity.key_size, nil when the object omits it --
+// cryptsetup 2.7.5 never writes it, and the integrity type's own key size
+// applies.
+//
+// The view is read-only with respect to the header: Segment.Integrity decodes
+// it from the raw member the decoder carried in, and that raw member, not this
+// view, is what re-encodes, so a header cryptsetup wrote re-encodes byte for
+// byte. Segment.SetIntegrity is for a segment this package builds.
+type SegmentIntegrity struct {
+	Type              string // dm-integrity tag algorithm, e.g. "hmac(sha256)" or "aead"
+	JournalEncryption string // "none" unless cryptsetup was told otherwise
+	JournalIntegrity  string // "none" unless cryptsetup was told otherwise
+	KeySize           *int64 // integrity key size in bytes; nil when absent
+}
+
+// segmentIntegrityJSON is the member order cryptsetup writes the integrity
+// object in: type, journal_encryption, journal_integrity, then key_size only
+// when there is one.
+type segmentIntegrityJSON struct {
+	Type              string `json:"type"`
+	JournalEncryption string `json:"journal_encryption"`
+	JournalIntegrity  string `json:"journal_integrity"`
+	KeySize           *int64 `json:"key_size,omitempty"`
+}
+
+// Integrity decodes the segment's "integrity" object. ok is false when the
+// segment declares none. A member that is present but malformed -- not an
+// object, a type, journal_encryption or journal_integrity that is not a
+// non-empty string, or a key_size that is not an integer -- is ErrInvalidHeader,
+// the same checks header validation applies.
+func (x *Segment) Integrity() (integrity SegmentIntegrity, ok bool, err error) {
+	raw, present := x.unknown["integrity"]
+	if !present {
+		return SegmentIntegrity{}, false, nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil || members == nil {
+		return SegmentIntegrity{}, true, headerStructureError("the segment declares an integrity member that is not an object")
+	}
+	strs := make([]string, 0, 3)
+	for _, member := range []string{"type", "journal_encryption", "journal_integrity"} {
+		var s string
+		if err := json.Unmarshal(members[member], &s); err != nil || s == "" {
+			return SegmentIntegrity{}, true, headerStructureError("the segment integrity must declare %s", member)
+		}
+		strs = append(strs, s)
+	}
+	integrity = SegmentIntegrity{Type: strs[0], JournalEncryption: strs[1], JournalIntegrity: strs[2]}
+	if keySize, declared := members["key_size"]; declared {
+		if !isJSONInteger(keySize) {
+			return SegmentIntegrity{}, true, headerStructureError("the segment integrity must declare an integer key_size when it declares one")
+		}
+		size, _ := strconv.ParseInt(string(keySize), 10, 64) // isJSONInteger parsed it already
+		integrity.KeySize = &size
+	}
+	return integrity, true, nil
+}
+
+// SetIntegrity sets the segment's "integrity" object, in the member order
+// cryptsetup writes -- type, journal_encryption, journal_integrity -- with
+// key_size only when integrity.KeySize is non-nil. It is for a segment this
+// package builds; a header read from disk keeps its raw member, which is what
+// re-encodes.
+func (x *Segment) SetIntegrity(integrity SegmentIntegrity) {
+	raw, err := MarshalCanonicalJSON(segmentIntegrityJSON(integrity))
 	if err != nil {
-		return 0, false
+		// Unreachable: a struct of strings and an *int64 always encodes.
+		panic(fmt.Sprintf("header: encoding a segment integrity object: %v", err))
 	}
-	return size, true
+	x.SetUnknownMember("integrity", raw)
 }
 
 // SetUnknownMember sets a member this package does not model, as though the
