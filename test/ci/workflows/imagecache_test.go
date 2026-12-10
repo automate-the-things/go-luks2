@@ -28,6 +28,7 @@ case "$1" in
       rm) exit 0 ;;
     esac ;;
   save) : > "$3"; exit 0 ;;
+  history) printf '%s\n' "${STUB_HISTORY:-}"; exit 0 ;;
 esac
 exit 1
 `
@@ -104,6 +105,13 @@ func TestImageCacheSavePrintsTheImageID(t *testing.T) {
 	}
 	if _, _, err := runImageCache(t, map[string]string{"STUB_ID": "sha256:cc"}, "ci-image-cache-save"); err == nil {
 		t.Error("save without IMAGE_FILE succeeded")
+	}
+	// ci-image-cache.sh v8 (ci-template v1.85.3): a hand-off is a workflow
+	// artifact, so save checks the image's history first and writes nothing
+	// for one that carries a private address.
+	log, calls, err = runImageCache(t, map[string]string{"STUB_ID": "sha256:cc", "STUB_HISTORY": "RUN wget http://10.1.2.3/x"}, "ci-image-cache-save", "IMAGE_FAMILY=toolchain", "IMAGE_FILE="+file) // lab-string-ok: RFC 1918 masking fixture
+	if err == nil || !strings.Contains(log, "refusing to save it") || strings.Contains(calls, "save -o ") {
+		t.Errorf("save wrote an image whose history carries a private address: %v\n%s\n%s", err, log, calls)
 	}
 }
 

@@ -807,6 +807,7 @@ var runnerTargets = []string{
 	"docker-build-integration", "toolchain-image", "it-image", "apk-index-sum", "apt-index-sum", "integration-test",
 	"ci-mask-lan", "ci-image-history", "ci-image-cache-pull",
 	"ci-image-cache-resolve", "ci-image-cache-save", "ci-image-cache-publish", // ci-template v1.85.0
+	"ci-free-disk", "ci-go-list-cmd", // ci-template v1.86.0
 }
 
 var (
