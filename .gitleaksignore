@@ -1,3 +1,0 @@
-# Fixed test credential in the FIDO2 token golden (never a secret), replaced by
-# a low-entropy value in a later commit of the same change.
-d207bf15be4d23d6ee936d2fdd4476fc77a7e960:pkg/keyprovider/testdata/tokens/systemd-fido2.json:generic-api-key:1
