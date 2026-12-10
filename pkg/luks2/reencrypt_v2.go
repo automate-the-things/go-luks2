@@ -63,6 +63,25 @@ type reencryptRebind struct {
 	pass []byte
 }
 
+// rebindKeyOptions keeps an old keyslot's KDF for its new-key twin.
+func rebindKeyOptions(kdf *header.KDF) *addKeyOptionsForTest {
+	opts := &addKeyOptionsForTest{}
+	if kdf == nil {
+		return opts
+	}
+	opts.KDFType = kdf.Type
+	if kdf.Type == "pbkdf2" {
+		// The count is benchmarked again, as cryptsetup's reencrypt init
+		// does for a new keyslot of the same PBKDF type.
+		opts.Hash = kdf.Hash
+		return opts
+	}
+	if kdf.Time != nil && kdf.Memory != nil && kdf.CPUs != nil {
+		opts.Argon2Time, opts.Argon2Memory, opts.Argon2Parallel = *kdf.Time, *kdf.Memory, *kdf.CPUs
+	}
+	return opts
+}
+
 func (p ReencryptParams) resilience() (string, error) {
 	switch p.Resilience {
 	case "":
@@ -141,8 +160,12 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 		return nil, errAt(op, v.path, reencryptUnsupported("a header with %d segments; reencryption starts from one", len(m.Segments)))
 	}
 	var seg *header.Segment
-	for _, s := range m.Segments {
-		seg = s
+	var segID string
+	for id, s := range m.Segments {
+		seg, segID = s, id
+	}
+	if _, in, err := m.ReencryptState(); err != nil || in {
+		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "the volume is already in reencryption; use ResumeReencrypt", Err: err})
 	}
 
 	oldKey, err := cloneKeyEnclave(op, v, key)
@@ -160,6 +183,10 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	}
 	if v.sys.fipsMode() && cipher != "aes-xts-plain64" {
 		return nil, errAt(op, v.path, &errs.Error{Kind: ErrUnsupported, Detail: cipher + " is not FIPS-approved for data encryption"})
+	}
+
+	if err := checkRebindCoverage(ctx, dev, m, segID, oldKey, p.Keyslots); err != nil {
+		return nil, errAt(op, v.path, err)
 	}
 
 	newKey, err := custody.Random("master key", bits/8, v.sys.cryptoRand)
@@ -181,21 +208,82 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 		init.Keyslot.SectorSize = uint32(seg.SectorSize) // #nosec G115 -- a validated sector size
 	}
 
-	var startErr error
-	err = secret.Borrow(op, p.Keyslots[0].Pass, func(b []byte) error {
-		startErr = reencryptStart(ctx, dev, oldKey, newKey, b, init)
-		return startErr
+	err = borrowPasses(op, p.Keyslots, nil, func(rebind []reencryptRebind) error {
+		return reencryptStart(ctx, dev, oldKey, newKey, rebind, init)
 	})
 	if err != nil {
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}
-	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{}); err != nil {
+	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress}); err != nil {
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}
-	slot, _ := strconv.Atoi(strconv.Itoa(p.Keyslots[0].Slot))
-	return volkey.New(newKey, slot), nil
+	return volkey.New(newKey, -1), nil
+}
+
+// checkRebindCoverage refuses, before any write, a keyslot list that does
+// not name every active keyslot of the old key exactly once, or a
+// credential that does not open its slot.
+func checkRebindCoverage(ctx context.Context, dev *keyslotDevice, m *header.Metadata, segID string, oldKey enclave.ByteAccess, slots []ReencryptKeyslot) error {
+	var bound []string
+	for _, id := range sortedDigestIDs(m.Digests) {
+		d := m.Digests[id]
+		if d == nil || !slices.Contains(d.Segments, segID) {
+			continue
+		}
+		if _, matched := evaluateDigest(oldKey, d, dev.sys.fipsMode); matched {
+			bound = append(bound, d.Keyslots...)
+		}
+	}
+	if len(bound) == 0 {
+		return &errs.Error{Kind: ErrWrongKey, Detail: "the key does not match the digest of the data segment"}
+	}
+	named := map[string]bool{}
+	for _, k := range slots {
+		id := strconv.Itoa(k.Slot)
+		if named[id] {
+			return &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf("keyslot %d is named twice", k.Slot)}
+		}
+		named[id] = true
+		if !slices.Contains(bound, id) {
+			return &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf("keyslot %d is not an active keyslot of the volume key", k.Slot)}
+		}
+		if k.Pass == nil {
+			return &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf("keyslot %d has no credential", k.Slot)}
+		}
+	}
+	for _, id := range bound {
+		if !named[id] {
+			return &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf("keyslot %s of the volume key is not named; every keyslot is rebound", id)}
+		}
+	}
+	for _, k := range slots {
+		id := strconv.Itoa(k.Slot)
+		err := secret.Borrow("Volume.Reencrypt", k.Pass, func(b []byte) error {
+			got, err := unlockKeyslotFrom(ctx, dev.reader(), id, b, m.Keyslots[id], m.Digests, dev.sys)
+			if err != nil {
+				return err
+			}
+			custody.Release(got)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// borrowPasses borrows every credential at once and hands them to fn.
+func borrowPasses(op string, slots []ReencryptKeyslot, acc []reencryptRebind, fn func([]reencryptRebind) error) error {
+	if len(acc) == len(slots) {
+		return fn(acc)
+	}
+	k := slots[len(acc)]
+	return secret.Borrow(op, k.Pass, func(b []byte) error {
+		return borrowPasses(op, slots, append(acc, reencryptRebind{slot: strconv.Itoa(k.Slot), pass: b}), fn)
+	})
 }
 
 // ResumeReencrypt continues an interrupted key rotation, whether this

@@ -208,7 +208,7 @@ func (f *reencFixture) start(t *testing.T, sys volumeSys, oldKey, newKey []byte,
 	t.Helper()
 
 	return f.withDevice(t, sys, func(dev *keyslotDevice) error {
-		return reencryptStart(context.Background(), dev, enclaveFrom(t, oldKey), enclaveFrom(t, newKey), []byte(reencTestNewPass), p)
+		return reencryptStart(context.Background(), dev, enclaveFrom(t, oldKey), enclaveFrom(t, newKey), []reencryptRebind{{slot: "0", pass: []byte(reencTestNewPass)}}, p)
 	})
 }
 

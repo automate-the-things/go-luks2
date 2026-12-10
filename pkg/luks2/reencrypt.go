@@ -45,6 +45,8 @@ type reencryptRunOptions struct {
 	// maxHotzone caps the hot zone in bytes, as params->max_hotzone_size
 	// does in reencrypt_length; 0 leaves only cryptsetup's own caps.
 	maxHotzone uint64
+	// progress, when set, is called after each committed hot zone.
+	progress func(ReencryptProgress)
 }
 
 func reencryptUnsupported(format string, a ...any) error {
@@ -310,7 +312,7 @@ func writeReencryptHeader(ctx context.Context, dev *keyslotDevice, hdr *header.B
 // (LUKS2_keyslot_reencrypt_digest_create), and the requirement flag. The
 // caller holds the device lock. p.NewDigest and p.VerificationDigest and
 // their ids are filled here.
-func reencryptStart(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, newPassphrase []byte, p header.ReencryptInitParams) error {
+func reencryptStart(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, rebind []reencryptRebind, p header.ReencryptInitParams) error {
 	if err := checkReencryptSupported(p.Keyslot, p.Encryption); err != nil {
 		return err
 	}
@@ -360,9 +362,27 @@ func reencryptStart(ctx context.Context, dev *keyslotDevice, oldKey, newKey encl
 	newID := freeDigestID(m)
 	newDigest := digestFromKDF(kdf, value)
 	m.Digests[newID] = newDigest
-	if _, err := addKeyslotWithMasterKeyAndPriority(ctx, dev, hdr, m, newKey, newPassphrase, nil, callerSuppliedCredential, nil); err != nil {
-		delete(m.Digests, newID)
-		return err
+	// One new-key keyslot per old one, with its KDF and priority, as
+	// cryptsetup's reencrypt init does (src/utils_reencrypt.c
+	// init_passphrase/_add_new_keyslot via crypt_keyslot_add_by_key with
+	// CRYPT_VOLUME_KEY_NO_SEGMENT). Token assignments follow their keyslot.
+	for _, rb := range rebind {
+		old := m.Keyslots[rb.slot]
+		if old == nil {
+			delete(m.Digests, newID)
+			return &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf("keyslot %s does not exist", rb.slot)}
+		}
+		slot, err := addKeyslotWithMasterKeyAndPriority(ctx, dev, hdr, m, newKey, rb.pass, rebindKeyOptions(old.KDF), callerSuppliedCredential, old.Priority)
+		if err != nil {
+			delete(m.Digests, newID)
+			return err
+		}
+		newSlot := strconv.Itoa(slot)
+		for _, tok := range m.Tokens {
+			if tok != nil && slices.Contains(tok.Keyslots, rb.slot) && !slices.Contains(tok.Keyslots, newSlot) {
+				tok.Keyslots = append(tok.Keyslots, newSlot)
+			}
+		}
 	}
 
 	// header.ReencryptInit adds the new digest itself, so it is handed over
@@ -452,6 +472,9 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 			return err
 		}
 		offset += length
+		if opts.progress != nil {
+			opts.progress(ReencryptProgress{Done: offset, Total: r.dataSize})
+		}
 	}
 	return r.finish(context.WithoutCancel(ctx))
 }
