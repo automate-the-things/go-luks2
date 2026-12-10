@@ -4,7 +4,7 @@
 > Conflicts with this document are defects. Fix them here first.
 
 A feature listed in SPEC.md, in any status, is never deleted: not its docs,
-code or issues. Removing or re-scoping a feature needs the owner's change to
+code or issues. Removing or re-scoping a feature needs an approved change to
 SPEC.md.
 
 ## Purpose
@@ -84,9 +84,9 @@ Status is one of shipped, in progress, planned or future.
 | wipe | shipped | Crypto-erase destroys the header copies and keyslots; full-device sanitization overwrites the device. They are two separate calls, not one call with a mode flag. See [architecture](wipe/architecture.md). | [docs/wipe/](wipe/) |
 | fips | shipped | Run under the Go Cryptographic Module in FIPS 140-3 mode; refuse Argon2 and SHA-1 keyslots in FIPS mode and never write SHA-1; import an existing volume onto approved KDFs with `MigrateToFIPS`. See [architecture](fips/architecture.md). | [docs/fips/](fips/) |
 | cryptsetup-interop | shipped | The format is cryptsetup's, and interop runs both ways; a stricter check never stops a cryptsetup-written volume from opening; the measured two-way interop matrix. See [architecture](cryptsetup-interop/architecture.md). | [docs/cryptsetup-interop/](cryptsetup-interop/) |
-| release | in progress | Publish the project to its public mirror as the archive export of a signed, annotated release tag; the published tree carries no fleet value and no internal-only file; versions follow the [versioning policy](README.md#versioning-policy). The public release is a release candidate, published to the public mirror only (owner decision on #533). See [Release criteria](#release-criteria). Row issue #533. | [docs/release/](release/) |
-| integrity | future | Format and activate a LUKS2 volume with an authenticated segment, dm-crypt authenticated encryption over dm-integrity as cryptsetup writes it, so a modified or replayed sector fails to read instead of returning altered data. The integrity key is held and handed to the kernel exactly as the volume key is. Interop with cryptsetup runs both ways, and FIPS mode admits only approved authenticated modes. | none |
-| online-key-rotation | future | Replace a volume's key while the volume stays open and mounted: data is re-encrypted in place under the new key, the operation resumes after an interruption or a crash with no data loss, and every keyslot ends bound to the new key. The on-disk reencryption state is cryptsetup's, so either tool resumes what the other started. | none |
+| release | in progress | Publish the project to its public mirror as the archive export of a signed, annotated release tag; the published tree carries no fleet value and no internal-only file; versions follow the [versioning policy](README.md#versioning-policy). The public release is a release candidate, published to the public mirror only (#533). See [Release criteria](#release-criteria). Row issue #533. | [docs/release/](release/) |
+| integrity | future | Format and activate a LUKS2 volume with an authenticated segment, dm-crypt authenticated encryption over dm-integrity as cryptsetup writes it, so a modified or replayed sector fails to read instead of returning altered data. The cipher and the integrity mode are parameters the caller selects among what the library supports, recorded in the header as cryptsetup records them; the default is AES-XTS (`aes-xts-plain64`) with HMAC-SHA-256 integrity tags, and FIPS mode admits only approved combinations. Algorithms are selected per the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`). The integrity key is held and handed to the kernel exactly as the volume key is. Interop with cryptsetup runs both ways. | none |
+| online-key-rotation | future | Replace a volume's key while the volume stays open and mounted: data is re-encrypted in place under the new key, the operation resumes after an interruption or a crash with no data loss, and every keyslot ends bound to the new key. The same operation changes the cipher or the integrity mode, each a caller-selected parameter with the volume's current values as the default, so retiring an algorithm is a rotation and never a new volume. Algorithms are selected per the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`). The on-disk reencryption state is cryptsetup's, so either tool resumes what the other started. | none |
 | public-surface-stability | planned | Every public surface is listed with its version: the exported API of `pkg/luks2`, `pkg/dmcrypt`, `pkg/keyprovider`, `pkg/loop`, `pkg/filesystem` and `pkg/wipe` (semantic versioning), the `luks2` command's verbs, flags and output, and the token types this library writes into a header. The on-disk format is cryptsetup's and is never versioned here. Until the platform's version 1 release-candidate freeze any surface may change with no compatibility or migration code. From the freeze: no removal or incompatible change within a major version, additive change only, a deprecation period stated in the release notes, and an upgrade from the previous release tested in CI. Guards, each failing the build on an incompatible change: the exported-API gate (`make api-diff`, today over `pkg/luks2`, extended to every public package), the two-way cryptsetup interop matrix, and golden headers written by earlier releases that the current code opens. | none |
 | maintenance | standing | Dependency updates (Dependabot and manual) and CI-configuration changes (`ci.yml` template adoptions, workflow fixes) are worked on `row/564-maintenance` and land as pull requests from that branch, so no such change sits on a branch outside a row. The row stays open and carries no dev-complete milestone, so it never gates a release. [#564](../../issues/564). | none |
 
@@ -109,7 +109,7 @@ tags are cut; an `-rc.N` is cut only if something needs one, and the
 release-candidate tags already cut stay as they are. Release candidates,
 staging and the release come after, in the second list. The public release is
 a release candidate, `v1.0.3-rc.N`, not `v1.0.0`: there is no v1 of go-luks2
-before go-trusted-platform has its v1 (owner decision, recorded on #533). It
+before go-trusted-platform has its v1 (recorded on #533). It
 is published once every item in both lists is true.
 
 Dev complete:
@@ -161,7 +161,7 @@ After dev complete, once go-trusted-platform is dev complete:
 - go-enclave has a final release, pinned here before the release candidate
   is published. Open, outside this repository.
 - The joint staging run on the release candidate has passed, and its pass is
-  recorded on #533. Open, run by the owner.
-- The owner has approved the publish to the public mirror and chosen the
+  recorded on #533. Open.
+- The publish to the public mirror is approved, with the
   public version: the release candidate, published only to the public
   mirror. Done, recorded on #533.
