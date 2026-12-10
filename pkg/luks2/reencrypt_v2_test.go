@@ -6,8 +6,11 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jeremyhahn/go-luks2/internal/fips"
@@ -431,5 +434,32 @@ func TestReencryptStillRefused(t *testing.T) {
 	}
 	if _, err := v.Reencrypt(ctx, key, ReencryptParams{Keyslots: rotSlot0(t)}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("Reencrypt of a volume mid-rotation: %v, want ErrInvalidArgument", err)
+	}
+}
+
+// TestReencryptRefusesAnOpenVolume: a mapped volume is refused in this
+// release, by both entry points, before anything is written.
+func TestReencryptRefusesAnOpenVolume(t *testing.T) {
+	f := rotFixture(t, 512)
+	before := f.raw(t, 0, 16<<20+len(f.plain))
+	v := rotOpen(t, f.path, reencTestSys())
+	key := rotUnlock(t, v)
+	real := v.sys.openFile
+	v.sys.openFile = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		// Stands in for the kernel's EBUSY on the exclusive claim of an
+		// active mapping (device.Locked.Claim reopens /proc/self/fd).
+		if strings.HasPrefix(name, "/proc/self/fd/") && flag&os.O_EXCL != 0 {
+			return nil, &fs.PathError{Op: "open", Path: name, Err: syscall.EBUSY}
+		}
+		return real(name, flag, perm)
+	}
+	if _, err := v.Reencrypt(context.Background(), key, ReencryptParams{Keyslots: rotSlot0(t)}); !errors.Is(err, ErrDeviceInUse) {
+		t.Fatalf("Reencrypt of an open volume: %v, want ErrDeviceInUse", err)
+	}
+	if _, err := v.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{}); !errors.Is(err, ErrDeviceInUse) {
+		t.Fatalf("ResumeReencrypt of an open volume: %v, want ErrDeviceInUse", err)
+	}
+	if !bytes.Equal(f.raw(t, 0, 16<<20+len(f.plain)), before) {
+		t.Fatal("a refused rotation wrote the image")
 	}
 }
