@@ -91,7 +91,11 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 			switch {
 			case name == "Build the devcontainer images", name == "Build the toolchain image":
 				built = true
-			case !built, name == "Tear down", name == "Lease the integration image", strings.HasPrefix(name, "Upload "),
+			case !built, name == "Tear down", strings.HasPrefix(name, "Upload "),
+				// v1.85.0: the cache restore, and the bound and save that run
+				// on main only once every stage passed.
+				name == "Restore the hosted Go cache (v1.85.0)", name == "Bound the hosted Go cache (v1.85.0)",
+				name == "Save the hosted Go cache (v1.85.0)",
 				name == "Releasability (private patterns)": // needs only the checkout
 			case !keepsRunning.MatchString("\n" + block): //nolint:misspell // the Actions function's spelling, not prose
 				t.Errorf("step %q does not keep running after a failed step once the toolchain image exists", name)
@@ -99,9 +103,11 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 		}
 	}
 
-	build := steps["Build the devcontainer images"]
+	// v1.85.0: the image job builds the toolchain image alone, and only when
+	// the run handed it none; the integration-image job builds the other.
+	build := steps["Build the toolchain image"]
 	for _, want := range []string{
-		`make docker-build ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE"`,
+		`make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"`,
 		`rm -f "$RUNNER_TEMP/gomodauth.env"`,
 		`TOOLCHAIN_IMAGE=$(make -s toolchain-image)`,
 	} {
@@ -110,7 +116,9 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 		}
 	}
 	// The trivy image scan is in scans.yml; the job still names and leases the image.
-	itImageNamedAndLeased(t, "image", image, false)
+	if strings.Contains(image, "IT_IMAGE") || strings.Contains(image, "make docker-build ") {
+		t.Error("the image job still names or builds the integration image; integration-image builds it once per run")
+	}
 }
 
 // TestImageJobRunsNoSeparateMakeTest: the default-tag unit suite runs once,
@@ -250,7 +258,7 @@ func stripComments(s string) string {
 // names no integration image.
 func TestApkIndexSumBeforeTheImageName(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	for _, name := range []string{"image", "integration", "soak"} {
+	for _, name := range []string{"integration-image", "integration", "soak"} {
 		j := job(t, ci, name)
 		var names []string
 		for _, m := range regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, -1) {
@@ -267,8 +275,25 @@ func TestApkIndexSumBeforeTheImageName(t *testing.T) {
 			continue
 		}
 		run := stepRun(t, j)["Read the Alpine package index"]
-		for _, want := range []string{"sum=$(make -s apk-index-sum)\n", `echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"`,
-			"sum=$(make -s apt-index-sum)\n", `echo "APT_INDEX_SUM=$sum" >> "$GITHUB_ENV"`} {
+		wants := []string{"sum=$(make -s apk-index-sum)\n", `echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"`,
+			`echo "apk_index_sum=$sum" >> "$GITHUB_OUTPUT"`,
+			"sum=$(make -s apt-index-sum)\n", `echo "APT_INDEX_SUM=$sum" >> "$GITHUB_ENV"`,
+			`echo "apt_index_sum=$sum" >> "$GITHUB_OUTPUT"`}
+		if name != "integration-image" {
+			// v1.85.0: the sums the integration-image job hashed into the
+			// image's tag, so the job names the very image it handed over.
+			block := stepBlock(t, j, "Read the Alpine package index")
+			for _, want := range []string{
+				"          SUM: ${{ needs.integration-image.outputs.apk_index_sum }}\n",
+				"          APT_SUM: ${{ needs.integration-image.outputs.apt_index_sum }}\n",
+			} {
+				if !strings.Contains(block, want) {
+					t.Errorf("%s's Read the Alpine package index step lacks %q", name, want)
+				}
+			}
+			wants = []string{`echo "APK_INDEX_SUM=$SUM" >> "$GITHUB_ENV"`, `echo "APT_INDEX_SUM=$APT_SUM" >> "$GITHUB_ENV"`}
+		}
+		for _, want := range wants {
 			if !strings.Contains(run, want) {
 				t.Errorf("%s's Read the Alpine package index step lacks %q: %q", name, want, run)
 			}
@@ -284,8 +309,7 @@ func TestApkIndexSumBeforeTheImageName(t *testing.T) {
 // itImageNamedAndLeased: ci-template v1.23 (ci-standard.md §9). A job takes
 // the integration image's content-addressed name from `make -s it-image`,
 // holds a lease on it, and its teardown removes the lease, never the image.
-// retags says whether a step of the job re-tags the leased id as IT_IMAGE.
-func itImageNamedAndLeased(t *testing.T, name, j string, retags bool) {
+func itImageNamedAndLeased(t *testing.T, name, j string) {
 	t.Helper()
 	steps := stepRun(t, j)
 	if got := strings.TrimSpace(steps["Name the integration image"]); got != `echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"` {
@@ -335,7 +359,7 @@ func itImageNamedAndLeased(t *testing.T, name, j string, retags bool) {
 			}
 		}
 	}
-	if retags && !strings.Contains(scripts.String(), retag) {
+	if !strings.Contains(scripts.String(), retag) {
 		t.Errorf("%s never re-tags the leased id as IT_IMAGE", name)
 	}
 	for rest := scripts.String(); ; {
@@ -475,7 +499,7 @@ func TestIntegrationJobRunsUnderCompose(t *testing.T) {
 			t.Errorf("the integration job lacks %q", want)
 		}
 	}
-	itImageNamedAndLeased(t, "integration", it, true)
+	itImageNamedAndLeased(t, "integration", it)
 	teardown := it[strings.Index(it, "name: Tear down"):]
 	if !strings.Contains(teardown, "if: always()") ||
 		!strings.Contains(teardown, `-p "$IT_PROJECT" down --volumes`) {
@@ -523,7 +547,7 @@ func TestSoakLoopsTheIntegrationSuite(t *testing.T) {
 			t.Errorf("the soak job's env lacks %q", want)
 		}
 	}
-	itImageNamedAndLeased(t, "soak", soak, true)
+	itImageNamedAndLeased(t, "soak", soak)
 	run := stepRun(t, soak)["Soak (integration suite, looped)"]
 	for _, want := range []string{`make "$SOAK_TARGET"`, `IT_IMAGE="$IT_IMAGE"`, `IT_PROJECT="$p"`, `-p "$p" down --volumes`} {
 		if !strings.Contains(run, want) {
@@ -564,8 +588,9 @@ func TestImageAndIntegrationJobsUseNoRunnerToolchain(t *testing.T) {
 
 // cacheClass is ci-template v1.22's trust class for the cache volumes: only
 // main's own runs, a push to it or (v1.23) its schedule, write the caches
-// main's build reads (ci-standard.md §6).
-const cacheClass = `CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}`
+// main's build reads (ci-standard.md §6); v1.85.0: a merge_group run is
+// `mq`, apart from the `pr` caches a pull request writes.
+const cacheClass = `CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}`
 
 // TestToolchainStagesCacheByTrustClass: ci-template v1.22. Every job that runs
 // a stage through ci-toolchain-run -- the image job as the template has it,
@@ -574,14 +599,14 @@ const cacheClass = `CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.e
 func TestToolchainStagesCacheByTrustClass(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	if !strings.HasPrefix(ci, ciHeader+"\n") {
-		t.Errorf("ci.yml does not declare ci-template v1.84.1: %.70q", ci)
+		t.Errorf("ci.yml does not declare ci-template v1.85.1: %.70q", ci)
 	}
 	for _, name := range []string{"lint", "image", "merge-check", "test-race", "fips"} {
 		j := job(t, ci, name)
 		if !strings.Contains(j, "make ci-toolchain-run ") {
 			t.Errorf("%s runs no stage in the toolchain image", name)
 		}
-		if !regexp.MustCompile(`(?m)^      ` + regexp.QuoteMeta(cacheClass) + `$`).MatchString(j) {
+		if !regexp.MustCompile(`(?m)^      ` + regexp.QuoteMeta(cacheClass) + `(\s+#.*)?$`).MatchString(j) {
 			t.Errorf("%s's env does not set %s", name, cacheClass)
 		}
 	}
@@ -594,68 +619,116 @@ func TestToolchainStagesCacheByTrustClass(t *testing.T) {
 }
 
 // hostedGoCacheJobs maps each job that compiles Go in the toolchain image to
-// its hosted Go cache key part (ci-template v1.78 pilot).
+// its hosted Go cache class, GO_CACHE_JOB (ci-template v1.85.0, ruling 1906):
+// one class per build-flag set. Merged Tree, on pull requests only, restores
+// the image job's `unit` entries and never saves.
 var hostedGoCacheJobs = map[string]string{
-	"lint": "lint", "image": "image", "merge-check": "merged", "test-race": "race",
-	"integration-coverage": "covgate", "fips": "fips",
+	"lint": "lint", "image": "unit", "merge-check": "unit", "test-race": "race",
+	"integration-coverage": "cover", "fips": "fips",
 }
 
-const hostedGoCacheUses = "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n"
+// hostedGoCacheClasses is the number of classes a run on main saves; with two
+// toolchain generations each, at most CI_GO_CACHE_MAX_MB, they stay under the
+// repository's 10 GB.
+const (
+	hostedGoCacheClasses = 5
+	hostedGoCacheMaxMB   = 1000
+)
 
-// TestHostedGoCache pins the v1.78 (pilot) hosted Go cache: on a
-// GitHub-hosted runner only, each toolchain job restores runner.temp/go-cache
-// with actions/cache at its pinned SHA, keyed by job, OS, go.sum and the
-// toolchain image's input hash, before its first toolchain stage, and hands
-// the directory to `make ci-toolchain-run` as CI_GO_CACHE_DIR.
+const (
+	hostedGoCacheRestore = "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n"
+	hostedGoCacheSave    = "uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n"
+	hostedGoCacheKey     = "          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}\n"
+	// onMain is the save steps' condition: a push to main or its schedule,
+	// never a pull request or a merge_group run.
+	onMain = "github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')"
+)
+
+// TestHostedGoCache pins the v1.85.0 hosted Go cache: on a GitHub-hosted
+// runner only, each toolchain job names its class and restores
+// runner.temp/go-cache with actions/cache/restore before its first toolchain
+// stage, in every event class, and hands the directory to `make
+// ci-toolchain-run` as CI_GO_CACHE_DIR; only a run on main saves, with
+// actions/cache/save, after bounding the entry to CI_GO_CACHE_MAX_MB.
 func TestHostedGoCache(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
-	if n := strings.Count(ci, "actions/cache@"); n != strings.Count(ci, hostedGoCacheUses) {
-		t.Errorf("an actions/cache use is not pinned to %q", strings.TrimSpace(hostedGoCacheUses))
+	if n := strings.Count(ci, "actions/cache@"); n != 0 {
+		t.Errorf("ci.yml uses actions/cache %d times; v1.85.0 restores in every event and saves on main only", n)
 	}
-	if n := strings.Count(ci, hostedGoCacheUses); n != len(hostedGoCacheJobs) {
-		t.Errorf("ci.yml has %d hosted Go cache steps, want %d (one per toolchain job)", n, len(hostedGoCacheJobs))
+	if n := strings.Count(ci, hostedGoCacheRestore); n != len(hostedGoCacheJobs) {
+		t.Errorf("ci.yml has %d hosted Go cache restores, want %d (one per toolchain job)", n, len(hostedGoCacheJobs))
 	}
-	for id, part := range hostedGoCacheJobs {
+	saved := map[string]bool{}
+	for id, class := range hostedGoCacheJobs {
 		j := job(t, ci, id)
-		prefix := "go-" + part + "-${{ runner.os }}-"
-		for _, want := range []string{
-			hostedGoCacheUses,
-			"          path: ${{ runner.temp }}/go-cache   # v1.78 (pilot)\n",
-			"          key: " + prefix + "${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.toolchain }}   # v1.78 (pilot)\n",
-			"          restore-keys: |   # v1.78 (pilot)\n            " + prefix + "${{ hashFiles('go.sum') }}-\n            " + prefix + "\n",
-			`echo "toolchain=${`,
-			`echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache" >> "$GITHUB_ENV"`,
-		} {
-			if !strings.Contains(j, want) {
-				t.Errorf("job %s's hosted Go cache lacks %q", id, want)
-			}
-		}
-		name := strings.Index(j, "- name: Name the hosted Go cache\n")
+		name := strings.Index(j, "- name: Name the hosted Go cache (v1.85.0)\n")
 		if name < 0 {
 			t.Errorf("job %s has no step naming the hosted Go cache", id)
 			continue
 		}
 		block, _, _ := strings.Cut(j[name:], "\n\n")
-		for _, want := range []string{"id: gocache", "github.server_url == 'https://github.com'", "runner.environment == 'github-hosted'"} {
+		for _, want := range []string{
+			"id: gocache", "github.server_url == 'https://github.com'", "runner.environment == 'github-hosted'",
+			"          GO_CACHE_JOB: " + class + "   # ",
+			`echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${TOOLCHAIN_IMAGE##*:}-"`,
+			`echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache"`,
+		} {
 			if !strings.Contains(block, want) {
-				t.Errorf("job %s's hosted Go cache is not limited to a GitHub-hosted runner (%q):\n%s", id, want, block)
+				t.Errorf("job %s's hosted Go cache name step lacks %q:\n%s", id, want, block)
 			}
 		}
-		restore := strings.Index(j, "- name: Restore the hosted Go cache\n")
+		restore := strings.Index(j, "- name: Restore the hosted Go cache (v1.85.0)\n")
 		rblock := ""
 		if restore >= 0 {
 			rblock, _, _ = strings.Cut(j[restore:], "\n\n")
 		}
-		if !strings.Contains(rblock, "steps.gocache.outputs.toolchain != ''") || !strings.Contains(rblock, hostedGoCacheUses) {
-			t.Errorf("job %s does not restore the cache only once it is named:\n%s", id, rblock)
+		for _, want := range []string{"if: ${{ steps.gocache.outputs.prefix != '' }}", hostedGoCacheRestore, hostedGoCacheKey} {
+			if !strings.Contains(rblock, want) {
+				t.Errorf("job %s's restore lacks %q:\n%s", id, want, rblock)
+			}
 		}
 		if stage := strings.Index(j, "run: make ci-toolchain-run"); restore < name || stage < restore {
 			t.Errorf("job %s: the cache is not named, then restored, before the first toolchain stage", id)
 		}
+		save := strings.Index(j, "- name: Save the hosted Go cache (v1.85.0)\n")
+		if id == "merge-check" {
+			if save >= 0 || strings.Contains(j, hostedGoCacheSave) {
+				t.Errorf("job %s runs on pull requests only and saves a Go cache", id)
+			}
+			continue
+		}
+		saved[class] = true
+		bound := strings.Index(j, "- name: Bound the hosted Go cache (v1.85.0)\n")
+		if bound < 0 || save < bound {
+			t.Errorf("job %s does not bound, then save, its Go cache", id)
+			continue
+		}
+		bblock, _, _ := strings.Cut(j[bound:], "\n\n")
+		sblock, _, _ := strings.Cut(j[save:], "\n\n")
+		for _, b := range []string{bblock, sblock} {
+			if !strings.Contains(b, onMain) || strings.Contains(b, "always()") || strings.Contains(b, "!"+cancelFunc) {
+				t.Errorf("job %s saves its Go cache other than on main after every stage passed:\n%s", id, b)
+			}
+		}
+		if !strings.Contains(bblock, fmt.Sprintf("CI_GO_CACHE_MAX_MB: %d   # ", hostedGoCacheMaxMB)) {
+			t.Errorf("job %s's bound is not CI_GO_CACHE_MAX_MB %d:\n%s", id, hostedGoCacheMaxMB, bblock)
+		}
+		if !strings.Contains(sblock, hostedGoCacheSave) || !strings.Contains(sblock, hostedGoCacheKey) || !strings.Contains(sblock, "steps.gobound.outputs.save == 'true'") {
+			t.Errorf("job %s's save is not the bounded actions/cache/save under the restore's key:\n%s", id, sblock)
+		}
+		if teardown := strings.Index(j, "- name: Tear down\n"); teardown < save {
+			t.Errorf("job %s saves its Go cache after its teardown", id)
+		}
 	}
-	for _, id := range []string{"preflight", "integration", "soak", "ci-gate"} {
-		if strings.Contains(job(t, ci, id), "actions/cache@") {
-			t.Errorf("job %s compiles nothing in the toolchain image and restores a Go cache", id)
+	if len(saved) != hostedGoCacheClasses {
+		t.Errorf("a run on main saves %d Go cache classes (%v), want %d", len(saved), saved, hostedGoCacheClasses)
+	}
+	if hostedGoCacheClasses*2*hostedGoCacheMaxMB > 10000 {
+		t.Errorf("%d classes x 2 toolchain generations x %d MB exceed the repository's 10 GB", hostedGoCacheClasses, hostedGoCacheMaxMB)
+	}
+	for _, id := range []string{"preflight", "toolchain", "integration-image", "integration", "soak", "publish-integration-image", "ci-gate"} {
+		if strings.Contains(job(t, ci, id), "actions/cache") {
+			t.Errorf("job %s compiles nothing in the toolchain image and touches a Go cache", id)
 		}
 	}
 }
@@ -680,8 +753,8 @@ func TestImageJobTrimsTheCachesBeforeTheStages(t *testing.T) {
 		}
 	}
 	// The lease is taken between build and trim, and image history is checked before the trim.
-	if trim < 3 || names[trim-1] != "Check the images carry no private address" ||
-		names[trim-2] != "Lease the integration image" || names[trim-3] != "Build the devcontainer images" {
+	if trim < 2 || names[trim-1] != "Check the images carry no private address" ||
+		names[trim-2] != "Build the toolchain image" {
 		t.Fatalf("Trim the CI caches does not follow the image build: %v", names)
 	}
 	if firstStage < 0 || trim > firstStage {
@@ -703,7 +776,7 @@ func TestImageJobTrimsTheCachesBeforeTheStages(t *testing.T) {
 // toolchainJobs are the jobs that build the devcontainer images and run their
 // stages in them (those that need more than the hosted runner's stock disk
 // free it first: freeDiskThresholds).
-var toolchainJobs = []string{"lint", "image", "integration", "soak", "test-race", "fips", "merge-check"}
+var toolchainJobs = []string{"lint", "image", "integration-image", "integration", "soak", "test-race", "fips", "merge-check"}
 
 // TestNoStepPrintsTheCredentials: ci-template v1.21.1 after a forge token
 // printed in a run. No step prints the credential file or the job
@@ -733,6 +806,7 @@ var runnerTargets = []string{
 	"ci-toolchain-run", "ci-reap-stacks", "ci-trim-caches", "docker-build", "docker-build-toolchain",
 	"docker-build-integration", "toolchain-image", "it-image", "apk-index-sum", "apt-index-sum", "integration-test",
 	"ci-mask-lan", "ci-image-history", "ci-image-cache-pull",
+	"ci-image-cache-resolve", "ci-image-cache-save", "ci-image-cache-publish", // ci-template v1.85.0
 }
 
 var (
