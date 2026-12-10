@@ -57,7 +57,7 @@ func formatIntegrityDataHook(ctx context.Context, volume, key any) error {
 //
 // Any failure tears down what was created. The header stays: formatting the
 // volume again redoes both.
-func formatIntegrityData(ctx context.Context, v *luks2.Volume, key *luks2.Key) (err error) {
+func formatIntegrityData(ctx context.Context, v *luks2.Volume, key *luks2.Key) error {
 	const op = "Format"
 	if v == nil || key == nil {
 		return errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "volume and key are required"})
@@ -73,18 +73,25 @@ func formatIntegrityData(ctx context.Context, v *luks2.Volume, key *luks2.Key) (
 	if err != nil {
 		return errs.At(pkgName, op, "", err)
 	}
+	return formatIntegrityTarget(ctx, v.Path(), hdr.UUID(), target, key)
+}
+
+// formatIntegrityTarget runs the steps of formatIntegrityData for the
+// device at path, whose header UUID and target were read already.
+func formatIntegrityTarget(ctx context.Context, path, headerUUID string, target *luks2.Target, key *luks2.Key) error {
+	const op = "Format"
 	if target.Integrity == nil {
 		return errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "the volume's segment is not authenticated"})
 	}
 
 	name := fmt.Sprintf("temporary-luks2-%d", os.Getpid())
-	uuid := mappingUUID(hdr.UUID(), name)
-	difName, difUUID := name+integritySuffix, integrityUUID(hdr.UUID(), name)
+	uuid := mappingUUID(headerUUID, name)
+	difName, difUUID := name+integritySuffix, integrityUUID(headerUUID, name)
 
 	// Steps 1 and 2: the kernel formats the superblock at table load.
 	devNo := unix.Mkdev(target.Major, target.Minor)
-	if err := sys.zeroIntegritySuperblock(v.Path(), devNo, target.Offset); err != nil {
-		return errs.At(pkgName, op, "", &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "zero the dm-integrity superblock of " + v.Path(), Err: err})
+	if err := sys.zeroIntegritySuperblock(path, devNo, target.Offset); err != nil {
+		return errs.At(pkgName, op, "", &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "zero the dm-integrity superblock of " + path, Err: err})
 	}
 	fmtSB := dmpkg.IntegritySuperblock{ProvidedDataSectors: integrityFormatSectors, Flags: dmpkg.IntegrityFlagFixedPadding}
 	difNo, created, err := activateIntegrityLayer(ctx, difName, difUUID, target, fmtSB)
@@ -96,7 +103,7 @@ func formatIntegrityData(ctx context.Context, v *luks2.Volume, key *luks2.Key) (
 	}
 
 	// Step 3: the superblock the kernel wrote sizes the stacked pair.
-	sb, err := integritySuperblock(v.Path(), target)
+	sb, err := integritySuperblock(path, target)
 	if err != nil {
 		return errs.At(pkgName, op, "", err)
 	}
