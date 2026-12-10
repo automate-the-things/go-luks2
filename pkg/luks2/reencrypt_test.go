@@ -408,12 +408,11 @@ func TestReencryptRefusals(t *testing.T) {
 	}
 
 	unsupported := map[string]func(*header.ReencryptInitParams){
-		"journal":   func(p *header.ReencryptInitParams) { p.Keyslot.Resilience = header.ReencryptResilienceJournal },
-		"none":      func(p *header.ReencryptInitParams) { p.Keyslot.Resilience = header.ReencryptResilienceNone },
+		"datashift": func(p *header.ReencryptInitParams) { p.Keyslot.Resilience = header.ReencryptResilienceDatashift },
 		"backward":  func(p *header.ReencryptInitParams) { p.Keyslot.Direction = header.ReencryptDirectionBackward },
 		"encrypt":   func(p *header.ReencryptInitParams) { p.Keyslot.Mode = header.ReencryptModeEncrypt },
 		"decrypt":   func(p *header.ReencryptInitParams) { p.Keyslot.Mode = header.ReencryptModeDecrypt },
-		"cbc":       func(p *header.ReencryptInitParams) { p.Encryption = "aes-cbc-essiv:sha256" },
+		"serpent":   func(p *header.ReencryptInitParams) { p.Encryption = "serpent-xts-plain64" },
 		"sha1":      func(p *header.ReencryptInitParams) { p.Keyslot.Hash = "sha1" },
 		"version 1": func(p *header.ReencryptInitParams) { p.Version = 1 },
 	}
