@@ -269,7 +269,15 @@ func formatCore(ctx context.Context, f *os.File, device string, opts, kdfOpts fo
 	}
 
 	// The commit point. The header writer syncs each copy before returning.
-	return writeHeaderTo(f, hdr, metadata, sys.syncDevice)
+	if err := writeHeaderTo(f, hdr, metadata, sys.syncDevice); err != nil {
+		return err
+	}
+	if opts.keepVolumeKey != nil {
+		// An authenticated segment's data area is formatted after the
+		// header, with this key; the caller owns the copy it takes.
+		return opts.keepVolumeKey(masterKey)
+	}
+	return nil
 }
 
 // DefaultCipher is the cipher dm-crypt is configured with when
@@ -440,8 +448,19 @@ func (p FormatParams) toFormatOptions(device string, fipsMode fips.Mode) (opts, 
 	if hash == 0 {
 		hash = DefaultHash
 	}
+	// An authenticated segment's volume key is the cipher key followed by
+	// the integrity key; keyslots and the digest cover the whole of it.
+	// validateWith resolved the combination already, so err is nil here.
+	integrityType := ""
+	if p.Integrity != "" {
+		if ip, err := p.integrityParams(fipsMode); err == nil {
+			keySize = ip.VolumeKeyBytes() * 8
+			integrityType = ip.Combination().Type
+		}
+	}
 
 	opts = formatOptionsForTest{
+		Integrity:    integrityType,
 		Device:       device,
 		Label:        p.Label,
 		Subsystem:    p.Subsystem,
@@ -474,6 +493,25 @@ func (p FormatParams) toFormatOptions(device string, fipsMode fips.Mode) (opts, 
 // second time. pass is the caller's enclave and stays the caller's: it is
 // only ever borrowed, for the passphrase derivation.
 func (v *Volume) Format(ctx context.Context, pass enclave.ByteAccess, p FormatParams) error {
+	var volumeKey enclave.ByteAccess
+	if err := v.formatHeader(ctx, pass, p, &volumeKey); err != nil {
+		return err
+	}
+	if volumeKey == nil {
+		return nil
+	}
+	// The data area of an authenticated segment is formatted with the
+	// device lock, the flock and the O_EXCL claim released: activation
+	// opens the device and reads the header through this Volume again.
+	if err := v.formatIntegrityData(ctx, volumeKey); err != nil {
+		return errAt("Volume.Format", v.path, err)
+	}
+	return nil
+}
+
+// formatHeader writes the header under the volume lock. For an
+// authenticated segment it leaves a copy of the volume key in *keep.
+func (v *Volume) formatHeader(ctx context.Context, pass enclave.ByteAccess, p FormatParams, keep *enclave.ByteAccess) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if err := v.checkOpen("Volume.Format"); err != nil {
@@ -489,6 +527,18 @@ func (v *Volume) Format(ctx context.Context, pass enclave.ByteAccess, p FormatPa
 	}
 
 	opts, kdfOpts := p.toFormatOptions(v.path, v.sys.fipsMode())
+	if opts.Integrity != "" {
+		opts.keepVolumeKey = func(key enclave.ByteAccess) error {
+			return secret.Borrow(op, key, func(b []byte) error {
+				cloned, err := v.sys.custody.Clone(op, b)
+				if err != nil {
+					return err
+				}
+				*keep = cloned
+				return nil
+			})
+		}
+	}
 
 	// Refuse a SHA-1 KDF or an unwritable AF/digest hash before locking the device.
 	if err := refuseSHA1ForCreation(kdfOpts.KDFType, kdfOpts.HashAlgo, v.sys.fipsMode()); err != nil {
@@ -572,6 +622,16 @@ func createMetadata(kdf, digestKDF *header.KDF, digestValue string, opts formatO
 		IVTweak:    "0",
 		Encryption: opts.Cipher + "-" + opts.CipherMode,
 		SectorSize: opts.SectorSize,
+	}
+	if opts.Integrity != "" {
+		// cryptsetup 2.7.x writes the member with both journal fields
+		// "none" and no key_size: the integrity key size follows from the
+		// type and the segment's share of the volume key.
+		segments["0"].SetIntegrity(header.SegmentIntegrity{
+			Type:              opts.Integrity,
+			JournalEncryption: integrity.JournalNone,
+			JournalIntegrity:  integrity.JournalNone,
+		})
 	}
 
 	// Create digests
