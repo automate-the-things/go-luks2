@@ -125,8 +125,7 @@ func TestInteropResumeInterruptedCryptsetup(t *testing.T) {
 	args := append([]string{"reencrypt", "--init-only", "--batch-mode"}, reencryptKDF...)
 	cryptsetupWithPassphrase(t, append(args, loopDev)...)
 
-	cmd := exec.Command("cryptsetup", "reencrypt", "--resume-only", "--batch-mode", "--hotzone-size", "64k", loopDev) // #nosec G204 -- a loop device this test attached
-	cmd.Stdin = strings.NewReader(fipsImportPassphrase)
+	cmd := cryptsetupCommand(fipsImportPassphrase, "reencrypt", "--resume-only", "--batch-mode", "--hotzone-size", "64k", loopDev)
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
