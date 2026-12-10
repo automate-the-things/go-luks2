@@ -40,7 +40,7 @@ type seams struct {
 	// zeroIntegritySuperblock zeroes the superblock sectors at offset of the
 	// block device at path (devNo), so a dm-integrity table loaded next
 	// formats a fresh superblock; wipeDevice writes zeros over the whole
-	// device at path, honouring ctx between chunks, and syncs it.
+	// device at path, honoring ctx between chunks, and syncs it.
 	zeroIntegritySuperblock func(path string, devNo, offset uint64) error
 	wipeDevice              func(ctx context.Context, path string) error
 
