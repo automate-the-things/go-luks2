@@ -41,7 +41,7 @@ Shipped features, with the release or closing issues that shipped them.
 - **fips** — exports documented — [#316](../../issues/316) — done
 - **fips** — stale names, paths and keyring order corrected — [#317](../../issues/317) — done
 - **cryptsetup-interop** — rejected alternatives recorded — [#319](../../issues/319) — done
-- **integrity** — authenticated LUKS2 segments (dm-crypt authenticated encryption over dm-integrity), interoperable with cryptsetup — [docs/SPEC.md](docs/SPEC.md#features) — open
+- **integrity** — authenticated LUKS2 segments (dm-crypt authenticated encryption over dm-integrity), interoperable with cryptsetup — [docs/SPEC.md](docs/SPEC.md#features) — done
 
 ## Now
 
