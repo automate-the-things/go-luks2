@@ -30,7 +30,21 @@ const createUsage = "Usage: luks2 create [options] <path> [size] [filesystem]\n\
 	"(default), xfs or vfat.\n\n" +
 	"Options:\n" + keyFileHelp + kdfFlagsHelp +
 	"  --batch-mode, --yes  Do not ask for confirmation\n" +
-	"  --force              Format a block device that already holds a LUKS header or a filesystem\n"
+	"  --force              Format a block device that already holds a LUKS header or a filesystem\n" +
+	"  --integrity <type>   Authenticate every sector over dm-integrity with AES-XTS:\n" +
+	"                       hmac-sha256 or hmac-sha512 (or hmac(sha256), hmac(sha512)).\n" +
+	"                       Block devices only. The data area is written in full\n" +
+	"                       once, so formatting takes as long as a wipe.\n"
+
+// integrityTypeName maps cryptsetup's CLI spelling of an integrity type
+// ("hmac-sha256") onto the header's ("hmac(sha256)"); any other value,
+// header spelling included, passes through for FormatParams to judge.
+func integrityTypeName(s string) string {
+	if alg, ok := strings.CutPrefix(s, "hmac-"); ok && alg != "" {
+		return "hmac(" + alg + ")"
+	}
+	return s
+}
 
 func createCommand() *command {
 	return &command{
@@ -47,10 +61,12 @@ func runCreate(ctx context.Context, e *env, args []string) error {
 	kdfFlags := declareKDFFlags(f)
 	batch := batchFlags(f)
 	force := f.Bool("force")
+	integrityFlag := f.String("integrity", "")
 	positional, err := f.parse(args)
 	if err != nil {
 		return err
 	}
+	integrityType := integrityTypeName(*integrityFlag)
 	if len(positional) < 1 {
 		_, _ = fmt.Fprint(e.stdout, createUsage)
 		return &UsageError{Command: "create", Detail: "want <path> [size] [filesystem]"}
@@ -77,9 +93,13 @@ func runCreate(ctx context.Context, e *env, args []string) error {
 	}
 	switch {
 	case kind == pathBlockDevice:
-		return createBlockDevice(ctx, e, path, *key, kdf, kdfLabel, batch(), *force)
+		return createBlockDevice(ctx, e, path, *key, kdf, kdfLabel, integrityType, batch(), *force)
+	case kind == pathAbsent && !looksLikeADeviceName(path) && integrityType != "":
+		// The data-area pass maps the device through dm-integrity, which
+		// needs a block device; refused before the file is created.
+		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "--integrity needs a block device; attach the file to a loop device first"}
 	case kind == pathAbsent && !looksLikeADeviceName(path):
-		return createFile(ctx, e, path, positional[1:], *key, kdf, kdfLabel)
+		return createFile(ctx, e, path, positional[1:], *key, kdf, kdfLabel, integrityType)
 	case kind == pathAbsent:
 		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: fmt.Sprintf("no such block device: %s", path)}
 	default:
@@ -87,7 +107,7 @@ func runCreate(ctx context.Context, e *env, args []string) error {
 	}
 }
 
-func createBlockDevice(ctx context.Context, e *env, device string, key keySource, kdf luks2.KDFParams, kdfLabel string, batch, force bool) error {
+func createBlockDevice(ctx context.Context, e *env, device string, key keySource, kdf luks2.KDFParams, kdfLabel, integrityType string, batch, force bool) error {
 	_, _ = fmt.Fprintf(e.stdout, "Creating a LUKS2 volume on %s\n", device)
 
 	// Probed before anything is asked: a device that is in use is refused
@@ -140,7 +160,7 @@ func createBlockDevice(ctx context.Context, e *env, device string, key keySource
 	}
 	defer func() { _ = v.Close() }()
 
-	if err := v.Format(ctx, pass, luks2.FormatParams{Label: label, KDF: kdf}); err != nil {
+	if err := v.Format(ctx, pass, luks2.FormatParams{Label: label, KDF: kdf, Integrity: integrityType}); err != nil {
 		return err
 	}
 
@@ -152,7 +172,7 @@ func createBlockDevice(ctx context.Context, e *env, device string, key keySource
 	return nil
 }
 
-func createFile(ctx context.Context, e *env, path string, rest []string, key keySource, kdf luks2.KDFParams, kdfLabel string) error {
+func createFile(ctx context.Context, e *env, path string, rest []string, key keySource, kdf luks2.KDFParams, kdfLabel, integrityType string) error {
 	if len(rest) < 1 {
 		_, _ = fmt.Fprintln(e.stdout, "Error: Size required for file volumes")
 		_, _ = fmt.Fprintln(e.stdout, "Usage: luks2 create <path> <size> [filesystem]")
@@ -201,7 +221,7 @@ func createFile(ctx context.Context, e *env, path string, rest []string, key key
 		cleanup()
 		return err
 	}
-	if err := v.Format(ctx, pass, luks2.FormatParams{Label: label, KDF: kdf}); err != nil {
+	if err := v.Format(ctx, pass, luks2.FormatParams{Label: label, KDF: kdf, Integrity: integrityType}); err != nil {
 		_ = v.Close()
 		cleanup()
 		return err
