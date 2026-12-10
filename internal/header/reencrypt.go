@@ -663,11 +663,11 @@ func ReencryptCheckpoint(m *Metadata, s *ReencryptState, offset, length, dataSiz
 func cloneReencryptMetadata(m *Metadata) (*Metadata, error) {
 	raw, err := json.Marshal(m)
 	if err != nil {
-		return nil, fmt.Errorf("%w: copy metadata: %w", errs.ErrInvalidHeader, err)
+		return nil, headerStructureError("copy metadata: %v", err)
 	}
 	out := &Metadata{}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return nil, fmt.Errorf("%w: copy metadata: %w", errs.ErrInvalidHeader, err)
+		return nil, headerStructureError("copy metadata: %v", err)
 	}
 	out.DroppedNullEntries = m.DroppedNullEntries
 	return out, nil
@@ -686,7 +686,8 @@ func assignDigestSegment(m *Metadata, digest, segment string) {
 // reencryptAssignSegments mirrors cryptsetup's reencrypt_assign_segments for
 // the segment table already in m.
 func reencryptAssignSegments(m *Metadata, s *ReencryptState, offset uint64) error {
-	// LUKS2_digest_segment_assign(cd, hdr, CRYPT_ANY_SEGMENT, CRYPT_ANY_DIGEST, 0)
+	// LUKS2_digest_segment_assign with any segment, any digest and assign 0
+	// first unassigns everything.
 	for _, d := range m.Digests {
 		d.Segments = []string{}
 	}
@@ -1173,7 +1174,7 @@ func reencryptMakeBackupSegments(m *Metadata, p ReencryptInitParams, oldDigest s
 	default:
 		// Encrypt mode: a linear segment over the data (LUKS2_get_data_size).
 		var total uint64
-		var size *uint64 = &total
+		size := &total
 		for _, id := range ids {
 			n, ok := parseNumberedUint64(m.Segments[id].Size)
 			if !ok {
@@ -1234,7 +1235,7 @@ func addSegmentFlag(seg *Segment, flag string) error {
 	}
 	raw, err := json.Marshal(append(flags, flag))
 	if err != nil {
-		return fmt.Errorf("%w: segment flags: %w", errs.ErrInvalidHeader, err)
+		return headerStructureError("segment flags: %v", err)
 	}
 	if seg.unknown == nil {
 		seg.unknown = unknownFields{}
