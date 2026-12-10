@@ -120,6 +120,29 @@ The backing device is addressed by major:minor taken from the descriptor
 `Target` pinned, never by a path, so a path swapped between unlock and
 activation cannot redirect the mapping.
 
+## Authenticated segments: dm-crypt over dm-integrity
+
+A segment with an `integrity` member (`Target.Integrity` set) is mapped as
+two devices, the stack cryptsetup builds for the same header:
+
+1. `<name>_dif`, an `integrity` target over the segment. Its table is
+   `<major>:<minor> <offset-sectors> <tag-bytes> J <n> block_size:<sector>
+   [allow_discards] [fix_padding] [fix_hmac]`, the form of cryptsetup's
+   `get_dm_integrity_params` in `lib/libdevmapper.c`. The length is the
+   `provided_data_sectors` of the dm-integrity superblock at the segment
+   offset, read through the pinned device; a superblock with a bad magic, a
+   size past the segment, or a tag or block size other than the header's is
+   refused before any device-mapper call.
+2. `<name>`, a crypt target over `<name>_dif` at offset 0, with the
+   authenticated cipher (`capi:authenc(hmac(sha256),xts(aes))-plain64`) and
+   the `integrity:<tag>:aead` argument. The whole volume key, cipher key
+   then integrity key, goes through the keyring handoff below.
+
+`<name>_dif` carries the UUID `CRYPT-SUBDEV-<uuid>-<name>_dif`. A failure at
+either layer removes both. `Deactivate` removes the crypt mapping first, then
+`<name>_dif` when its UUID names the same volume; a `_dif` device of another
+volume is left alone.
+
 ## Trust boundary: the kernel-keyring handoff
 
 The volume key lives in go-enclave protected memory for its whole lifetime
@@ -159,7 +182,8 @@ that thread's credentials.
 - No inline-key fallback, and no activation without root.
 - No multi-segment layouts: `Target` maps the one segment the header
   describes.
-- No dm-integrity, and no online reencryption.
+- No standalone dm-integrity (integritysetup), no integrity journal
+  options, and no online reencryption.
 - No logging. Failures are typed errors returned to the caller.
 
 The same kernel-keyring behaviour is described from the volume side in

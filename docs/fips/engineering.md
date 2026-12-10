@@ -158,6 +158,15 @@ a disk exceeds the SP 800-38D invocation bound for random IVs. It is not
 silently replaced. Anything else -- `crc32c`, `crc32`, `xxhash64`, `poly1305`,
 `none`, a journal other than `none` -- is `ErrUnsupported` in either mode.
 
+Both refusals happen at unlock, before the KDF runs and before any
+device-mapper call: `Volume.Unlock` selects the segment through
+`integrity.FromSegment` under the process's FIPS mode, and the error keeps
+its kind (`fips.ErrNotApproved` or `ErrUnsupported`). The volume key size the
+bound keyslot records must equal the combination's, and `Volume.Target`
+checks the derived key again before it fills `Target.Integrity`. Keyslot
+screening admits the integrity volume key sizes (32, 64, 96, 128) beside the
+AES data-cipher sizes; any other size is still refused.
+
 ## Test strategy
 
 CI's `FIPS` job (`.github/workflows/ci.yml`, full tier: every push to `main`,

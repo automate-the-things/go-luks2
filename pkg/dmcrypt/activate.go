@@ -145,6 +145,11 @@ const dmSectorSize = 512
 func activateIntegrityTarget(ctx context.Context, name, uuid, difUUID string, target *luks2.Target, sb dmpkg.IntegritySuperblock, key *luks2.Key) (*Mapping, error) {
 	const op = "Activate"
 	difName := name + integritySuffix
+	// The integrity layer's name is four bytes longer: a name that fits
+	// MaxNameLength alone can still leave no room for the suffix.
+	if err := ValidateName(difName); err != nil {
+		return nil, errs.At(pkgName, op, "", err)
+	}
 
 	difNo, created, err := activateIntegrityLayer(ctx, difName, difUUID, target, sb)
 	if err != nil {
