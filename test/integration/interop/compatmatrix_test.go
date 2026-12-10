@@ -520,8 +520,8 @@ const (
 	matrixTPM2Token = `{"type":"systemd-tpm2","keyslots":["0"],"tpm2-blob":"AJ4AIAVxbDnrEKWFKd0=",` +
 		`"tpm2-pcrs":[7],"tpm2-pcr-bank":"sha256","tpm2-primary-alg":"ecc","tpm2-policy-hash":"8c4d0e1f",` +
 		`"tpm2-pin":false,"tpm2_pcrlock":false,"tpm2_srk":"AAAAAQ=="}`
-	matrixFIDO2Token = `{"type":"systemd-fido2","keyslots":["0"],"fido2-credential":"Y3JlZGVudGlhbC1pZA==",` +
-		`"fido2-salt":"c2FsdC0zMi1ieXRlcy1vZi1zYWx0LWZvci10ZXN0cyE=","fido2-rp":"io.systemd.cryptsetup",` +
+	matrixFIDO2Token = `{"type":"systemd-fido2","keyslots":["0"],"fido2-credential":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",` +
+		`"fido2-salt":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","fido2-rp":"io.systemd.cryptsetup",` +
 		`"fido2-clientPin-required":false,"fido2-up-required":true,"fido2-uv-required":false}`
 	matrixSystemdRecovery = "cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv"
 )
@@ -684,7 +684,7 @@ var compatMatrix = []matrixRow{
 		loop := csVolume(t)
 		up, pin, uv := true, false, false
 		raw, err := json.Marshal(luks2.LegacyToken{Type: "systemd-fido2", Keyslots: []string{"0"},
-			FIDO2Credential: "Y3JlZGVudGlhbC1pZA==", FIDO2Salt: "c2FsdC0zMi1ieXRlcy1vZi1zYWx0LWZvci10ZXN0cyE=",
+			FIDO2Credential: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==", FIDO2Salt: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
 			FIDO2RP: "io.systemd.cryptsetup", FIDO2ClientPinRequired: &pin, FIDO2UPRequired: &up, FIDO2UVRequired: &uv})
 		if err != nil {
 			t.Fatalf("Marshal: %v", err)
