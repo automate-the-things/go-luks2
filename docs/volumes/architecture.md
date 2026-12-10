@@ -340,7 +340,9 @@ gets `*FIPSImportRequiredError` naming `MigrateToFIPS`. Full detail:
 
 No TPM, HSM or KMS code: hardware-backed keys come in through
 `Volume.UnlockWithVolumeKey` or a `KeyProvider`. No LUKS1 opening, no online
-reencryption, no dm-integrity. No logging; errors are typed and returned.
+reencryption, and no dm-integrity beyond the authenticated LUKS2 segment
+(standalone `integritysetup` volumes, journal encryption or integrity, and
+`--integrity-no-wipe` are out). No logging; errors are typed and returned.
 
 Nor does it provide these cryptsetup operations, which a volume's owner runs
 with cryptsetup itself on the same container:

@@ -167,6 +167,13 @@ checks the derived key again before it fills `Target.Integrity`. Keyslot
 screening admits the integrity volume key sizes (32, 64, 96, 128) beside the
 AES data-cipher sizes; any other size is still refused.
 
+Format applies the same selection to `FormatParams.Integrity`:
+`FormatParams.Validate` runs `integrity.Select` with the cipher, the cipher
+key size and the FIPS mode, so an unknown combination is `ErrUnsupported` and
+`aead` in FIPS mode is `fips.ErrNotApproved`, both before the device is
+opened. The keyslot area key of an authenticated volume is 512 bits (AES-256
+XTS), as cryptsetup writes it, whatever the combined volume key size.
+
 ## Test strategy
 
 CI's `FIPS` job (`.github/workflows/ci.yml`, full tier: every push to `main`,
