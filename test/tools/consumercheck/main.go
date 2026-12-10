@@ -46,6 +46,10 @@ import (
 // tailLines bounds the command output a failure report carries.
 const tailLines = 40
 
+// maxEntryBytes bounds one regular file extracted from the module archive,
+// far above any real entry, so a crafted archive cannot fill the disk.
+const maxEntryBytes = 512 << 20
+
 // consumerModule is the consumer's own module path.
 const consumerModule = "example.com/consumercheck"
 
@@ -388,7 +392,13 @@ func extract(r io.Reader, dir string) (_ []labstrings.Entry, rerr error) {
 			if err != nil {
 				return nil, err
 			}
-			_, cerr := io.Copy(f, tr)
+			n, cerr := io.CopyN(f, tr, maxEntryBytes+1)
+			if errors.Is(cerr, io.EOF) {
+				cerr = nil
+			}
+			if cerr == nil && n > maxEntryBytes {
+				cerr = fmt.Errorf("archive entry %q exceeds %d bytes", name, int64(maxEntryBytes))
+			}
 			if err := errors.Join(cerr, f.Close()); err != nil {
 				return nil, err
 			}
