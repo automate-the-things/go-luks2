@@ -1,0 +1,751 @@
+// Copyright (c) 2025 Jeremy Hahn
+// SPDX-License-Identifier: Apache-2.0
+
+package luks2
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/binary"
+	"fmt"
+	"hash"
+	"slices"
+	"strconv"
+
+	"github.com/jeremyhahn/go-enclave"
+
+	"github.com/jeremyhahn/go-luks2/internal/areacipher"
+	"github.com/jeremyhahn/go-luks2/internal/errs"
+	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/secret"
+)
+
+// The online reencryption data path: the init header, the chunked rewrite
+// with a checkpoint after each hot zone, and the resume after a crash at any
+// checkpoint. It follows cryptsetup's lib/luks2/luks2_reencrypt.c and is cut
+// to key rotation: reencrypt mode, forward direction, checksum resilience
+// (cryptsetup's default for reencrypt) and an aes-xts-plain64 data cipher.
+// Everything else is refused with ErrUnsupported before anything is written.
+// Nothing here is exported yet.
+
+const (
+	// reencryptMaxHotzoneLength is LUKS2_REENCRYPT_MAX_HOTZONE_LENGTH, the
+	// hard cap reencrypt_length puts on a hot zone.
+	reencryptMaxHotzoneLength = 1 << 30
+	// reencryptDataCipher is the one data cipher this slice rewrites.
+	reencryptDataCipher = "aes-xts-plain64"
+	// reencryptIVUnit is the unit plain64 counts in: the 512-byte sector.
+	reencryptIVUnit = 512
+)
+
+// reencryptRunOptions are the knobs of a run.
+type reencryptRunOptions struct {
+	// maxHotzone caps the hot zone in bytes, as params->max_hotzone_size
+	// does in reencrypt_length; 0 leaves only cryptsetup's own caps.
+	maxHotzone uint64
+}
+
+func reencryptUnsupported(format string, a ...any) error {
+	return &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(format, a...)}
+}
+
+// reencryptChecksumHash is the hash of the checksum resilience
+// (rp->p.csum.ch in reencrypt_protection_init).
+func reencryptChecksumHash(name string) (func() hash.Hash, error) {
+	switch name {
+	case "sha256":
+		return sha256.New, nil
+	case "sha384":
+		return sha512.New384, nil
+	case "sha512":
+		return sha512.New, nil
+	}
+	return nil, reencryptUnsupported("checksum resilience hash %q is not supported for reencryption", name)
+}
+
+// checkReencryptSupported refuses every reencryption this slice does not
+// implement, before anything is written.
+func checkReencryptSupported(k header.ReencryptKeyslot, newEncryption string) error {
+	if k.Mode != header.ReencryptModeReencrypt {
+		return reencryptUnsupported("%s mode reencryption is not supported; only reencrypt (key rotation) is", k.Mode)
+	}
+	if k.Direction != header.ReencryptDirectionForward {
+		return reencryptUnsupported("%s reencryption is not supported; only forward is", k.Direction)
+	}
+	if k.Resilience != header.ReencryptResilienceChecksum {
+		return reencryptUnsupported("%s resilience is not supported; only checksum is", k.Resilience)
+	}
+	if _, err := reencryptChecksumHash(k.Hash); err != nil {
+		return err
+	}
+	if k.SectorSize < reencryptIVUnit || k.SectorSize&(k.SectorSize-1) != 0 {
+		return reencryptUnsupported("checksum sector size %d is not supported", k.SectorSize)
+	}
+	if newEncryption != reencryptDataCipher {
+		return reencryptUnsupported("data cipher %q is not supported for reencryption; only %s is", newEncryption, reencryptDataCipher)
+	}
+	return nil
+}
+
+// reencryptSide is one side of the rewrite: the backup-previous segment the
+// data is read from, or the backup-final segment it is written to.
+type reencryptSide struct {
+	offset     int64
+	ivTweak    uint64
+	sectorSize int
+	transform  areacipher.Transform
+}
+
+func reencryptSideOf(m *header.Metadata, id string, sys volumeSys) (reencryptSide, error) {
+	seg := m.Segments[id]
+	if seg == nil {
+		return reencryptSide{}, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment %q is missing", id)}
+	}
+	if seg.Type != "crypt" || seg.Encryption != reencryptDataCipher {
+		return reencryptSide{}, reencryptUnsupported("segment %s is %s %q; only crypt %s is supported for reencryption", id, seg.Type, seg.Encryption, reencryptDataCipher)
+	}
+	transform, ok := areacipher.Parse(seg.Encryption)
+	if !ok {
+		return reencryptSide{}, reencryptUnsupported("data cipher %q is not supported", seg.Encryption)
+	}
+	offset, err := parseSize(seg.Offset)
+	if err != nil {
+		return reencryptSide{}, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment %s offset %q", id, seg.Offset), Err: err}
+	}
+	tweak, err := strconv.ParseUint(seg.IVTweak, 10, 64)
+	if err != nil {
+		return reencryptSide{}, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment %s iv_tweak %q", id, seg.IVTweak), Err: err}
+	}
+	if seg.SectorSize < reencryptIVUnit || seg.SectorSize > 4096 || seg.SectorSize&(seg.SectorSize-1) != 0 {
+		return reencryptSide{}, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment %s sector size %d", id, seg.SectorSize)}
+	}
+	return reencryptSide{offset: offset, ivTweak: tweak, sectorSize: seg.SectorSize, transform: transform.WithFIPS(sys.fipsMode())}, nil
+}
+
+// firstIV is the dm-crypt IV of the sector at byte rel of the segment:
+// plain64 counts 512-byte units from iv_tweak, and iv_large_sectors, which
+// cryptsetup sets on every LUKS2 segment with sectors over 512, counts in
+// sector_size units.
+func (s reencryptSide) firstIV(rel uint64) uint64 {
+	return (s.ivTweak + rel/reencryptIVUnit) / uint64(s.sectorSize/reencryptIVUnit) // #nosec G115 -- sector size checked positive
+}
+
+// crypt decrypts or encrypts buf in place, buf lying at byte rel of the
+// segment, as crypt_storage_wrapper_decrypt/_encrypt do.
+func (s reencryptSide) crypt(key enclave.ByteAccess, buf []byte, rel uint64, decrypt bool) error {
+	return secret.Borrow("volume key", key, func(k []byte) error {
+		if decrypt {
+			return s.transform.DecryptSectors(custody, buf, buf, k, s.sectorSize, s.firstIV(rel))
+		}
+		return s.transform.EncryptSectors(custody, buf, buf, k, s.sectorSize, s.firstIV(rel))
+	})
+}
+
+// reencryptVerificationMetadata is the metadata half of
+// reencrypt_assembly_verification_data (lib/luks2/luks2_reencrypt_digest.c):
+// reenc_keyslot_serialize, then backup_segments_serialize.
+func reencryptVerificationMetadata(m *header.Metadata, s *header.ReencryptState) ([]byte, error) {
+	bad := func(format string, a ...any) error {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: "reencryption verification data: " + fmt.Sprintf(format, a...)}
+	}
+	var b []byte
+	str := func(v string) error {
+		if v == "" {
+			return bad("an empty string member")
+		}
+		b = append(b, v...)
+		return nil
+	}
+	u64 := func(v string) error {
+		n, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return bad("%q is not a number", v)
+		}
+		b = binary.BigEndian.AppendUint64(b, n)
+		return nil
+	}
+
+	ks := m.Keyslots[s.KeyslotID]
+	if ks == nil || ks.Area == nil {
+		return nil, bad("reencrypt keyslot %s has no area", s.KeyslotID)
+	}
+	if s.Keyslot.Resilience != header.ReencryptResilienceChecksum || ks.Area.Type != header.ReencryptResilienceChecksum {
+		return nil, reencryptUnsupported("%s resilience is not supported; only checksum is", s.Keyslot.Resilience)
+	}
+	// reenc_keyslot_serialize, j_checksum: mode, direction, area type,
+	// offset, size, hash, sector_size.
+	for _, err := range []error{str(s.Keyslot.Mode), str(s.Keyslot.Direction), str(ks.Area.Type), u64(ks.Area.Offset), u64(ks.Area.Size), str(s.Keyslot.Hash)} {
+		if err != nil {
+			return nil, err
+		}
+	}
+	b = binary.BigEndian.AppendUint32(b, s.Keyslot.SectorSize)
+
+	// backup_segments_serialize: previous, final, then moved when present.
+	for _, id := range []string{s.BackupPrevious, s.BackupFinal, s.BackupMoved} {
+		if id == "" {
+			continue
+		}
+		seg := m.Segments[id]
+		if seg == nil {
+			return nil, bad("backup segment %s is missing", id)
+		}
+		if err := str(seg.Type); err != nil {
+			return nil, err
+		}
+		if err := u64(seg.Offset); err != nil {
+			return nil, err
+		}
+		// JX64: "dynamic" is serialized as the string.
+		if seg.Size == "dynamic" {
+			b = append(b, seg.Size...)
+		} else if err := u64(seg.Size); err != nil {
+			return nil, err
+		}
+		switch seg.Type {
+		case "linear":
+		case "crypt":
+			if err := u64(seg.IVTweak); err != nil {
+				return nil, err
+			}
+			if err := str(seg.Encryption); err != nil {
+				return nil, err
+			}
+			b = binary.BigEndian.AppendUint32(b, uint32(seg.SectorSize)) // #nosec G115 -- validated sector size
+		default:
+			return nil, bad("backup segment %s has type %q", id, seg.Type)
+		}
+	}
+	return b, nil
+}
+
+// reencryptVerificationData is reencrypt_assembly_verification_data for
+// reencrypt mode: 'v', '0'+version, the old key, the new key, then the
+// metadata. It holds both volume keys, so it lives in custody.
+func reencryptVerificationData(m *header.Metadata, s *header.ReencryptState, oldKey, newKey enclave.ByteAccess) (enclave.ByteAccess, error) {
+	if s.Version < 1 || s.Version > 0xff-0x30 {
+		return nil, reencryptUnsupported("reencryption version %d", s.Version)
+	}
+	meta, err := reencryptVerificationMetadata(m, s)
+	if err != nil {
+		return nil, err
+	}
+	data, err := custody.New("reencryption verification data", 2+oldKey.Size()+newKey.Size()+len(meta))
+	if err != nil {
+		return nil, err
+	}
+	err = secret.Borrow("reencryption verification data", data, func(dst []byte) error {
+		dst[0], dst[1] = 0x76, byte(0x30+s.Version) // #nosec G115 -- bounded above
+		n := 2
+		for _, k := range []enclave.ByteAccess{oldKey, newKey} {
+			if err := secret.Borrow("volume key", k, func(b []byte) error {
+				n += copy(dst[n:], b)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		copy(dst[n:], meta)
+		return nil
+	})
+	if err != nil {
+		custody.Release(data)
+		return nil, err
+	}
+	return data, nil
+}
+
+// reencryptDigestVerify is LUKS2_reencrypt_digest_verify: the verification
+// digest must attest the keys and the reencryption metadata.
+func reencryptDigestVerify(m *header.Metadata, s *header.ReencryptState, oldKey, newKey enclave.ByteAccess, sys volumeSys) error {
+	if s.Version < 2 || s.VerificationDigest == "" {
+		return reencryptUnsupported("reencryption version %d carries no verification digest", s.Version)
+	}
+	data, err := reencryptVerificationData(m, s, oldKey, newKey)
+	if err != nil {
+		return err
+	}
+	defer custody.Release(data)
+	if _, matched := evaluateDigest(data, m.Digests[s.VerificationDigest], sys.fipsMode); !matched {
+		return &errs.Error{Kind: ErrWrongKey, Detail: "the volume keys do not match the reencryption verification digest"}
+	}
+	return nil
+}
+
+func digestFromKDF(kdf *header.KDF, value string) *header.Digest {
+	return &header.Digest{Type: kdf.Type, Keyslots: []string{}, Segments: []string{}, Hash: kdf.Hash,
+		Iterations: *kdf.Iterations, Salt: kdf.Salt, Digest: value}
+}
+
+func freeDigestID(m *header.Metadata) string {
+	for i := 0; ; i++ {
+		if id := strconv.Itoa(i); m.Digests[id] == nil {
+			return id
+		}
+	}
+}
+
+// writeReencryptHeader commits a header that declares the online-reencrypt
+// requirement. The normal write path refuses that requirement, so this one
+// encodes around the guard; it is the only writer that may.
+func writeReencryptHeader(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, m *header.Metadata, op string) error {
+	if err := dev.sys.keyslotWriteStep(ctx, dev, op); err != nil {
+		return err
+	}
+	hdr.SequenceID++
+	jsonData, area, err := header.EncodeMetadataIgnoringRequirements(hdr, m)
+	if err != nil {
+		return reclassifyMetadataTooLarge(err)
+	}
+	return reclassifyMetadataTooLarge(header.WriteEncodedHeader(dev.file, hdr, jsonData, area, dev.sys.syncDevice))
+}
+
+// reencryptStart writes the init header of a key rotation, in the order of
+// cryptsetup's reencrypt_init (lib/luks2/luks2_reencrypt.c): an unbound
+// digest for the new key with its passphrase keyslot (crypt_keyslot_add_by_key
+// with CRYPT_VOLUME_KEY_NO_SEGMENT), the backup segments and the reencrypt
+// keyslot (header.ReencryptInit), the verification digest
+// (LUKS2_keyslot_reencrypt_digest_create), and the requirement flag. The
+// caller holds the device lock. p.NewDigest and p.VerificationDigest and
+// their ids are filled here.
+func reencryptStart(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, newPassphrase []byte, p header.ReencryptInitParams) error {
+	if err := checkReencryptSupported(p.Keyslot, p.Encryption); err != nil {
+		return err
+	}
+	if p.Version < 2 {
+		return reencryptUnsupported("reencryption version %d carries no verification digest", p.Version)
+	}
+	hdr, m, err := dev.readHeader()
+	if err != nil {
+		return err
+	}
+	if _, in, err := m.ReencryptState(); err != nil || in {
+		return &errs.Error{Kind: ErrInvalidArgument, Detail: "the volume is already in reencryption", Err: err}
+	}
+	if len(m.Segments) != 1 {
+		return reencryptUnsupported("a header with %d segments; reencryption starts from one", len(m.Segments))
+	}
+	var segID string
+	for id := range m.Segments {
+		segID = id
+	}
+	if _, err := reencryptSideOf(m, segID, dev.sys); err != nil {
+		return err
+	}
+	oldDigestID := ""
+	for _, id := range sortedDigestIDs(m.Digests) {
+		d := m.Digests[id]
+		if d == nil || !slices.Contains(d.Segments, segID) {
+			continue
+		}
+		if _, matched := evaluateDigest(newKey, d, dev.sys.fipsMode); matched {
+			return &errs.Error{Kind: ErrInvalidArgument, Detail: "the new volume key is the current one"}
+		}
+		if _, matched := evaluateDigest(oldKey, d, dev.sys.fipsMode); matched {
+			oldDigestID = id
+		}
+	}
+	if oldDigestID == "" {
+		return &errs.Error{Kind: ErrWrongKey, Detail: "the old volume key does not match the digest of the data segment"}
+	}
+	hashAlgo := m.Digests[oldDigestID].Hash
+
+	// LUKS2_digest_create for the new key, bound to no segment.
+	kdf, value, err := createDigest(newKey, hashAlgo, dev.sys)
+	if err != nil {
+		return err
+	}
+	newID := freeDigestID(m)
+	newDigest := digestFromKDF(kdf, value)
+	m.Digests[newID] = newDigest
+	if _, err := addKeyslotWithMasterKeyAndPriority(ctx, dev, hdr, m, newKey, newPassphrase, nil, callerSuppliedCredential, nil); err != nil {
+		delete(m.Digests, newID)
+		return err
+	}
+
+	// header.ReencryptInit adds the new digest itself, so it is handed over
+	// as a parameter rather than left in the table.
+	verID := freeDigestID(m)
+	delete(m.Digests, newID)
+	p.NewDigestID, p.NewDigest = newID, newDigest
+	p.VerificationDigestID = verID
+	p.VerificationDigest = &header.Digest{Type: "pbkdf2", Keyslots: []string{}, Segments: []string{}, Hash: hashAlgo}
+	out, err := header.ReencryptInit(m, p)
+	m.Digests[newID] = newDigest
+	if err != nil {
+		return err
+	}
+
+	// LUKS2_keyslot_reencrypt_digest_create over the init metadata.
+	state, _, err := out.ReencryptState()
+	if err != nil {
+		return err
+	}
+	data, err := reencryptVerificationData(out, state, oldKey, newKey)
+	if err != nil {
+		return err
+	}
+	defer custody.Release(data)
+	vkdf, vvalue, err := createDigest(data, hashAlgo, dev.sys)
+	if err != nil {
+		return err
+	}
+	vd := out.Digests[verID]
+	vd.Type, vd.Hash, vd.Iterations, vd.Salt, vd.Digest = vkdf.Type, vkdf.Hash, *vkdf.Iterations, vkdf.Salt, vvalue
+
+	return writeReencryptHeader(context.WithoutCancel(ctx), dev, hdr, out, "write the reencryption init header")
+}
+
+// reencryptRunner is one run over the data: reencrypt_load and the state
+// reencrypt_step carries between hot zones.
+type reencryptRunner struct {
+	dev            *keyslotDevice
+	hdr            *header.BinaryHeader
+	m              *header.Metadata
+	state          *header.ReencryptState
+	oldKey, newKey enclave.ByteAccess
+	old, new       reencryptSide
+	areaOffset     int64
+	sum            func() hash.Hash
+	block          uint64
+	zone           uint64
+	dataSize       uint64
+}
+
+// reencryptRun runs, or resumes, the rewrite the header records: it checks
+// the verification digest against both keys, recovers a hot zone left by a
+// crash, rewrites the rest hot zone by hot zone and writes the final header.
+// ctx is checked between hot zones; a canceled run returns ctx.Err() with the
+// header at the last checkpoint, and resumes from it. The caller holds the
+// device lock.
+func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, opts reencryptRunOptions) error {
+	r, err := loadReencryptRunner(dev, oldKey, newKey, opts)
+	if err != nil {
+		return err
+	}
+	prog, err := r.state.Progress(r.m)
+	if err != nil {
+		return err
+	}
+	offset := prog.Done.Offset + prog.Done.Length
+	if prog.Done.Offset != 0 {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: "a forward reencryption whose done part does not start at 0"}
+	}
+	if prog.InHotzone {
+		zctx := context.WithoutCancel(ctx)
+		if err := r.recoverZone(zctx, prog.Hotzone); err != nil {
+			return err
+		}
+		offset = prog.Hotzone.Offset + prog.Hotzone.Length
+		if err := r.checkpoint(zctx, offset, 0, "write the post-zone header"); err != nil {
+			return err
+		}
+	}
+	for offset < r.dataSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		length := min(r.zone, r.dataSize-offset)
+		if err := r.step(context.WithoutCancel(ctx), offset, length); err != nil {
+			return err
+		}
+		offset += length
+	}
+	return r.finish(context.WithoutCancel(ctx))
+}
+
+func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, opts reencryptRunOptions) (*reencryptRunner, error) {
+	hdr, m, err := dev.readHeader()
+	if err != nil {
+		return nil, err
+	}
+	state, in, err := m.ReencryptState()
+	if err != nil {
+		return nil, err
+	}
+	if !in {
+		return nil, &errs.Error{Kind: ErrInvalidArgument, Detail: "the volume is not in reencryption"}
+	}
+	final := m.Segments[state.BackupFinal]
+	if final == nil {
+		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "the backup-final segment is missing"}
+	}
+	if err := checkReencryptSupported(state.Keyslot, final.Encryption); err != nil {
+		return nil, err
+	}
+	r := &reencryptRunner{dev: dev, hdr: hdr, m: m, state: state, oldKey: oldKey, newKey: newKey,
+		block: uint64(state.Keyslot.SectorSize)}
+	if r.old, err = reencryptSideOf(m, state.BackupPrevious, dev.sys); err != nil {
+		return nil, err
+	}
+	if r.new, err = reencryptSideOf(m, state.BackupFinal, dev.sys); err != nil {
+		return nil, err
+	}
+	if r.old.offset != r.new.offset {
+		return nil, reencryptUnsupported("a reencryption that moves the data")
+	}
+	if err := reencryptDigestVerify(m, state, oldKey, newKey, dev.sys); err != nil {
+		return nil, err
+	}
+	if r.sum, err = reencryptChecksumHash(state.Keyslot.Hash); err != nil {
+		return nil, err
+	}
+
+	area := m.Keyslots[state.KeyslotID].Area
+	if r.areaOffset, err = parseSize(area.Offset); err != nil {
+		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "reencrypt keyslot area offset", Err: err}
+	}
+	areaSize, err := parseSize(area.Size)
+	if err != nil {
+		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "reencrypt keyslot area size", Err: err}
+	}
+
+	if final.Size == "dynamic" {
+		st, err := dev.file.Stat()
+		if err != nil {
+			return nil, &errs.Error{Kind: ErrIO, Detail: "failed to size the device", Err: err}
+		}
+		if st.Size() < r.new.offset {
+			return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "the data segment starts past the end of the device"}
+		}
+		r.dataSize = uint64(st.Size() - r.new.offset) // #nosec G115 -- checked non-negative
+	} else {
+		size, err := parseSize(final.Size)
+		if err != nil {
+			return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "backup-final segment size", Err: err}
+		}
+		r.dataSize = uint64(size) // #nosec G115 -- parseSize refuses negatives
+	}
+
+	// reencrypt_length for checksum resilience: one hash per checksum block
+	// fits the area, capped at LUKS2_REENCRYPT_MAX_HOTZONE_LENGTH and the
+	// caller's maximum, and aligned to reencrypt_get_alignment.
+	alignment := uint64(max(r.old.sectorSize, r.new.sectorSize)) // #nosec G115 -- validated sector sizes
+	alignment = max(alignment, r.block)
+	zone := uint64(areaSize) / uint64(r.sum().Size()) * r.block // #nosec G115 -- parseSize refuses negatives
+	zone = min(zone, reencryptMaxHotzoneLength)
+	if opts.maxHotzone != 0 {
+		zone = min(zone, opts.maxHotzone)
+	}
+	zone -= zone % alignment
+	if zone == 0 {
+		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "the reencrypt keyslot area is too small for one checksum block"}
+	}
+	r.zone = zone
+	return r, nil
+}
+
+// checksums hashes buf block by block, as reencrypt_hotzone_protect_final
+// does for checksum resilience.
+func (r *reencryptRunner) checksums(buf []byte) []byte {
+	var out []byte
+	for at := uint64(0); at < uint64(len(buf)); at += r.block {
+		h := r.sum()
+		h.Write(buf[at : at+r.block])
+		out = h.Sum(out)
+	}
+	return out
+}
+
+// checkpoint commits the table at offset/length and carries the run on it.
+func (r *reencryptRunner) checkpoint(ctx context.Context, offset, length uint64, op string) error {
+	m, err := header.ReencryptCheckpoint(r.m, r.state, offset, length, r.dataSize)
+	if err != nil {
+		return err
+	}
+	if err := writeReencryptHeader(ctx, r.dev, r.hdr, m, op); err != nil {
+		return err
+	}
+	state, _, err := m.ReencryptState()
+	if err != nil {
+		return err
+	}
+	r.m, r.state = m, state
+	return nil
+}
+
+func (r *reencryptRunner) readData(offset, length uint64) ([]byte, error) {
+	buf := make([]byte, length)
+	if _, err := r.dev.reader().ReadAt(buf, r.old.offset+int64(offset)); err != nil { // #nosec G115 -- bounded by the device size
+		return nil, &errs.Error{Kind: ErrIO, Detail: "failed to read the hot zone", Err: err}
+	}
+	return buf, nil
+}
+
+func (r *reencryptRunner) writeData(ctx context.Context, offset uint64, buf []byte, op string) error {
+	if err := r.dev.sys.keyslotWriteStep(ctx, r.dev, op); err != nil {
+		return err
+	}
+	if _, err := r.dev.file.WriteAt(buf, r.new.offset+int64(offset)); err != nil { // #nosec G115 -- bounded by the device size
+		return &errs.Error{Kind: ErrIO, Detail: "failed to write the hot zone", Err: err}
+	}
+	if err := r.dev.sys.syncDevice(r.dev.file); err != nil {
+		return &errs.Error{Kind: ErrIO, Detail: "failed to sync the hot zone", Err: err}
+	}
+	return nil
+}
+
+// step is reencrypt_step for checksum resilience: read the old ciphertext,
+// store its checksums in the reencrypt keyslot area
+// (reencrypt_hotzone_protect_final, LUKS2_keyslot_reencrypt_store), commit
+// the hot table, decrypt with the old key, encrypt with the new, write, and
+// commit the post-zone table (reencrypt_context_update).
+func (r *reencryptRunner) step(ctx context.Context, offset, length uint64) error {
+	buf, err := r.readData(offset, length)
+	if err != nil {
+		return err
+	}
+	sums := r.checksums(buf)
+	if err := r.dev.writeArea(ctx, "store the hot zone checksums", r.areaOffset, sums, int64(len(sums))); err != nil {
+		return err
+	}
+	if err := r.checkpoint(ctx, offset, length, "write the hot zone header"); err != nil {
+		return err
+	}
+	if err := r.old.crypt(r.oldKey, buf, offset, true); err != nil {
+		return err
+	}
+	if err := r.new.crypt(r.newKey, buf, offset, false); err != nil {
+		return err
+	}
+	if err := r.writeData(ctx, offset, buf, "write the hot zone data"); err != nil {
+		return err
+	}
+	return r.checkpoint(ctx, offset+length, 0, "write the post-zone header")
+}
+
+// recoverZone is reencrypt_recover_segment for checksum resilience: a block
+// whose on-disk bytes still hash to the stored checksum is old ciphertext,
+// any other block is already new; both are brought to plaintext and the zone
+// is written again under the new key.
+func (r *reencryptRunner) recoverZone(ctx context.Context, zone header.ReencryptRange) error {
+	if zone.Length == 0 || zone.Length%r.block != 0 {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: "the hot zone is not a whole number of checksum blocks"}
+	}
+	hashSize := uint64(r.sum().Size()) // #nosec G115 -- a hash size
+	stored := make([]byte, zone.Length/r.block*hashSize)
+	if _, err := r.dev.reader().ReadAt(stored, r.areaOffset); err != nil {
+		return &errs.Error{Kind: ErrIO, Detail: "failed to read the hot zone checksums", Err: err}
+	}
+	buf, err := r.readData(zone.Offset, zone.Length)
+	if err != nil {
+		return err
+	}
+	for i := uint64(0); i < zone.Length/r.block; i++ {
+		block := buf[i*r.block : (i+1)*r.block]
+		h := r.sum()
+		h.Write(block)
+		rel := zone.Offset + i*r.block
+		if bytes.Equal(h.Sum(nil), stored[i*hashSize:(i+1)*hashSize]) {
+			err = r.old.crypt(r.oldKey, block, rel, true)
+		} else {
+			err = r.new.crypt(r.newKey, block, rel, true)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := r.new.crypt(r.newKey, buf, zone.Offset, false); err != nil {
+		return err
+	}
+	return r.writeData(ctx, zone.Offset, buf, "write the recovered hot zone")
+}
+
+// finish writes the final header as reencrypt_teardown_ok does: the single
+// new segment, with the backup segments, the reencrypt keyslot, the
+// verification digest, the old digest with its keyslots and the requirement
+// removed, through the normal write path. The freed keyslot areas are wiped
+// after the header no longer names them.
+func (r *reencryptRunner) finish(ctx context.Context) error {
+	m, err := header.ReencryptCheckpoint(r.m, r.state, r.dataSize, 0, r.dataSize)
+	if err != nil {
+		return err
+	}
+	s := r.state
+	backups := []string{}
+	for _, id := range sortedSegmentIDs(m) {
+		if flagged := m.Segments[id]; flagged != nil && segmentIsBackup(m, id) {
+			backups = append(backups, id)
+		}
+	}
+	for _, id := range backups {
+		delete(m.Segments, id)
+	}
+	for _, d := range m.Digests {
+		if d != nil {
+			d.Segments = slices.DeleteFunc(d.Segments, func(id string) bool { return slices.Contains(backups, id) })
+		}
+	}
+
+	type span struct{ offset, size int64 }
+	var wipe []span
+	drop := func(id string) error {
+		ks := m.Keyslots[id]
+		if ks == nil {
+			return nil
+		}
+		if ks.Area != nil {
+			off, err := parseSize(ks.Area.Offset)
+			if err != nil {
+				return &errs.Error{Kind: ErrInvalidHeader, Detail: "keyslot area offset", Err: err}
+			}
+			size, err := parseSize(ks.Area.Size)
+			if err != nil {
+				return &errs.Error{Kind: ErrInvalidHeader, Detail: "keyslot area size", Err: err}
+			}
+			wipe = append(wipe, span{off, size})
+		}
+		removeKeyslotFromMetadata(m, id)
+		return nil
+	}
+	if old := m.Digests[s.OldDigest]; old != nil {
+		for _, id := range slices.Clone(old.Keyslots) {
+			if err := drop(id); err != nil {
+				return err
+			}
+		}
+	}
+	if err := drop(s.KeyslotID); err != nil {
+		return err
+	}
+	delete(m.Digests, s.OldDigest)
+	delete(m.Digests, s.VerificationDigest)
+	if req := m.Config.Requirements; req != nil {
+		req.Mandatory = slices.DeleteFunc(req.Mandatory, func(f string) bool { return f == s.Requirement })
+		if len(req.Mandatory) == 0 {
+			m.Config.Requirements = nil
+		}
+	}
+
+	r.hdr.SequenceID++
+	if err := r.dev.writeHeader(ctx, r.hdr, m); err != nil {
+		return err
+	}
+	r.m = m
+	for _, a := range wipe {
+		if err := r.dev.writeArea(ctx, "wipe a freed keyslot area", a.offset, nil, a.size); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// segmentIsBackup reports whether segment id carries a backup- flag.
+func segmentIsBackup(m *header.Metadata, id string) bool {
+	state, in, err := m.ReencryptState()
+	if err != nil || !in {
+		return false
+	}
+	return id == state.BackupPrevious || id == state.BackupFinal || id == state.BackupMoved
+}
+
+func sortedSegmentIDs(m *header.Metadata) []string {
+	ids := make([]string, 0, len(m.Segments))
+	for id := range m.Segments {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
