@@ -388,7 +388,7 @@ func extract(r io.Reader, dir string) (_ []labstrings.Entry, rerr error) {
 			if err != nil {
 				return nil, err
 			}
-			_, cerr := io.Copy(f, tr)
+			cerr := copyTarEntry(f, tr, hdr.Size)
 			if err := errors.Join(cerr, f.Close()); err != nil {
 				return nil, err
 			}
@@ -408,6 +408,20 @@ func extract(r io.Reader, dir string) (_ []labstrings.Entry, rerr error) {
 			return nil, fmt.Errorf("%w: %q has tar type %q", ErrUnsafePath, hdr.Name, hdr.Typeflag)
 		}
 	}
+}
+
+// maxTarEntrySize caps one extracted file; a published module tree has no
+// file near it, so a larger entry is refused rather than copied.
+const maxTarEntrySize = 256 << 20
+
+// copyTarEntry copies exactly size bytes of the current tar entry to w,
+// refusing a negative size or one over maxTarEntrySize.
+func copyTarEntry(w io.Writer, r io.Reader, size int64) error {
+	if size < 0 || size > maxTarEntrySize {
+		return fmt.Errorf("tar entry size %d outside [0, %d]", size, maxTarEntrySize)
+	}
+	_, err := io.CopyN(w, r, size)
+	return err
 }
 
 // safeLink refuses a symlink entry name -> link whose target is absolute or,
