@@ -1741,7 +1741,7 @@ if [ "$mode" = resolve ]; then
   exit 1
 fi
 cfg=$(mktemp -d)
-trap 'rm -f "$cfg/config.json"; rmdir "$cfg" 2>/dev/null || true' EXIT
+trap 'rm -f "${cfg:-/nonexistent}/config.json"; rmdir "${cfg:-/nonexistent}" 2>/dev/null || true' EXIT
 case $mode in
   pull)
     # The trust class (CI_CACHE_CLASS, else from the event): `main` for a push or schedule, `mq` for merge_group,
@@ -1828,7 +1828,7 @@ case $mode in
       docker image inspect "$local_tag" >/dev/null 2>&1 || die "the daemon holds no $local_tag to publish (load the run's build first)"
     fi
     tar=$fam-image.tar
-    trap 'rm -f "$cfg/config.json"; rmdir "$cfg" 2>/dev/null || true; rm -f "$tar"' EXIT
+    trap 'rm -f "${cfg:-/nonexistent}/config.json"; rmdir "${cfg:-/nonexistent}" 2>/dev/null || true; rm -f "$tar"' EXIT
     docker save -o "$tar" "$local_tag"
     if ! make ci-toolchain-run TOOLCHAIN_IMAGE="$(make -s toolchain-image)" \
         CMD="trivy image --input $tar --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1"; then
@@ -1838,7 +1838,17 @@ case $mode in
     make ci-image-history IMAGES="$local_tag" \
       || die "$local_tag carries a private address in its history or config; refusing the push"
     docker tag "$local_tag" "$ref"
-    DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null
+    # v7: ghcr.io at times denies the push that creates a new package and
+    # takes the same push a minute later: a bounded retry, then a failure
+    # that says what to check.
+    try=1
+    until DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null; do
+      [ "$try" -lt "${CI_PUBLISH_TRIES:-4}" ] \
+        || die "ghcr.io refused the push of $ref $try times; if the package ghcr.io/$path exists, an organization owner adds this repository with the Write role under the package's Manage Actions access"
+      echo "ci-image-cache: ghcr.io refused the push of $ref (attempt $try); retrying in ${CI_PUBLISH_WAIT:-30}s"
+      sleep "${CI_PUBLISH_WAIT:-30}"
+      try=$((try + 1))
+    done
     digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ref" 2>/dev/null || echo unknown)
     docker image rm "$ref" >/dev/null 2>&1 || true
     echo "ci-image-cache: published $local_tag as $digest"
