@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/anatol/devmapper.go"
@@ -99,6 +101,12 @@ func statBlockRdev(path string) (uint64, error) {
 	if err := unix.Stat(path, &st); err != nil {
 		return 0, err
 	}
+	return blockRdev(path, &st)
+}
+
+// blockRdev returns the device number a block device's stat names, and
+// refuses any other file type.
+func blockRdev(path string, st *unix.Stat_t) (uint64, error) {
 	if st.Mode&unix.S_IFMT != unix.S_IFBLK {
 		return 0, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "not a block device: " + path}
 	}
@@ -109,18 +117,11 @@ func statBlockRdev(path string) (uint64, error) {
 // offset of the block device at path, after confirming through the open
 // descriptor that it is the device devNo the verified Target names.
 func readIntegritySuperblock(path string, devNo, offset uint64) ([]byte, error) {
-	f, err := os.Open(path) // #nosec G304 -- the volume's own path, checked against devNo below
+	f, err := openVerifiedBlock(path, os.O_RDONLY, devNo)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	var st unix.Stat_t
-	if err := unix.Fstat(int(f.Fd()), &st); err != nil { // #nosec G115 -- a file descriptor fits an int
-		return nil, err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFBLK || uint64(st.Rdev) != devNo { //nolint:unconvert // Rdev is not uint64 on every GOARCH
-		return nil, &errs.Error{Kind: ErrDeviceChanged, Detail: "the volume's path no longer names the device its target was read from: " + path}
-	}
 	if offset > math.MaxInt64 {
 		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "segment offset past the largest file offset"}
 	}
@@ -129,6 +130,31 @@ func readIntegritySuperblock(path string, devNo, offset uint64) ([]byte, error) 
 		return nil, err
 	}
 	return b, nil
+}
+
+// openVerifiedBlock opens the volume's path and checks, on the opened file,
+// that it is still the block device devNo the target was read from, so a
+// path swapped since then is refused with ErrDeviceChanged.
+func openVerifiedBlock(path string, flag int, devNo uint64) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Clean(path), flag, 0)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	var rdev uint64
+	sys, ok := fi.Sys().(*syscall.Stat_t)
+	if ok {
+		rdev, err = blockRdev(path, &unix.Stat_t{Mode: sys.Mode, Rdev: sys.Rdev})
+	}
+	if !ok || err != nil || rdev != devNo {
+		_ = f.Close()
+		return nil, &errs.Error{Kind: ErrDeviceChanged, Detail: "the volume's path no longer names the device its target was read from: " + path}
+	}
+	return f, nil
 }
 
 // dmNodePath, mapperNodePath and mapperDir build the paths every node

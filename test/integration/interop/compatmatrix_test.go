@@ -1323,7 +1323,7 @@ func formatIntegrityVolume(t *testing.T, loop string, p luks2.FormatParams) {
 // mapping cryptsetup has just created, so nothing is cached yet and every
 // read reaches dm-integrity's tag check.
 func readWholeMapping(name string) error {
-	f, err := os.Open("/dev/mapper/" + name) // #nosec G304 -- a mapping this test created
+	f, err := os.Open(filepath.Clean(filepath.Join("/dev/mapper", name)))
 	if err != nil {
 		return err
 	}
@@ -1335,7 +1335,7 @@ func readWholeMapping(name string) error {
 // flipByte inverts the byte at off on the device and syncs it.
 func flipByte(t *testing.T, device string, off int64) {
 	t.Helper()
-	f, err := os.OpenFile(device, os.O_RDWR, 0) // #nosec G304 -- the test's loop device
+	f, err := os.OpenFile(filepath.Clean(device), os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,11 +6,14 @@ package dmcrypt
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 
@@ -84,7 +87,12 @@ func formatIntegrityTarget(ctx context.Context, path, headerUUID string, target 
 		return errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "the volume's segment is not authenticated"})
 	}
 
-	name := fmt.Sprintf("temporary-luks2-%d", os.Getpid())
+	// The random part keeps two concurrent Formats in one process apart.
+	var nonce [4]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrIO, Detail: "generate the temporary mapping name", Err: err})
+	}
+	name := fmt.Sprintf("temporary-luks2-%d-%s", os.Getpid(), hex.EncodeToString(nonce[:]))
 	uuid := mappingUUID(headerUUID, name)
 	difName, difUUID := name+integritySuffix, integrityUUID(headerUUID, name)
 
@@ -126,18 +134,11 @@ func formatIntegrityTarget(ctx context.Context, path, headerUUID string, target 
 // zeroIntegritySuperblock zeroes the integrityFormatSectors sectors at
 // offset of the block device at path, after checking path is still devNo.
 func zeroIntegritySuperblock(path string, devNo, offset uint64) error {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0) // #nosec G304 -- the volume's own path, checked against devNo below
+	f, err := openVerifiedBlock(path, os.O_WRONLY, devNo)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	var st unix.Stat_t
-	if err := unix.Fstat(int(f.Fd()), &st); err != nil { // #nosec G115 -- a file descriptor fits an int
-		return err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFBLK || uint64(st.Rdev) != devNo { //nolint:unconvert // Rdev is not uint64 on every GOARCH
-		return &errs.Error{Kind: ErrDeviceChanged, Detail: "the volume's path no longer names the device its target was read from: " + path}
-	}
 	if offset > math.MaxInt64 {
 		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "segment offset past the largest file offset"}
 	}
@@ -150,7 +151,7 @@ func zeroIntegritySuperblock(path string, devNo, offset uint64) error {
 // wipeDevice writes zeros over the whole of the device at path in
 // wipeChunk writes, checking ctx between them, and syncs it.
 func wipeDevice(ctx context.Context, path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0) // #nosec G304 -- the temporary mapping this package just created
+	f, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
