@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+//go:build !integration
+
 package dmcrypt
 
 import (
@@ -110,12 +112,12 @@ func TestFormatIntegrityTargetLeavesNothingOnFailure(t *testing.T) {
 		apply     func(*formatSteps)
 		wantSteps int // steps taken, teardown included
 	}{
-		"zero":           {func(s *formatSteps) { s.zeroErr = boom }, 1},
-		"format load":    {func(s *formatSteps) { s.fake.integrityLoadErr = unix.EINVAL }, 0},
-		"superblock":     {func(s *formatSteps) { s.fake.superblockErr = boom }, 4},
-		"crypt load":     {func(s *formatSteps) { s.fake.loadErr = unix.EINVAL }, 0},
-		"wipe":           {func(s *formatSteps) { s.wipeErr = boom }, 10},
-		"wipe cancelled": {nil, 10},
+		"zero":          {func(s *formatSteps) { s.zeroErr = boom }, 1},
+		"format load":   {func(s *formatSteps) { s.fake.integrityLoadErr = unix.EINVAL }, 0},
+		"superblock":    {func(s *formatSteps) { s.fake.superblockErr = boom }, 4},
+		"crypt load":    {func(s *formatSteps) { s.fake.loadErr = unix.EINVAL }, 0},
+		"wipe":          {func(s *formatSteps) { s.wipeErr = boom }, 10},
+		"wipe canceled": {nil, 10},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -191,7 +193,7 @@ func TestWipeDeviceZeroesEveryByteAndHonoursCtx(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := wipeDevice(ctx, path); !errors.Is(err, context.Canceled) {
-		t.Fatalf("wipeDevice with a cancelled ctx = %v, want context.Canceled", err)
+		t.Fatalf("wipeDevice with a canceled ctx = %v, want context.Canceled", err)
 	}
 }
 
