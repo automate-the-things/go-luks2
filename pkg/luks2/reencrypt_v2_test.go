@@ -261,6 +261,14 @@ func TestReencryptCipherChange(t *testing.T) {
 			v := rotOpen(t, f.path, reencTestSys())
 			p := tc.p
 			p.Keyslots = rotSlot0(t)
+			if v.sys.fipsMode() && tc.wantCipher != "aes-xts-plain64" {
+				// Under the FIPS gate a non-approved target is refused,
+				// never replaced.
+				if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), p); !errors.Is(err, ErrUnsupported) {
+					t.Fatalf("Reencrypt to %s in FIPS mode: %v, want ErrUnsupported", tc.wantCipher, err)
+				}
+				return
+			}
 			nk, err := v.Reencrypt(context.Background(), rotUnlock(t, v), p)
 			if err != nil {
 				t.Fatalf("Reencrypt: %v", err)

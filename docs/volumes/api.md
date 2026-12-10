@@ -34,6 +34,7 @@ Signatures are in [engineering.md](engineering.md#exported-surface) and
 | Unlock | `(*Volume).Unlock`, `(*Volume).UnlockKeyslot`, `(*Volume).UnlockWithProvider`, `(*Volume).UnlockWithVolumeKey`, each returning a `*Key` (`Key.Keyslot`, `Key.Size`, `Key.Destroy`) |
 | Geometry for activation | `(*Volume).Target(ctx, key) (*Target, error)`; `Segment` (a `Size` of `SizeDynamic` runs to the end of the device) |
 | Crypto-erase | `(*Volume).Erase(ctx)` |
+| Key rotation | `(*Volume).Reencrypt(ctx, key, ReencryptParams)`, `(*Volume).ResumeReencrypt(ctx, pass, ReencryptParams)`; `ReencryptKeyslot`, `ReencryptProgress`; resilience `ReencryptResilienceChecksum` (default), `ReencryptResilienceJournal`, `ReencryptResilienceNone` |
 | Passphrase policy | `ValidatePassphrase(pass)`, `MinPassphraseLength`, `MaxPassphraseLength` |
 
 | Error | Returned when |
