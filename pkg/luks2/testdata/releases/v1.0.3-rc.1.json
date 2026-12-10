@@ -1,0 +1,107 @@
+{
+  "tag": "v1.0.3-rc.1",
+  "source_rev": "0172f9db0227a954c9fc3f0e139a8fff481e0a7d",
+  "uuid": "dc7f5d3f-50c9-42e8-af5c-05ae7b880ae2",
+  "label": "release-image",
+  "subsystem": "golden",
+  "seqid": 3,
+  "keyslots": [
+    "0",
+    "1"
+  ],
+  "digests": [
+    "0"
+  ],
+  "segments": [
+    "0"
+  ],
+  "token_types": [
+    "systemd-recovery"
+  ],
+  "metadata": {
+    "keyslots": {
+      "0": {
+        "type": "luks2",
+        "key_size": 32,
+        "af": {
+          "type": "luks1",
+          "stripes": 4000,
+          "hash": "sha256"
+        },
+        "area": {
+          "type": "raw",
+          "offset": "32768",
+          "size": "131072",
+          "encryption": "aes-xts-plain64",
+          "key_size": 32
+        },
+        "kdf": {
+          "type": "pbkdf2",
+          "hash": "sha256",
+          "iterations": 600000,
+          "salt": "Kp+sSG/oFWS2LqDUITC0WMh8iXFAyELfssNyXPCltfg="
+        }
+      },
+      "1": {
+        "type": "luks2",
+        "key_size": 32,
+        "af": {
+          "type": "luks1",
+          "stripes": 4000,
+          "hash": "sha256"
+        },
+        "area": {
+          "type": "raw",
+          "offset": "163840",
+          "size": "131072",
+          "encryption": "aes-xts-plain64",
+          "key_size": 32
+        },
+        "kdf": {
+          "type": "pbkdf2",
+          "hash": "sha256",
+          "iterations": 600000,
+          "salt": "mLSMZjSlZ8T0ofepY7fuweRMYRbZNOPSC9xLtIKpBRQ="
+        }
+      }
+    },
+    "tokens": {
+      "0": {
+        "type": "systemd-recovery",
+        "keyslots": [
+          "1"
+        ]
+      }
+    },
+    "segments": {
+      "0": {
+        "type": "crypt",
+        "offset": "16777216",
+        "size": "dynamic",
+        "iv_tweak": "0",
+        "encryption": "aes-xts-plain64",
+        "sector_size": 512
+      }
+    },
+    "digests": {
+      "0": {
+        "type": "pbkdf2",
+        "keyslots": [
+          "0",
+          "1"
+        ],
+        "segments": [
+          "0"
+        ],
+        "hash": "sha256",
+        "iterations": 96300,
+        "salt": "WiF8H1WIbrk/WHAMEpsbHNXSH4U4/k9dSwN6Cmo5c88=",
+        "digest": "KzxGXOQA6lYS4cstqrDR0+kzWVoGIJYqfa+FDh5CqSI="
+      }
+    },
+    "config": {
+      "json_size": "12288",
+      "keyslots_size": "16744448"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+alias	Error	errors.go
+const	Deferred	detach.go
+const	Released	detach.go
+func	Attach	loop.go
+func	Find	find.go
+func	Lookup	find.go
+method	Device.BackingFile	loop.go
+method	Device.Detach	detach.go
+method	Device.Path	loop.go
+type	DetachState	detach.go
+type	Device	loop.go
+type	Error	errors.go
+var	ErrDetachIncomplete	errors.go
+var	ErrDeviceReassigned	errors.go
+var	ErrNodeAbsent	errors.go
+var	ErrNotFound	errors.go
+var	ErrPermissionDenied	errors.go
