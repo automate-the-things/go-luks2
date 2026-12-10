@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/integrity"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 )
 
@@ -301,6 +302,12 @@ type FormatParams struct {
 	Label, Subsystem string
 
 	KDF KDFParams
+
+	// Integrity selects an authenticated segment: "hmac(sha256)",
+	// "hmac(sha512)" or "aead" (aes-gcm-random). Empty means no integrity.
+	// The volume key then holds the cipher key followed by the integrity
+	// key, sized by integrity.Params.VolumeKeyBytes.
+	Integrity string
 }
 
 // Validate refuses a FormatParams Format cannot write: a cipher, mode and
@@ -313,6 +320,27 @@ type FormatParams struct {
 // returns an error.
 func (p FormatParams) Validate() error {
 	return p.validateWith(fips.Probe)
+}
+
+// integrityParams resolves p.Integrity against the cipher spec and cipher
+// key size with integrity.Select. KeySize is the cipher key alone; zero
+// takes the largest key the combination admits (512 bits for XTS, 256 for
+// GCM). An unknown combination is ErrUnsupported, a non-approved one in FIPS
+// mode fips.ErrNotApproved, both before any device is opened.
+func (p FormatParams) integrityParams(mode fips.Mode) (integrity.Params, error) {
+	encryption := cipherSpecOrDefault(p.Cipher)
+	if p.KeySize < 0 || p.KeySize%8 != 0 {
+		return integrity.Params{}, &errs.Error{Kind: ErrInvalidArgument,
+			Detail: fmt.Sprintf("key size %d bits is not a whole number of bytes", p.KeySize)}
+	}
+	cipherKeyBytes := p.KeySize / 8
+	if cipherKeyBytes == 0 {
+		cipherKeyBytes = maxKeySize / 8
+		if strings.Contains(encryption, "gcm") {
+			cipherKeyBytes = minKeySize / 8
+		}
+	}
+	return integrity.Select(encryption, p.Integrity, cipherKeyBytes, mode)
 }
 
 func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
@@ -329,6 +357,22 @@ func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
 	}
 	if err := validateMetadataSize(p.MetadataSize); err != nil {
 		return err
+	}
+
+	if p.Integrity != "" {
+		if _, err := p.integrityParams(fipsMode()); err != nil {
+			return err
+		}
+		if !integrity.HasDataFormatter() {
+			return &errs.Error{Kind: ErrUnsupported,
+				Detail: "integrity data format needs pkg/dmcrypt linked in"}
+		}
+		// The cipher spec was admitted by integrity.Select; only the
+		// label checks of validateFormatChoices still apply.
+		return validateFormatChoices(formatOptionsForTest{
+			Cipher: "aes", CipherMode: "xts-plain64", KeySize: maxKeySize,
+			Label: p.Label, Subsystem: p.Subsystem,
+		})
 	}
 
 	cipher, mode := splitCipherSpec(cipherSpecOrDefault(p.Cipher))
