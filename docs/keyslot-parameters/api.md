@@ -22,3 +22,29 @@ keyslot, as cryptsetup's `--keyslot-cipher` and `--keyslot-key-size`.
 - `ChangeKeyslot` ignores both: the rewritten keyslot keeps its own area
   cipher (a CBC area is rewritten as `aes-xts-plain64`, as before).
 - Refusals happen before the device is written.
+
+## Migration digest
+
+| Field | On | Zero value |
+| --- | --- | --- |
+| `KDF.Hash crypto.Hash` | `MigrateParams` | SHA-256 |
+
+`Volume.MigrateToFIPS` rewrites every digest whose KDF is not approved (an
+Argon2 or PBKDF2-SHA1 digest) as PBKDF2 at `MigrateParams.KDF`'s hash, and
+gives the new PBKDF2 keyslot the same hash. A digest already on an approved
+PBKDF2 hash is left as it is.
+
+## Interoperability
+
+The interop suite (`test/integration/interop/keyslotparams_test.go`) checks
+both directions against cryptsetup:
+
+- `TestCryptsetupKeyslotCipherOpensInGoLUKS2`: a volume cryptsetup formats
+  with `--keyslot-cipher aes-cbc-essiv:sha256 --keyslot-key-size 256` opens in
+  go-luks2, which reads that cipher back from the keyslot's `area`.
+- `TestGoLUKS2KeyslotCipherOpensInCryptsetup`: a volume go-luks2 formats with
+  `KeyslotCipher` `aes-cbc-essiv:sha256` or `aes-xts-plain64` (256 bits)
+  passes `cryptsetup open --test-passphrase`, and `luksDump` shows the cipher.
+- `TestMigrationDigestParameter`: `MigrateToFIPS` with `KDF.Hash` SHA-512
+  rewrites a PBKDF2-SHA1 volume's digest as `pbkdf2`/`sha512`, and cryptsetup
+  still opens the volume.
