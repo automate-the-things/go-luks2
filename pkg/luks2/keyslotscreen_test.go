@@ -754,6 +754,27 @@ func TestScreenKeyslotRefusalsAreTypedAndAttributed(t *testing.T) {
 	}
 }
 
+// TestKeyslotVolumeKeySizeAdmitsIntegrityKeys pins the sizes keyslot
+// screening admits: every AES data-cipher size, and the cipher-plus-integrity
+// keys of cryptsetup --integrity volumes (64 and 96 bytes for hmac-sha256).
+func TestKeyslotVolumeKeySizeAdmitsIntegrityKeys(t *testing.T) {
+	for _, n := range []int{16, 24, 32, 48, 64, 96, 128} {
+		if err := validateKeyslotVolumeKeySize(n); err != nil {
+			t.Errorf("a %d-byte volume key was refused: %v", n, err)
+		}
+	}
+	for _, n := range []int{0, 1, 40, 65, 80, 95, 97, 112, 256} {
+		err := validateKeyslotVolumeKeySize(n)
+		if err == nil {
+			t.Errorf("a %d-byte volume key was admitted", n)
+			continue
+		}
+		if !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("a %d-byte refusal is not ErrInvalidArgument: %v", n, err)
+		}
+	}
+}
+
 // TestInvalidKeyslotErrorKeepsItsCause pins that the classified wrapper
 // neither reclassifies nor hides what it wraps.
 func TestInvalidKeyslotErrorKeepsItsCause(t *testing.T) {

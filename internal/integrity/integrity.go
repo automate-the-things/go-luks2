@@ -221,3 +221,18 @@ func supported() string {
 	}
 	return strings.Join(parts, ", ")
 }
+
+// VolumeKeySizes returns, ascending and without repeats, every volume key
+// size in bytes (cipher key plus integrity key) some supported combination
+// takes. Keyslot screening admits these sizes next to the AES data-cipher
+// sizes, so the keyslots of an authenticated segment open.
+func VolumeKeySizes() []int {
+	var sizes []int
+	for i := range table {
+		for _, c := range table[i].cipherKeyBytes {
+			sizes = append(sizes, c+table[i].integrityKeyBytes)
+		}
+	}
+	slices.Sort(sizes)
+	return slices.Compact(sizes)
+}

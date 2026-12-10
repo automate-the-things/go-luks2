@@ -68,6 +68,19 @@ func TestSelectTable(t *testing.T) {
 	}
 }
 
+func TestVolumeKeySizes(t *testing.T) {
+	got := VolumeKeySizes()
+	want := []int{32, 64, 96, 128}
+	if len(got) != len(want) {
+		t.Fatalf("VolumeKeySizes() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("VolumeKeySizes() = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestSelectRefusals(t *testing.T) {
 	tests := []struct {
 		name            string
