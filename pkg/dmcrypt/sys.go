@@ -31,6 +31,12 @@ type seams struct {
 	ensureNode func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
 	waitReady  func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
 
+	// loadIntegrity loads a dm-integrity table (the devmapper package has
+	// none); readIntegritySuperblock reads the dm-integrity superblock
+	// sector at offset of the block device at path, which must be devNo.
+	loadIntegrity           func(name string, table dmpkg.IntegrityTable) error
+	readIntegritySuperblock func(path string, devNo, offset uint64) ([]byte, error)
+
 	keyring       keyringpkg.Syscalls
 	devDir        string
 	blockNodeRdev func(path string) (uint64, error)
@@ -47,13 +53,17 @@ func init() {
 
 func liveSeams() seams {
 	return seams{
-		create:        createTarget,
-		load:          func(name string, table devmapper.Table) error { return devmapper.Load(name, 0, table) },
-		resume:        devmapper.Resume,
-		infoByName:    devmapper.InfoByName,
-		remove:        devmapper.Remove,
-		ensureNode:    ensureDeviceNode,
-		waitReady:     waitForDeviceReady,
+		create:     createTarget,
+		load:       func(name string, table devmapper.Table) error { return devmapper.Load(name, 0, table) },
+		resume:     devmapper.Resume,
+		infoByName: devmapper.InfoByName,
+		remove:     devmapper.Remove,
+		ensureNode: ensureDeviceNode,
+		waitReady:  waitForDeviceReady,
+
+		loadIntegrity:           dmpkg.LoadIntegrityTable,
+		readIntegritySuperblock: readIntegritySuperblock,
+
 		keyring:       keyringpkg.Live(),
 		devDir:        "/dev",
 		blockNodeRdev: statBlockRdev,
@@ -84,6 +94,32 @@ func statBlockRdev(path string) (uint64, error) {
 		return 0, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "not a block device: " + path}
 	}
 	return uint64(st.Rdev), nil //nolint:unconvert // Rdev is not uint64 on every GOARCH
+}
+
+// readIntegritySuperblock reads the dm-integrity superblock sector at
+// offset of the block device at path, after confirming through the open
+// descriptor that it is the device devNo the verified Target names.
+func readIntegritySuperblock(path string, devNo, offset uint64) ([]byte, error) {
+	f, err := os.Open(path) // #nosec G304 -- the volume's own path, checked against devNo below
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil { // #nosec G115 -- a file descriptor fits an int
+		return nil, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFBLK || uint64(st.Rdev) != devNo { //nolint:unconvert // Rdev is not uint64 on every GOARCH
+		return nil, &errs.Error{Kind: ErrDeviceChanged, Detail: "the volume's path no longer names the device its target was read from: " + path}
+	}
+	if offset > math.MaxInt64 {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "segment offset past the largest file offset"}
+	}
+	b := make([]byte, dmpkg.IntegritySuperblockSize)
+	if _, err := f.ReadAt(b, int64(offset)); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // dmNodePath, mapperNodePath and mapperDir build the paths every node
