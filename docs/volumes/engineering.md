@@ -623,12 +623,96 @@ does not stop a `core_pattern` that pipes to a handler; the dumpable flag does.
 ## Online reencryption data path
 
 `pkg/luks2/reencrypt.go` rewrites a volume from an old volume key to a new
-one in place, following cryptsetup's `lib/luks2/luks2_reencrypt.c`. It is
-unexported for now and cut to key rotation: reencrypt mode, forward
-direction, checksum resilience, `aes-xts-plain64` data, reencryption metadata
-version 2. Anything else (encrypt or decrypt mode, backward, journal, none or
-datashift resilience, another data cipher, version 1) is refused with
-`ErrUnsupported` before anything is written.
+one in place, following cryptsetup's `lib/luks2/luks2_reencrypt.c`. It is cut
+to key rotation: reencrypt mode, forward direction, checksum, journal or none
+resilience, data under one of the ciphers `Format` writes, reencryption
+metadata version 2. Anything else (encrypt or decrypt mode, backward,
+datashift resilience, an integrity change, another data cipher, version 1) is
+refused with `ErrUnsupported` before anything is written.
+
+### Exported surface
+
+```go
+func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*Key, error)
+func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p ReencryptParams) (*Key, error)
+
+type ReencryptParams struct {
+	Cipher     string                  // "" keeps the segment's cipher
+	KeySize    int                     // bits; 0 keeps the size, or the new cipher's first
+	Resilience string                  // "" is checksum; journal; none
+	Keyslots   []ReencryptKeyslot      // every keyslot of the old key
+	Progress   func(ReencryptProgress) // after each hot zone; may be nil
+}
+type ReencryptKeyslot struct { Slot int; Pass enclave.ByteAccess }
+type ReencryptProgress struct { Done, Total uint64 } // bytes of data
+```
+
+`Reencrypt` takes the unlocked old key and returns the new one; the caller
+destroys both. `ResumeReencrypt` (cryptsetup `reencrypt --resume-only`)
+takes one passphrase, opens the old and the new key with it from the
+keyslots of the old and new digests, and runs to the end; only `Progress`
+may be set, since everything else is on the header. Both take the volume's
+exclusive device lock and an exclusive claim of the device for the whole run.
+
+**Keyslot rebinding** (cryptsetup `src/utils_reencrypt.c`, `init_passphrase`
+and `_add_new_keyslot`). The rotation replaces the key under every keyslot
+of the old digest, so `Keyslots` must name each of them once, with the
+credential that opens it. Before any write the call refuses an unnamed
+keyslot of the old key, a slot named twice, a slot that does not exist or
+belongs to another digest, and a credential that does not open its slot
+(`ErrInvalidArgument`, `ErrWrongKey`). Each named slot gets a twin keyslot
+for the new key, bound to no segment, with the same KDF type and priority:
+argon2 keeps its time, memory and parallelism, pbkdf2 keeps its hash and
+re-benchmarks the count, as cryptsetup does. Every token that names an old
+keyslot gains its twin. At the finish the old keyslots and the old digest go.
+
+**Cipher change**. `Cipher` and `KeySize` choose among `Format`'s ciphers:
+`aes-xts-plain64` with 256 or 512 bits and `aes-cbc-essiv:sha256` with 256.
+Any other pair is `ErrUnsupported`. In FIPS mode only `aes-xts-plain64` is
+accepted; a non-approved choice is refused, never replaced. The sector size
+does not change.
+
+**Resilience** (cryptsetup `reencrypt_hotzone_protect_final`,
+`reencrypt_recover_segment`, `reencrypt_length`):
+
+| Mode | Stored before the data write | Recovery of a hot zone | Hot zone length |
+|---|---|---|---|
+| checksum (default) | sha256 of each block of old ciphertext | per block: old if the checksum matches, else new | area / hash size × block |
+| journal | the zone's old ciphertext itself | decrypt the journal with the old key, write under the new | the keyslot area size |
+| none | nothing, and no hot zone header | none: a crash mid-zone loses that zone | 32 MiB |
+
+All three cap the zone at 1 GiB and align it as below. Under none a crash
+before the data write is resumable from the last checkpoint; a crash after
+it is not, as in cryptsetup.
+
+**Cancellation**. The context is checked between hot zones; `Progress` runs
+on the caller's goroutine after each zone, so cancelling from it stops the
+run at the next checkpoint. A canceled run returns `ctx.Err()` (wrapped) and
+leaves the header in reencryption; `ResumeReencrypt` or
+`cryptsetup reencrypt --resume-only` continues it.
+
+**Errors**. `ErrInvalidArgument`: a nil key, no keyslots or an incomplete
+list, an unknown resilience, `Reencrypt` on a volume already in reencryption,
+`ResumeReencrypt` on one that is not, or with anything but `Progress` set.
+`ErrWrongKey`: a credential that does not open its slot, or a resume
+passphrase that does not open both keys. `ErrUnsupported`: datashift,
+backward, encrypt, decrypt, an integrity change, a cipher outside the table,
+or a header with more than one segment. `ErrDeviceInUse`: the volume is open.
+`Unlock` refuses a volume in reencryption, since its requirement flag is set.
+
+**Open volumes**. This release rewrites only an inactive device: a mapped or
+mounted volume fails the exclusive claim with `ErrDeviceInUse` before
+anything is read or written. Online rotation under a live dm-crypt mapping
+(cryptsetup's dm reload of the hot zone) is not implemented.
+
+**Interop**. `test/integration/interop/reencrypt_test.go` runs on inactive
+loop devices: this library resumes a run `cryptsetup reencrypt --init-only`
+started and one cryptsetup was interrupted in by SIGINT; cryptsetup
+`--resume-only` finishes a run of this library canceled part way under each
+resilience; and a finished rotation with a cipher change and two rebound
+keyslots opens in cryptsetup under both passphrases.
+
+### Data path
 
 **Start** (`reencryptStart`, cryptsetup `reencrypt_init`). Under the device
 lock, in cryptsetup's order:
