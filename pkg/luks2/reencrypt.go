@@ -285,7 +285,7 @@ func reencryptVerificationMetadata(m *header.Metadata, s *header.ReencryptState)
 				return nil, err
 			}
 			size := seg.SectorSize
-			if size < 0 || size > math.MaxUint32 {
+			if size < 0 || uint64(size) > math.MaxUint32 {
 				return nil, bad("backup segment %s sector size %d", id, size)
 			}
 			b = binary.BigEndian.AppendUint32(b, uint32(size))

@@ -221,7 +221,7 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if resilience == ReencryptResilienceChecksum {
 		init.Keyslot.Hash = "sha256"
 		size := seg.SectorSize
-		if size < 0 || size > math.MaxUint32 {
+		if size < 0 || uint64(size) > math.MaxUint32 {
 			return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment %s sector size %d", segID, size)})
 		}
 		init.Keyslot.SectorSize = uint32(size)
