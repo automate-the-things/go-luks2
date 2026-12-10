@@ -297,7 +297,101 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	if p.Cipher != "" || p.KeySize != 0 || p.Resilience != "" || len(p.Keyslots) != 0 {
 		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "a resumed rotation takes its parameters from the header; only Progress may be set"})
 	}
-	_ = ctx
-	_ = pass
-	return nil, errAt(op, v.path, reencryptUnsupported("resuming a rotation is not implemented yet"))
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.checkOpen(op); err != nil {
+		return nil, err
+	}
+	if err := v.checkWritable(op); err != nil {
+		return nil, err
+	}
+	if pass == nil {
+		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "a passphrase is required"})
+	}
+	locked, err := v.lockFor(ctx, device.LockExclusive)
+	if err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+	defer func() { _ = locked.Unlock() }()
+	dev, err := v.keyslotDeviceFor(locked)
+	if err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+	_, m, err := dev.readHeader()
+	if err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+	state, in, err := m.ReencryptState()
+	if err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+	if !in {
+		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "the volume is not in reencryption"})
+	}
+	if err := checkReencryptSupported(state.Keyslot, segmentEncryption(m, state.BackupFinal)); err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+
+	// As cryptsetup reencrypt --resume-only: one passphrase opens a keyslot
+	// of the old key and a keyslot of the new one.
+	var oldKey, newKey enclave.ByteAccess
+	newSlot := -1
+	err = secret.Borrow(op, pass, func(b []byte) error {
+		var uerr error
+		if oldKey, _, uerr = unlockDigestWith(ctx, dev, m, state.OldDigest, b); uerr != nil {
+			return uerr
+		}
+		newKey, newSlot, uerr = unlockDigestWith(ctx, dev, m, state.NewDigest, b)
+		return uerr
+	})
+	if oldKey != nil {
+		defer v.sys.custody.Release(oldKey)
+	}
+	if err != nil {
+		if newKey != nil {
+			v.sys.custody.Release(newKey)
+		}
+		return nil, errAt(op, v.path, err)
+	}
+	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress}); err != nil {
+		v.sys.custody.Release(newKey)
+		return nil, errAt(op, v.path, err)
+	}
+	return volkey.New(newKey, newSlot), nil
+}
+
+func segmentEncryption(m *header.Metadata, id string) string {
+	if s := m.Segments[id]; s != nil {
+		return s.Encryption
+	}
+	return ""
+}
+
+// unlockDigestWith opens the first keyslot of a digest the passphrase
+// unlocks and returns its key and slot.
+func unlockDigestWith(ctx context.Context, dev *keyslotDevice, m *header.Metadata, digestID string, pass []byte) (enclave.ByteAccess, int, error) {
+	d := m.Digests[digestID]
+	if d == nil {
+		return nil, -1, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("digest %q is missing", digestID)}
+	}
+	ids := slices.Clone(d.Keyslots)
+	slices.SortFunc(ids, func(a, b string) int {
+		x, _ := strconv.Atoi(a)
+		y, _ := strconv.Atoi(b)
+		return x - y
+	})
+	var last error
+	for _, id := range ids {
+		ks := m.Keyslots[id]
+		if ks == nil || ks.Type != "luks2" {
+			continue
+		}
+		key, err := unlockKeyslotFrom(ctx, dev.reader(), id, pass, ks, m.Digests, dev.sys)
+		if err == nil {
+			slot, _ := strconv.Atoi(id)
+			return key, slot, nil
+		}
+		last = err
+	}
+	return nil, -1, &errs.Error{Kind: ErrWrongKey, Detail: "no keyslot of the reencryption opens with the passphrase", Err: last}
 }
