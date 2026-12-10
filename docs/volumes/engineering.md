@@ -627,8 +627,17 @@ one in place, following cryptsetup's `lib/luks2/luks2_reencrypt.c`. It is cut
 to key rotation: reencrypt mode, forward direction, checksum, journal or none
 resilience, data under one of the ciphers `Format` writes, reencryption
 metadata version 2. Anything else (encrypt or decrypt mode, backward,
-datashift resilience, an integrity change, another data cipher, version 1) is
-refused with `ErrUnsupported` before anything is written.
+datashift resilience, a data segment with dm-integrity, another data cipher,
+version 1) is refused with `ErrUnsupported` before anything is written, at
+start and at resume.
+
+The data segment is sized before the init header is written: a fixed size
+from the header, or for a dynamic segment the device size (`BLKGETSIZE64` on
+a block device, through `internal/device.Size`) less the segment offset. A
+device shorter than the segment offset, or a segment that ends past the
+largest file offset, is refused with `ErrInvalidHeader` and leaves the volume
+unchanged. Offsets and sizes stay `uint64` and become file offsets through
+one bounds check that returns an error.
 
 ### Exported surface
 
