@@ -37,6 +37,13 @@ type seams struct {
 	loadIntegrity           func(name string, table dmpkg.IntegrityTable) error
 	readIntegritySuperblock func(path string, devNo, offset uint64) ([]byte, error)
 
+	// zeroIntegritySuperblock zeroes the superblock sectors at offset of the
+	// block device at path (devNo), so a dm-integrity table loaded next
+	// formats a fresh superblock; wipeDevice writes zeros over the whole
+	// device at path, honouring ctx between chunks, and syncs it.
+	zeroIntegritySuperblock func(path string, devNo, offset uint64) error
+	wipeDevice              func(ctx context.Context, path string) error
+
 	keyring       keyringpkg.Syscalls
 	devDir        string
 	blockNodeRdev func(path string) (uint64, error)
@@ -63,6 +70,8 @@ func liveSeams() seams {
 
 		loadIntegrity:           dmpkg.LoadIntegrityTable,
 		readIntegritySuperblock: readIntegritySuperblock,
+		zeroIntegritySuperblock: zeroIntegritySuperblock,
+		wipeDevice:              wipeDevice,
 
 		keyring:       keyringpkg.Live(),
 		devDir:        "/dev",
