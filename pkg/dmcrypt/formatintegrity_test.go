@@ -204,14 +204,3 @@ func TestZeroIntegritySuperblockRefusesANonBlockDevice(t *testing.T) {
 		t.Fatalf("zeroIntegritySuperblock on a regular file = %v, want ErrDeviceChanged", err)
 	}
 }
-
-func itoa(n int) string {
-	var b []byte
-	for {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-		if n == 0 {
-			return string(b)
-		}
-	}
-}
