@@ -3,6 +3,7 @@ package luks2
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 
@@ -156,6 +157,13 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
+	// An open (mapped or mounted) volume is refused in this release: the
+	// claim fails with ErrDeviceInUse while dm-crypt holds the device.
+	claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
+	if err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+	defer func() { _ = claimed.Close() }()
 	_, m, err := dev.readHeader()
 	if err != nil {
 		return nil, errAt(op, v.path, err)
@@ -321,6 +329,13 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
+	// An open (mapped or mounted) volume is refused in this release: the
+	// claim fails with ErrDeviceInUse while dm-crypt holds the device.
+	claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
+	if err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+	defer func() { _ = claimed.Close() }()
 	_, m, err := dev.readHeader()
 	if err != nil {
 		return nil, errAt(op, v.path, err)
