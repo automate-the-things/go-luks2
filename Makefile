@@ -669,22 +669,29 @@ test-integration: integration-test ## Alias for integration-test
 # redesign disposition in test/tools/apidump/baseline, and every pkg/ package
 # matches its listing in test/tools/apidump/surface exactly (a removed export
 # is an incompatible change; an addition is recorded with make api-baseline).
+# It also gates the luks2 command (verbs, flags, exit statuses and the
+# machine-readable output in internal/cli/testdata/surface) and the JSON of the
+# tokens this library writes (pkg/*/testdata/tokens), byte for byte.
 API_BASELINE=test/tools/apidump/baseline
 API_SURFACE=test/tools/apidump/surface
 API_PKGS=$(sort $(notdir $(patsubst %/,%,$(wildcard pkg/*/))))
+API_GOLDEN_TESTS='^(TestCLISurface|TestTokenGolden)'
+API_GOLDEN_PKGS=./internal/cli ./pkg/luks2 ./pkg/keyprovider
 
 api-dump: ## Print the exported API of every pkg/ package and cmd/luks2
 	@for p in $(API_PKGS); do $(GO) run ./test/tools/apidump dump ./pkg/$$p || exit 1; done
 	@$(GO) run ./test/tools/apidump dump ./cmd/luks2
 
-api-diff: ## Gate: every pkg/ package matches its listing in test/tools/apidump/surface; pkg/luks2 honors baseline/disposition-luks2.tsv
+api-diff: ## Gate: every pkg/ package matches its listing in test/tools/apidump/surface; pkg/luks2 honors baseline/disposition-luks2.tsv; the luks2 CLI surface and token JSON match their goldens
 	@$(GO) run ./test/tools/apidump honor $(API_BASELINE)/luks2.tsv $(API_BASELINE)/disposition-luks2.tsv ./pkg/luks2
 	@$(GO) run ./test/tools/apidump surface $(API_SURFACE) ./pkg
+	@$(GO) test -count=1 -run $(API_GOLDEN_TESTS) $(API_GOLDEN_PKGS)
 
-api-baseline: ## Record a deliberate API change: rewrite every test/tools/apidump/surface listing from the tree
+api-baseline: ## Record a deliberate API change: rewrite every test/tools/apidump/surface listing, the luks2 CLI listing and output goldens, and the token goldens from the tree
 	@rm -f $(API_SURFACE)/*.tsv
 	@for p in $(API_PKGS); do $(GO) run ./test/tools/apidump dump ./pkg/$$p > $(API_SURFACE)/$$p.tsv || exit 1; done
-	@echo "recorded $(API_PKGS) in $(API_SURFACE); review git diff $(API_SURFACE)"
+	@LUKS2_SURFACE_UPDATE=1 $(GO) test -count=1 -run $(API_GOLDEN_TESTS) $(API_GOLDEN_PKGS)
+	@echo "recorded $(API_PKGS) in $(API_SURFACE), the CLI in internal/cli/testdata/surface and the tokens in pkg/*/testdata/tokens; review git diff"
 
 bench: ## Run benchmarks
 	@echo "$(COLOR_BOLD)Running benchmarks...$(COLOR_RESET)"
