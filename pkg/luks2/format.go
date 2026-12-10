@@ -658,5 +658,5 @@ func createDigest(masterKey enclave.ByteAccess, hashAlgo string, sys volumeSys) 
 	return kdf, encoded, nil
 }
 
-// keyslotAreaEncryption is the only keyslot area encryption written: AES-XTS plain64, independent of the data cipher.
+// keyslotAreaEncryption is the default keyslot area encryption, AES-XTS plain64, independent of the data cipher; see resolveKeyslotArea.
 const keyslotAreaEncryption = areacipher.WriteSpec
