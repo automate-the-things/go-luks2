@@ -626,6 +626,141 @@ func ReencryptSegmentsAt(m *Metadata, s *ReencryptState, offset, length, dataSiz
 	return out, nil
 }
 
+// ReencryptCheckpoint returns a deep copy of m carrying the segment table of
+// ReencryptSegmentsAt for the checkpoint at offset/length, with every
+// digest's segments list rewritten as cryptsetup's reencrypt_assign_segments
+// writes it. Digest ids, keyslot lists and unmodeled members are kept; m is
+// never changed. dataSize is the size of the data area in bytes, as for
+// ReencryptSegmentsAt.
+func ReencryptCheckpoint(m *Metadata, s *ReencryptState, offset, length, dataSize uint64) (*Metadata, error) {
+	if m == nil || s == nil {
+		return nil, headerStructureError("reencryption checkpoint needs metadata and state")
+	}
+	mode := s.Keyslot.Mode
+	if mode != ReencryptModeEncrypt && m.Digests[s.OldDigest] == nil {
+		return nil, headerStructureError("reencryption old digest %q is missing", s.OldDigest)
+	}
+	if mode != ReencryptModeDecrypt && m.Digests[s.NewDigest] == nil {
+		return nil, headerStructureError("reencryption new digest %q is missing", s.NewDigest)
+	}
+	segs, err := ReencryptSegmentsAt(m, s, offset, length, dataSize)
+	if err != nil {
+		return nil, err
+	}
+	out, err := cloneReencryptMetadata(m)
+	if err != nil {
+		return nil, err
+	}
+	out.Segments = segs
+	if err := reencryptAssignSegments(out, s, offset); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// cloneReencryptMetadata deep-copies m through its JSON form, which keeps
+// every unmodeled member.
+func cloneReencryptMetadata(m *Metadata) (*Metadata, error) {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("%w: copy metadata: %w", errs.ErrInvalidHeader, err)
+	}
+	out := &Metadata{}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return nil, fmt.Errorf("%w: copy metadata: %w", errs.ErrInvalidHeader, err)
+	}
+	out.DroppedNullEntries = m.DroppedNullEntries
+	return out, nil
+}
+
+// assignDigestSegment mirrors LUKS2_digest_segment_assign(..., 1): it appends
+// segment to the digest's list once; an empty or missing digest is a no-op.
+func assignDigestSegment(m *Metadata, digest, segment string) {
+	d := m.Digests[digest]
+	if digest == "" || d == nil || slices.Contains(d.Segments, segment) {
+		return
+	}
+	d.Segments = append(d.Segments, segment)
+}
+
+// reencryptAssignSegments mirrors cryptsetup's reencrypt_assign_segments for
+// the segment table already in m.
+func reencryptAssignSegments(m *Metadata, s *ReencryptState, offset uint64) error {
+	// LUKS2_digest_segment_assign(cd, hdr, CRYPT_ANY_SEGMENT, CRYPT_ANY_DIGEST, 0)
+	for _, d := range m.Digests {
+		d.Segments = []string{}
+	}
+	ids := sortedNumericIDs(m.Segments)
+	mode := s.Keyslot.Mode
+	if mode == ReencryptModeEncrypt || mode == ReencryptModeDecrypt {
+		// reencrypt_assign_segments_simple: every crypt segment belongs to
+		// the one digest of the mode, in segment order.
+		digest := s.NewDigest
+		if mode == ReencryptModeDecrypt {
+			digest = s.OldDigest
+		}
+		for _, id := range ids {
+			if m.Segments[id].Type == "crypt" {
+				assignDigestSegment(m, digest, id)
+			}
+		}
+		return nil
+	}
+
+	// reencrypt_assign_segments: the hot zone first, assigned to the new
+	// digest and then the old one; then each regular segment to the digest
+	// of its side; then the backups (reencrypt_add_backup_segment).
+	var regular []string
+	hot := -1
+	for _, id := range ids {
+		flags, err := segmentFlags(id, m.Segments[id])
+		if err != nil {
+			return err
+		}
+		if hasFlagPrefix(flags, "backup-") {
+			continue
+		}
+		if slices.Contains(flags, SegmentFlagInReencryption) {
+			hot = len(regular)
+		}
+		regular = append(regular, id)
+	}
+	if hot >= 0 {
+		assignDigestSegment(m, s.NewDigest, regular[hot])
+		assignDigestSegment(m, s.OldDigest, regular[hot])
+	}
+	forward := s.Keyslot.Direction == ReencryptDirectionForward
+	for i, id := range regular {
+		if i == hot {
+			continue
+		}
+		// Forward runs leave new data before the hot zone and old data
+		// after it; backward runs the reverse. Without a hot zone the
+		// first segment is the done side only when offset > 0.
+		var before bool
+		if hot >= 0 {
+			before = i < hot
+		} else {
+			before = i == 0 && offset > 0
+		}
+		if before == forward {
+			assignDigestSegment(m, s.NewDigest, id)
+		} else {
+			assignDigestSegment(m, s.OldDigest, id)
+		}
+	}
+	// cryptsetup's post rule (forward || scount == 1 ? new : old) for a
+	// lone segment agrees with the side assignment above for every state
+	// cryptsetup produces.
+	if id := segmentByFlag(m, SegmentFlagBackupPrevious); id != "" && m.Segments[id].Type == "crypt" {
+		assignDigestSegment(m, s.OldDigest, id)
+	}
+	if id := segmentByFlag(m, SegmentFlagBackupFinal); id != "" && m.Segments[id].Type == "crypt" {
+		assignDigestSegment(m, s.NewDigest, id)
+	}
+	return nil
+}
+
 // checkReencryptZone refuses a checkpoint cryptsetup would never write.
 func checkReencryptZone(m *Metadata, s *ReencryptState, p ReencryptProgress, offset, length, dataSize uint64) error {
 	if dataSize == 0 || dataSize%SectorSize != 0 {

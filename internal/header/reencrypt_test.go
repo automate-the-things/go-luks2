@@ -1,6 +1,7 @@
 package header
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -781,5 +782,80 @@ func TestRemoveSegmentFlagKeepsTheOthers(t *testing.T) {
 	removeSegmentFlag(seg, "other")
 	if cloneSegment(nil) != nil {
 		t.Fatal("cloneSegment(nil) is not nil")
+	}
+}
+
+// encodeReencryptFixture encodes m the way the fixtures were written.
+func encodeReencryptFixture(t *testing.T, m *Metadata) []byte {
+	t.Helper()
+	hdr := &BinaryHeader{HeaderSize: reencryptHeaderSize}
+	first, _, err := EncodeMetadataIgnoringRequirements(hdr, m)
+	if err != nil {
+		t.Fatalf("EncodeMetadataIgnoringRequirements: %v", err)
+	}
+	return first
+}
+
+func TestReencryptCheckpointReproducesEachFixture(t *testing.T) {
+	tests := []struct {
+		name     string
+		fixture  string
+		dataSize uint64
+	}{
+		{"reencrypt checksum forward", reencryptChecksumForward, reencryptDataSize},
+		{"reencrypt journal forward", reencryptJournalForward, reencryptDataSize},
+		{"reencrypt datashift backward", reencryptDatashiftBackward, reencryptDataSize},
+		{"encrypt datashift moved", encryptDatashiftMoved, 33554432},
+		{"reencrypt journal backward", reencryptJournalBackward, reencryptDataSize},
+		{"decrypt none backward", decryptNoneBackward, reencryptDataSize},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := parseReencryptFixture(t, tt.fixture)
+			s := reencryptStateOf(t, m)
+			p, err := s.Progress(m)
+			if err != nil {
+				t.Fatalf("Progress: %v", err)
+			}
+			want := encodeReencryptFixture(t, m)
+			offset, length := checkpointOf(p, s.Keyslot.Direction, tt.dataSize)
+			got, err := ReencryptCheckpoint(m, s, offset, length, tt.dataSize)
+			if err != nil {
+				t.Fatalf("ReencryptCheckpoint(%d, %d): %v", offset, length, err)
+			}
+			if g := encodeReencryptFixture(t, got); !bytes.Equal(g, want) {
+				t.Fatalf("ReencryptCheckpoint(%d, %d) does not encode as the fixture", offset, length)
+			}
+			if again := encodeReencryptFixture(t, m); !bytes.Equal(again, want) {
+				t.Fatal("ReencryptCheckpoint changed its input")
+			}
+		})
+	}
+}
+
+func TestReencryptCheckpointRefusesMissingDigests(t *testing.T) {
+	tests := []struct {
+		name    string
+		fixture string
+		drop    func(s *ReencryptState) string
+	}{
+		{"reencrypt old", reencryptChecksumForward, func(s *ReencryptState) string { return s.OldDigest }},
+		{"reencrypt new", reencryptChecksumForward, func(s *ReencryptState) string { return s.NewDigest }},
+		{"encrypt new", encryptDatashiftMoved, func(s *ReencryptState) string { return s.NewDigest }},
+		{"decrypt old", decryptNoneBackward, func(s *ReencryptState) string { return s.OldDigest }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := parseReencryptFixture(t, tt.fixture)
+			s := reencryptStateOf(t, m)
+			delete(m.Digests, tt.drop(s))
+			_, err := ReencryptCheckpoint(m, s, 0, 0, reencryptDataSize)
+			if !errors.Is(err, errs.ErrInvalidHeader) {
+				t.Fatalf("ReencryptCheckpoint error = %v, want ErrInvalidHeader", err)
+			}
+		})
+	}
+	if _, err := ReencryptCheckpoint(nil, nil, 0, 0, 0); !errors.Is(err, errs.ErrInvalidHeader) {
+		t.Fatalf("nil input error = %v, want ErrInvalidHeader", err)
 	}
 }
