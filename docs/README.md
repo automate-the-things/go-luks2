@@ -1,6 +1,6 @@
 # go-luks2 docs
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13 against fef1d25
+> **Status: NORMATIVE** · Last verified: 2026-12-10 against 69c3e0c
 > Conflicts with this document are defects. Fix them here first.
 
 Documentation is organized as one feature folder per capability, not as flat
@@ -28,6 +28,7 @@ feature table every folder below is a row of, interfaces and release criteria.
 | [wipe](wipe/) | Crypto-erase and full-device sanitization |
 | [fips](fips/) | FIPS 140-3 mode, SHA-1 handling, `MigrateToFIPS` |
 | [cryptsetup-interop](cryptsetup-interop/) | Compatibility policy, the two-way interop matrix |
+| [public-surface-stability](public-surface-stability/) | Every public surface with its version (the `pkg/` packages, the `luks2` verbs, the token types written), the stability rule and the exported-API gate |
 | [release](release/) | Publishing to the public mirror: what the archive export strips and the releasability rule (one reference page) |
 | [keyslot-parameters](keyslot-parameters/) | Keyslot cipher and digest as LUKS2 format parameters (planned) |
 
@@ -36,13 +37,18 @@ standards the code implements, copied from their publishers where the licence
 permits, with an index naming each one's revision and implementing package.
 
 Each folder documents the API as shipped. Two checks in `test/tools/apidump`
-hold the exported surface: `make api-diff` (part of `make ci`) checks that
-every export of the pre-1.0 `pkg/luks2` (`baseline/luks2.tsv`) went where its
-row in `baseline/disposition-luks2.tsv` says, and the unit test
+hold the exported surface. `make api-diff` (part of `make ci`) checks that
+every package under `pkg/` matches its listing in
+`test/tools/apidump/surface/` exactly: a removed export fails as an
+incompatible change, an unrecorded addition fails until `make api-baseline`
+records it, and the same target still checks that every export of the pre-1.0
+`pkg/luks2` (`baseline/luks2.tsv`) went where its row in
+`baseline/disposition-luks2.tsv` says. The unit test
 `TestEveryPkgExportIsNamedInAFeatureDoc` fails when an exported identifier of
-any package under `pkg/` is named in no feature folder. Neither
-checks prose against behaviour; that is what each file's `Last verified:`
-stamp records.
+any package under `pkg/` is named in no feature folder. Neither checks prose
+against behaviour; that is what each file's `Last verified:` stamp records.
+The surfaces and the gate are described in
+[public-surface-stability](public-surface-stability/architecture.md).
 
 The package import graph is data, not prose: `.golangci.yml`'s `depguard`
 section has one rule per package, and `pkg/luks2`'s rule also denies
@@ -94,13 +100,15 @@ in the heading. The pre-1.0 rule expires at the `1.0.0` release.
   cryptsetup and the reverse; breaking that is a defect, not a breaking
   change — see [cryptsetup-interop](cryptsetup-interop/architecture.md).
 
-**Deprecation.** There is no deprecation window and no deprecation policy:
-the engineering standards (`release-versioning.md` §5) state that none exists
-for the portfolio, and this project does not invent one. Until `1.0.0` an API
-is removed in the release that announces it. From `1.0.0` a removal is a
-breaking change and follows the rules above, so it waits for a new major
-version. If a window is ever adopted it will be stated here and in the
-changelog. The interop contract is in
+**Deprecation.** Until the platform's version 1 release-candidate freeze
+there is no deprecation period: an API, verb or flag is removed in the
+release that announces it, with no shim or alias. From the freeze, nothing is
+removed within a major version: a removal is first announced as deprecated,
+with its deprecation period stated in the release notes, and is taken only in
+a new major version; an upgrade from the previous release is tested in CI.
+The rule, the surfaces it covers and the guards that enforce it are in
+[public-surface-stability](public-surface-stability/architecture.md). The
+interop contract is in
 [cryptsetup-interop](cryptsetup-interop/architecture.md).
 
 ## Conversion state
