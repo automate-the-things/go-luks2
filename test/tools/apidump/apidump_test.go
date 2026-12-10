@@ -258,6 +258,10 @@ func TestRun(t *testing.T) {
 	short := writeFile(t, dir, "short.tsv", "Func\tKEEP\t\n")
 	bad := writeFile(t, dir, "bad.tsv", "junk\n")
 	dishonored := writeFile(t, dir, "dishonored.tsv", "Func\tDELETE\tnothing\n")
+	surfaceDir, staleDir, badDir := t.TempDir(), t.TempDir(), t.TempDir()
+	writeFile(t, surfaceDir, "fixture.tsv", fixtureDump)
+	writeFile(t, staleDir, "fixture.tsv", fixtureDump+"func\tGone\tfixture.go\n")
+	writeFile(t, badDir, "fixture.tsv", "junk\n")
 
 	for _, tc := range []struct {
 		name     string
@@ -279,6 +283,12 @@ func TestRun(t *testing.T) {
 		{"honor of a bad baseline", []string{"honor", bad, disp, "testdata/fixture"}, 1, "malformed"},
 		{"honor of bad dispositions", []string{"honor", base, bad, "testdata/fixture"}, 1, "malformed"},
 		{"honor of a bad directory", []string{"honor", base, disp, t.TempDir()}, 1, "no exported API"},
+		{"surface", []string{"surface", surfaceDir, "testdata"}, 0, "1 packages under testdata match"},
+		{"surface of a changed API", []string{"surface", staleDir, "testdata"}, 1, "removed (incompatible): fixture: func\tGone"},
+		{"surface of a bad listing", []string{"surface", badDir, "testdata"}, 1, "malformed"},
+		{"surface of a missing listing directory", []string{"surface", filepath.Join(dir, "missing"), "testdata"}, 1, "read surface"},
+		{"surface of a bad directory", []string{"surface", surfaceDir, t.TempDir()}, 1, "no package under"},
+		{"surface with one operand", []string{"surface", surfaceDir}, 1, "surface takes 2 operand"},
 		{"no command", nil, 1, "usage:"},
 		{"unknown command", []string{"frob"}, 1, `unknown command "frob"`},
 		{"wrong operand count", []string{"dump"}, 1, "dump takes 1 operand"},
