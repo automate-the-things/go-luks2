@@ -81,6 +81,7 @@ The strip-at-publish set is:
 | `.github/workflows/automerge.yml` | The internal automerge workflow (re-runs a held pull request CI run once its hold clears) |
 | `.github/workflows/toolchain-image.yml` | The internal toolchain image workflow (publishes the CI toolchain image from main) |
 | `.github/workflows/codeql.yml` | The CodeQL workflow (runs on main, the merge queue and weekly; never on a pull request) |
+| `.github/workflows/ci-budget.yml`, `.github/scripts/ci-budget.py` | The CI Budget workflow and its measuring script (measure each green CI run against the 30-minute budget) |
 | `test/internal/labstrings/fleet.go`, `test/internal/labstrings/fleet_test.go` | The fleet pattern set and its tests: generic shapes plus SHA-256 digests of the values the gate bans, never the values themselves. Digests of short values are hygiene, not secrecy, so the set stays out of the release |
 | `docs/plans/**` | The row plans: working documents for a row's own lanes, tracked on main and not part of the published library |
 

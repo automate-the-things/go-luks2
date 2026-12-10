@@ -247,10 +247,27 @@ func TestCIGateScriptDecides(t *testing.T) {
 	}
 	proven := map[string]string{"SCHEDULE_GUARD": "proven", "PROOF": "4242"}
 	for _, j := range allJobs() {
-		if j == "preflight" || contains(nightlyTier, j) {
+		if j == "preflight" || contains(nightlyTier, j) || contains(onceTier, j) {
 			continue
 		}
 		cases = append(cases, gateCase{name: j + "=skipped/proven", fullTier: "true", results: map[string]string{j: "skipped"}, env: proven, wantLine: "SKIP " + j + " (tree proven by run 4242)"})
+	}
+	// v1.85.0: a once job's skip (a registry hit, a pool run) passes on every
+	// event; its failure fails (the allJobs failure cases above).
+	for _, j := range onceTier {
+		for _, c := range []struct {
+			name, fullTier, nightly string
+			env                     map[string]string
+		}{
+			{"pull request", "false", "", nil},
+			{"docs-only", "false", "", map[string]string{"DOCS_ONLY": "true"}},
+			{"full tier", "true", "", nil},
+			{"schedule", "true", "true", map[string]string{"SCHEDULE": "true"}},
+			{"proven", "true", "", proven},
+		} {
+			cases = append(cases, gateCase{name: j + "=skipped/" + c.name, fullTier: c.fullTier, nightly: c.nightly, results: map[string]string{j: "skipped"}, env: c.env,
+				wantLine: "SKIP " + j + " (the image came from the registry, or this run's jobs build it on their pool hosts)"})
+		}
 	}
 	for _, j := range nightlyTier {
 		cases = append(cases, gateCase{name: j + "=skipped/proven/NIGHTLY=true", fullTier: "true", nightly: "true", results: map[string]string{j: "skipped"}, env: proven, wantExit: 1, wantLine: "FAIL " + j + " (skipped)"})
@@ -383,7 +400,7 @@ func runHeldStep(t *testing.T, script string, env map[string]string) (int, strin
 // allJobs is every job CI Gate needs, over every tier.
 func allJobs() []string {
 	var all []string
-	for _, tier := range [][]string{prTier, pullTier, codeTier, scopedTier, fullTier, nightlyTier, diffTier} {
+	for _, tier := range [][]string{prTier, pullTier, codeTier, scopedTier, fullTier, nightlyTier, diffTier, onceTier} {
 		all = append(all, tier...)
 	}
 	return all
