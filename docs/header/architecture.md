@@ -221,10 +221,15 @@ The headers a run writes are now built as well, also as pure functions.
 reencrypt keyslot in a free keyslot area, the backup segments, the new and
 verification digests (their values are inputs) and the requirement flag.
 `ReencryptCheckpoint` returns the header at a checkpoint: the segment table of
-`ReencryptSegmentsAt` with each digest's `segments` list reassigned. Nothing
-writes these headers yet. Every write still refuses the container (an online
-reencryption header is refused by `EncodeMetadata`), and nothing here runs,
-resumes or finishes a reencryption.
+`ReencryptSegmentsAt` with each digest's `segments` list reassigned.
+
+`pkg/luks2` now writes the init and checkpoint headers, for key rotation with
+checksum resilience only, through an unexported data path (the API comes in a
+later slice). It is the only writer of a header in reencryption: it encodes
+with `EncodeMetadataIgnoringRequirements`, and every other write still refuses
+the container (`EncodeMetadata` refuses an online reencryption header). The
+final header drops the requirement and goes through the normal write path.
+See [the volumes engineering notes](../volumes/engineering.md#online-reencryption-data-path).
 
 That includes `inline-hw-tags` (LUKS2 On-Disk Format 1.1.4): the data
 segment uses only dm-crypt, with authentication tags kept inline by the
