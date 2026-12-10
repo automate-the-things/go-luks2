@@ -6,6 +6,7 @@ package dm
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-luks2/internal/clock"
+	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
 func TestCreateTargetRefusesANameTheIoctlWouldCut(t *testing.T) {
@@ -392,5 +394,114 @@ func TestPlaceNodePropagatesACreateFailure(t *testing.T) {
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Error("PlaceNode left an entry behind after create failed")
+	}
+}
+
+// integritySuperblock builds a dm-integrity superblock sector.
+func integritySuperblock(version uint8, tag uint16, sectors uint64, flags uint32, log2 uint8) []byte {
+	b := make([]byte, IntegritySuperblockSize)
+	copy(b, integrityMagic)
+	b[8] = version
+	binary.LittleEndian.PutUint16(b[10:], tag)
+	binary.LittleEndian.PutUint64(b[16:], sectors)
+	binary.LittleEndian.PutUint32(b[24:], flags)
+	b[28] = log2
+	return b
+}
+
+func TestParseIntegritySuperblock(t *testing.T) {
+	sb, err := ParseIntegritySuperblock(integritySuperblock(5, 32, 1896, IntegrityFlagFixedPadding, 3), 4096)
+	if err != nil {
+		t.Fatalf("ParseIntegritySuperblock: %v", err)
+	}
+	want := IntegritySuperblock{Version: 5, TagBytes: 32, ProvidedDataSectors: 1896, Flags: IntegrityFlagFixedPadding, Log2SectorsPerBlock: 3}
+	if sb != want || sb.BlockSize() != 4096 {
+		t.Fatalf("superblock = %+v (block %d), want %+v (block 4096)", sb, sb.BlockSize(), want)
+	}
+
+	bad := integritySuperblock(5, 32, 1896, 0, 0)
+	copy(bad, "integrX\x00")
+	refusals := map[string]struct {
+		b   []byte
+		max uint64
+	}{
+		"short":               {make([]byte, 16), 4096},
+		"bad magic":           {bad, 4096},
+		"version 0":           {integritySuperblock(0, 32, 1896, 0, 0), 4096},
+		"version 7":           {integritySuperblock(7, 32, 1896, 0, 0), 4096},
+		"zero tag":            {integritySuperblock(5, 0, 1896, 0, 0), 4096},
+		"block past 4 KiB":    {integritySuperblock(5, 32, 1896, 0, 4), 4096},
+		"zero data sectors":   {integritySuperblock(5, 32, 0, 0, 0), 4096},
+		"sectors past area":   {integritySuperblock(5, 32, 4097, 0, 0), 4096},
+		"sectors near uint64": {integritySuperblock(5, 32, ^uint64(0), 0, 0), 4096},
+	}
+	for name, tc := range refusals {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseIntegritySuperblock(tc.b, tc.max); !errors.Is(err, errs.ErrInvalidHeader) {
+				t.Fatalf("ParseIntegritySuperblock = %v, want ErrInvalidHeader", err)
+			}
+		})
+	}
+}
+
+func TestIntegrityTableParams(t *testing.T) {
+	tests := []struct {
+		table IntegrityTable
+		want  string
+	}{
+		{IntegrityTable{Length: 1896, BackendDevice: "7:0", BackendOffset: 32768, TagBytes: 32, BlockSize: 512},
+			"7:0 32768 32 J 1 block_size:512"},
+		{IntegrityTable{Length: 1896, BackendDevice: "7:1", BackendOffset: 32768, TagBytes: 32, BlockSize: 4096, AllowDiscards: true, FixPadding: true, FixHMAC: true},
+			"7:1 32768 32 J 4 block_size:4096 allow_discards fix_padding fix_hmac"},
+	}
+	for _, tt := range tests {
+		if got := tt.table.Params(); got != tt.want {
+			t.Errorf("Params() = %q, want %q", got, tt.want)
+		}
+	}
+}
+
+func TestIntegrityLoadRequestLayout(t *testing.T) {
+	table := IntegrityTable{Length: 1896, BackendDevice: "7:0", BackendOffset: 32768, TagBytes: 32, BlockSize: 512, FixPadding: true}
+	buf, err := integrityLoadRequest("vol_dif", table)
+	if err != nil {
+		t.Fatalf("integrityLoadRequest: %v", err)
+	}
+	if len(buf)%8 != 0 || len(buf) <= unix.SizeofDmIoctl+unix.SizeofDmTargetSpec {
+		t.Fatalf("request is %d bytes", len(buf))
+	}
+	le := binary.LittleEndian
+	if got := le.Uint32(buf[12:]); got != uint32(len(buf)) {
+		t.Errorf("data_size = %d, want %d", got, len(buf))
+	}
+	if got := le.Uint32(buf[16:]); got != unix.SizeofDmIoctl {
+		t.Errorf("data_start = %d, want %d", got, unix.SizeofDmIoctl)
+	}
+	if got := le.Uint32(buf[20:]); got != 1 {
+		t.Errorf("target_count = %d, want 1", got)
+	}
+	if name := string(buf[48 : 48+len("vol_dif")+1]); name != "vol_dif\x00" {
+		t.Errorf("name = %q", name)
+	}
+	spec := buf[unix.SizeofDmIoctl:]
+	if got := le.Uint64(spec[8:]); got != 1896 {
+		t.Errorf("length = %d sectors, want 1896", got)
+	}
+	if typ := string(spec[24:34]); typ != "integrity\x00" {
+		t.Errorf("target type = %q", typ)
+	}
+	params := string(spec[unix.SizeofDmTargetSpec:])
+	if want := table.Params() + "\x00"; !strings.HasPrefix(params, want) || strings.Trim(params[len(want):], "\x00") != "" {
+		t.Errorf("params = %q, want %q NUL-padded", params, want)
+	}
+
+	if _, err := integrityLoadRequest(strings.Repeat("n", 128), table); !errors.Is(err, ErrNameTooLong) {
+		t.Errorf("a 128-byte name = %v, want ErrNameTooLong", err)
+	}
+	if _, err := integrityLoadRequest("vol_dif", IntegrityTable{BackendDevice: "7:0"}); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Errorf("a zero length = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := integrityLoadRequest("vol_dif", IntegrityTable{Length: 8, BackendDevice: "7:0\x00"}); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Errorf("a NUL in the parameters = %v, want ErrInvalidArgument", err)
 	}
 }
