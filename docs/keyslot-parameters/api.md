@@ -25,6 +25,9 @@ keyslot, as cryptsetup's `--keyslot-cipher` and `--keyslot-key-size`.
 
 ## Migration digest
 
+This section documents existing behaviour: `MigrateToFIPS` already took the
+digest hash from `MigrateParams.KDF`; this row adds tests of it, not code.
+
 | Field | On | Zero value |
 | --- | --- | --- |
 | `KDF.Hash crypto.Hash` | `MigrateParams` | SHA-256 |
@@ -47,4 +50,8 @@ both directions against cryptsetup:
   passes `cryptsetup open --test-passphrase`, and `luksDump` shows the cipher.
 - `TestMigrationDigestParameter`: `MigrateToFIPS` with `KDF.Hash` SHA-512
   rewrites a PBKDF2-SHA1 volume's digest as `pbkdf2`/`sha512`, and cryptsetup
-  still opens the volume.
+  still opens the volume. The fixture is a cryptsetup volume at its defaults
+  whose digest 0 the test rewrites as PBKDF2-SHA1, so it needs no SHA-1
+  support from the host's cryptsetup. The unit test
+  `TestMigrateToFIPSRewritesTheDigestAtTheRequestedHash` asserts the same
+  without a device.
