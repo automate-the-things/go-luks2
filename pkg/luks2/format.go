@@ -39,6 +39,17 @@ var formatCiphers = map[string][]int{
 // validateFormatChoices refuses a cipher combination outside formatCiphers and
 // a label or subsystem that does not fit its header field. Empty values are
 // judged as the defaults Format substitutes for them.
+// areaKeyBytes is the key size of keyslot 0's area cipher (AES-XTS). It
+// matches the volume key for a plain segment. An authenticated segment's
+// volume key (cipher key plus integrity key) is no AES-XTS key size, so the
+// area takes a 512-bit key, as cryptsetup's luksFormat --integrity writes.
+func areaKeyBytes(opts formatOptionsForTest, masterKeySize int) int {
+	if opts.Integrity != "" {
+		return maxKeySize / 8
+	}
+	return masterKeySize
+}
+
 func validateFormatChoices(opts formatOptionsForTest) error {
 	cipher, mode, keySize := opts.Cipher, opts.CipherMode, opts.KeySize
 	if cipher == "" {
@@ -51,7 +62,10 @@ func validateFormatChoices(opts formatOptionsForTest) error {
 		keySize = DefaultKeySize
 	}
 	spec := cipher + "-" + mode
-	if sizes, ok := formatCiphers[spec]; !ok || !slices.Contains(sizes, keySize) {
+	// An authenticated segment's cipher and combined key were admitted by
+	// integrity.Select (FormatParams.validateWith); formatCiphers lists the
+	// plain segments only.
+	if sizes, ok := formatCiphers[spec]; opts.Integrity == "" && (!ok || !slices.Contains(sizes, keySize)) {
 		return &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
 			"%s with a %d-bit key; Format writes aes-xts-plain64 (256 or 512 bits) and aes-cbc-essiv:sha256 (256 bits)", spec, keySize)}
 	}
@@ -206,7 +220,7 @@ func formatCore(ctx context.Context, f *os.File, device string, opts, kdfOpts fo
 	// Derive key from passphrase. The passphrase is the caller's memory and
 	// stays that way -- see deriveKeyEnclave -- but what is derived from it is
 	// held locked from here on.
-	passphraseKey, err := deriveAreaKey(kdf, masterKeySize)
+	passphraseKey, err := deriveAreaKey(kdf, areaKeyBytes(opts, masterKeySize))
 	if err != nil {
 		return err
 	}
@@ -599,7 +613,7 @@ func createMetadata(kdf, digestKDF *header.KDF, digestValue string, opts formatO
 		KeySize: masterKeySize,
 		Area: &header.KeyslotArea{
 			Type:    "raw",
-			KeySize: masterKeySize,
+			KeySize: areaKeyBytes(opts, masterKeySize),
 			Offset:  formatSize(int64(keyslotOffset)),
 			Size:    formatSize(int64(keyslot0Size)),
 			// The keyslot area cipher is areacipher.Default (AES-XTS), not the data cipher.
