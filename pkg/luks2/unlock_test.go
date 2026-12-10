@@ -50,16 +50,16 @@ func TestActivationSegmentAdmitsSupportedIntegrity(t *testing.T) {
 		want       error // nil: admitted
 	}{
 		{"plain segment", "aes-xts-plain64", "", 64, true, nil},
-		{"hmac-sha256 64-byte key", "aes-xts-plain64", hmac256, 64, false, nil},
-		{"hmac-sha256 96-byte key", "aes-xts-plain64", hmac256, 96, false, nil},
+		{"hmac-sha256 64-byte key", DefaultCipher, hmac256, 64, false, nil},
+		{"hmac-sha256 96-byte key", DefaultCipher, hmac256, 96, false, nil},
 		{"hmac-sha256 in FIPS mode", "aes-xts-plain64", hmac256, 96, true, nil},
 		{"aead", "aes-gcm-random", aead, 32, false, nil},
 		{"aead in FIPS mode", "aes-gcm-random", aead, 32, true, ErrFIPSNotApproved},
 		{"journal encryption", "aes-xts-plain64", `{"type":"hmac(sha256)","journal_encryption":"cbc(aes)","journal_integrity":"none"}`, 64, false, ErrUnsupported},
 		{"journal integrity", "aes-xts-plain64", `{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"hmac(sha256)"}`, 64, false, ErrUnsupported},
 		{"unknown type", "aes-xts-plain64", `{"type":"crc32c","journal_encryption":"none","journal_integrity":"none"}`, 64, false, ErrUnsupported},
-		{"key size mismatch", "aes-xts-plain64", hmac256, 80, false, ErrUnsupported},
-		{"no keyslot records a size", "aes-xts-plain64", hmac256, 0, false, ErrUnsupported},
+		{"key size mismatch", DefaultCipher, hmac256, 80, false, ErrUnsupported},
+		{"no keyslot records a size", DefaultCipher, hmac256, 0, false, ErrUnsupported},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

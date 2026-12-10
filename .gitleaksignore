@@ -1,0 +1,10 @@
+# False positives of the generic-api-key rule in earlier commits of the
+# integrity row: each is the public cipher name "aes-xts-plain64" in a test
+# table row whose name ends in "key". No secret; the tip names the cipher
+# through a constant instead.
+70c97c8b401f38f693a7d4db154746b585df00e9:pkg/luks2/unlock_test.go:generic-api-key:53
+70c97c8b401f38f693a7d4db154746b585df00e9:pkg/luks2/unlock_test.go:generic-api-key:54
+70c97c8b401f38f693a7d4db154746b585df00e9:pkg/luks2/unlock_test.go:generic-api-key:61
+70c97c8b401f38f693a7d4db154746b585df00e9:pkg/luks2/unlock_test.go:generic-api-key:62
+bfb77a6ff1376ba8734103d744a4c9273b637592:internal/integrity/integrity_test.go:generic-api-key:130
+bfb77a6ff1376ba8734103d744a4c9273b637592:internal/integrity/integrity_test.go:generic-api-key:131
