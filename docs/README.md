@@ -30,6 +30,7 @@ feature table every folder below is a row of, interfaces and release criteria.
 | [cryptsetup-interop](cryptsetup-interop/) | Compatibility policy, the two-way interop matrix |
 | [public-surface-stability](public-surface-stability/) | Every public surface with its version (the `pkg/` packages, the `luks2` verbs, the token types written), the stability rule and the exported-API gate |
 | [release](release/) | Publishing to the public mirror: what the archive export strips and the releasability rule (one reference page) |
+| [keyslot-parameters](keyslot-parameters/) | Keyslot cipher and digest as LUKS2 format parameters (planned) |
 
 [reference/](reference/README.md) is not a feature folder: it holds the
 standards the code implements, copied from their publishers where the licence
