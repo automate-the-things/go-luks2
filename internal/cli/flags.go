@@ -5,6 +5,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -63,9 +64,49 @@ func (f *flags) Bool(name string) *bool {
 	return &v
 }
 
+// declaredFlag is one flag a command declares: its name, its kind (string,
+// int or bool) and, for a string or int, its default value.
+type declaredFlag struct {
+	name string
+	kind string
+	def  string
+}
+
+// flagCapture is a test seam. When it is set, parse hands it every flag the
+// command declared and returns errFlagsCaptured before it consumes any
+// argument, so a test can list a command's flags without running it. It is
+// nil in production.
+var flagCapture func([]declaredFlag)
+
+// errFlagsCaptured is what parse returns when flagCapture is set.
+var errFlagsCaptured = errors.New("flags captured")
+
+// declared lists the flags of f in declaration order.
+func (f *flags) declared() []declaredFlag {
+	out := make([]declaredFlag, 0, len(f.order))
+	for _, name := range f.order {
+		d := declaredFlag{name: name}
+		switch {
+		case f.strings[name] != nil:
+			d.kind, d.def = "string", *f.strings[name]
+		case f.ints[name] != nil:
+			d.kind, d.def = "int", strconv.Itoa(*f.ints[name])
+		case f.bools[name] != nil:
+			d.kind = "bool"
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
 // parse consumes the declared flags out of args, wherever they appear, and
 // returns the remaining positional arguments in order.
 func (f *flags) parse(args []string) ([]string, error) {
+	if flagCapture != nil {
+		flagCapture(f.declared())
+		return nil, errFlagsCaptured
+	}
+
 	var positional []string
 
 	for i := 0; i < len(args); i++ {
