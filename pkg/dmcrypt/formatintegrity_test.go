@@ -80,7 +80,14 @@ func TestFormatIntegrityTargetFormatsThenWipesThenTearsDown(t *testing.T) {
 	if err := formatIntegrityTarget(context.Background(), "/dev/vol", "0011", integrityTestTarget(), testKey(t, make([]byte, 64))); err != nil {
 		t.Fatalf("formatIntegrityTarget = %v", err)
 	}
-	tmp := "temporary-luks2-" + strconv.Itoa(os.Getpid())
+	// The temporary name is the pid plus a random part; take it from the
+	// first create step and check its shape.
+	tmp := "temporary-luks2-" + strconv.Itoa(os.Getpid()) + "-"
+	if len(s.steps) > 1 {
+		if dif, ok := strings.CutPrefix(s.steps[1], "create "); ok && strings.HasPrefix(dif, tmp) && len(dif) == len(tmp)+8+len("_dif") {
+			tmp = strings.TrimSuffix(dif, "_dif")
+		}
+	}
 	want := []string{
 		"zero superblock",
 		"create " + tmp + "_dif", "integrity table " + tmp + "_dif", "remove " + tmp + "_dif",
@@ -182,7 +189,7 @@ func TestWipeDeviceZeroesEveryByteAndHonoursCtx(t *testing.T) {
 	if err := wipeDevice(context.Background(), path); err != nil {
 		t.Fatalf("wipeDevice = %v", err)
 	}
-	got, err := os.ReadFile(path) // #nosec G304 -- under t.TempDir()
+	got, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		t.Fatal(err)
 	}
