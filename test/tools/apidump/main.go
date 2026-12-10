@@ -9,6 +9,13 @@
 //	apidump check <baseline> <dispositions>   fail unless every baseline identifier has exactly one disposition
 //	apidump honor <baseline> <dispositions> <dir>        fail unless dir's API honors every disposition
 //	apidump documented <exceptions> <docs> <pkg-root>    fail unless every export under pkg-root is named in a feature doc
+//	apidump surface <listing-dir> <pkg-root>             fail unless every package under pkg-root matches its listing exactly
+//
+// surface/ holds the current exported API of every pkg/ package, one listing
+// per package (luks2.tsv, wipe.tsv, ...). The surface check fails on a removed
+// export (an incompatible change) and on an unrecorded addition; make
+// api-baseline rewrites the listings after a deliberate change. It also runs
+// as a unit test of this package.
 //
 // baseline/ holds the API as released in 0.5.0-alpha (luks2.tsv,
 // cmd-luks2.tsv) and the redesign's disposition of every pkg/luks2 identifier
@@ -28,7 +35,8 @@ const usage = `usage:
   apidump diff <baseline> <dir>
   apidump check <baseline> <dispositions>
   apidump honor <baseline> <dispositions> <dir>
-  apidump documented <exceptions> <docs> <pkg-root>`
+  apidump documented <exceptions> <docs> <pkg-root>
+  apidump surface <listing-dir> <pkg-root>`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -55,6 +63,7 @@ var commands = map[string]struct {
 	"honor": {3, honorCommand},
 
 	"documented": {3, documentedCommand},
+	"surface":    {2, surfaceCommand},
 }
 
 func dispatch(args []string, stdout io.Writer) error {
@@ -155,5 +164,21 @@ func documentedCommand(operands []string, stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "every export under %s is named in a feature doc under %s, or excepted in %s\n", operands[2], operands[1], operands[0])
+	return nil
+}
+
+func surfaceCommand(operands []string, stdout io.Writer) error {
+	listings, err := ReadSurface(operands[0])
+	if err != nil {
+		return err
+	}
+	apis, err := DumpTree(operands[1])
+	if err != nil {
+		return err
+	}
+	if err := CheckSurface(apis, listings); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "%d packages under %s match their listings in %s\n", len(apis), operands[1], operands[0])
 	return nil
 }
