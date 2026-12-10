@@ -79,6 +79,10 @@ const (
 	// integrationImageMQSkip skips integration-image on a merge_group run
 	// only when a pull_request run proved both it and integration.
 	integrationImageMQSkip = " && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,'))"
+	// takesIntegrationImage are integration's and soak's terms (ci-template
+	// v1.85.0, from the go-enclave canary): integration-image ran past a
+	// skipped toolchain job, so they name its success with a status function.
+	takesIntegrationImage = " && !" + cancelFunc + " && needs.preflight.result == 'success' && needs.integration-image.result == 'success'"
 	// coverageNeedsTerms are integration-coverage's own: it merges Race's
 	// and the shards' profiles, so it runs only on both successes.
 	coverageNeedsTerms = " && needs.test-race.result == 'success' && needs.integration.result == 'success'"
@@ -101,6 +105,14 @@ func tierCondOf(t *testing.T, id, text string) string {
 		cond = strings.Replace(cond, integrationImageMQSkip, "", 1)
 	} else if contains(mqProofJobs, id) {
 		cond = strings.Replace(cond, mqSkipTerm(id), "", 1)
+	}
+	if id == "integration" || id == "soak" {
+		// They take the integration image, which ran past a skipped
+		// toolchain job; without a status function Actions skips them.
+		if strings.Count(cond, takesIntegrationImage) != 1 {
+			t.Errorf("job %s lacks %q", id, takesIntegrationImage)
+		}
+		cond = strings.Replace(cond, takesIntegrationImage, "", 1)
 	}
 	if id == "integration-coverage" {
 		// The handover terms' status function would run it after a skipped
