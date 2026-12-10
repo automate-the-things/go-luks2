@@ -57,6 +57,10 @@ type ReencryptProgress struct {
 	Done, Total uint64
 }
 
+// reencryptTestMaxHotzone caps the hot zone of Reencrypt and
+// ResumeReencrypt in bytes; 0 (always, outside tests) leaves cryptsetup's caps.
+var reencryptTestMaxHotzone uint64
+
 // reencryptRebind is one old keyslot to rebind and its passphrase.
 type reencryptRebind struct {
 	slot string
@@ -103,8 +107,8 @@ func reencryptCipherChoice(cur string, curKeyBits int, p ReencryptParams) (strin
 	}
 	if bits == 0 {
 		bits = curKeyBits
-		if p.Cipher != "" && p.Cipher != cur {
-			bits = formatCiphers[cipher][0]
+		if sizes := formatCiphers[cipher]; p.Cipher != "" && p.Cipher != cur && len(sizes) > 0 {
+			bits = sizes[0]
 		}
 	}
 	if sizes, ok := formatCiphers[cipher]; !ok || !slices.Contains(sizes, bits) {
@@ -156,6 +160,9 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
+	if _, in, err := m.ReencryptState(); err != nil || in {
+		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "the volume is already in reencryption; use ResumeReencrypt", Err: err})
+	}
 	if len(m.Segments) != 1 {
 		return nil, errAt(op, v.path, reencryptUnsupported("a header with %d segments; reencryption starts from one", len(m.Segments)))
 	}
@@ -163,9 +170,6 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	var segID string
 	for id, s := range m.Segments {
 		seg, segID = s, id
-	}
-	if _, in, err := m.ReencryptState(); err != nil || in {
-		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "the volume is already in reencryption; use ResumeReencrypt", Err: err})
 	}
 
 	oldKey, err := cloneKeyEnclave(op, v, key)
@@ -215,7 +219,7 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}
-	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress}); err != nil {
+	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone}); err != nil {
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}
@@ -353,7 +357,7 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 		}
 		return nil, errAt(op, v.path, err)
 	}
-	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress}); err != nil {
+	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone}); err != nil {
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}
