@@ -149,6 +149,34 @@ Each guard fails the build on an incompatible change.
   changes them with the other (see
   [cryptsetup-interop](../cryptsetup-interop/architecture.md)). It runs in the
   integration container.
-- **Not yet built** (the row stays `planned` until they are): golden headers
-  written by earlier releases that the current code must open, and the
-  upgrade-from-the-previous-release test.
+- **Golden volumes from earlier releases.** `pkg/luks2/testdata/releases/`
+  holds, per release, `<tag>.img.gz.b64` (the volume, gzip then base64, so
+  the tree carries no binary) and `<tag>.json` (the binary-header fields and
+  the JSON metadata exactly as that release wrote them, and the commit it was
+  written from). The release's own code wrote each one:
+  `test/tools/releaseimage/main.go` formats a 17 MiB file volume (PBKDF2-SHA256,
+  aes-xts-plain64, so it opens in FIPS mode) with two passphrase keyslots and
+  a `systemd-recovery` token, and zeroes the unused keyslots area so the
+  image compresses. `TestReleaseImageOpens` opens each image, compares the
+  header with the sidecar (identity, sequence id, keyslots, digests,
+  segments, token types and the whole JSON metadata) and unlocks both
+  keyslots, which verifies the recovered volume key against the digest.
+  Covered: `v1.0.3-rc.1` and `v1.0.3-alpha`.
+- **The upgrade from the previous release.** `TestUpgradeFromPreviousRelease`
+  takes the newest image (the first entry of `releaseImages`), rewrites it
+  with the current code (`AddKeyslot`, then `SetToken`), reopens it and
+  requires both header copies to agree, the sequence id to have moved on,
+  every JSON member the release wrote to keep its value (only the digest's
+  keyslot list may grow) and the old keyslots to still unlock. Both tests run
+  in `go test ./...` and in `make api-diff`, with no root and no device.
+
+  To add the next release, run `make release-images TAG=<tag>` (add
+  `REV=<commit>` when the tag is not in the clone). The target checks the tag
+  out in a temporary worktree, copies the generator in and runs it there
+  offline; when the release's `go.mod` names a module version the cache
+  lacks, it requires this tree's direct-dependency versions inside the
+  worktree only. Then put the tag first in `releaseImages`
+  (`pkg/luks2/releaseimage_test.go`) and commit the two files. A release whose
+  image cannot be written keeps its entry with `skip` set to the reason.
+  The current two images were written from their release preparation commits
+  (`source_rev` in each sidecar), as the tags were not in the clone.
