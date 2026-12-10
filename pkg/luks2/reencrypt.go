@@ -34,7 +34,10 @@ const (
 	// reencryptMaxHotzoneLength is LUKS2_REENCRYPT_MAX_HOTZONE_LENGTH, the
 	// hard cap reencrypt_length puts on a hot zone.
 	reencryptMaxHotzoneLength = 1 << 30
-	// reencryptDataCipher is the one data cipher this slice rewrites.
+	// reencryptNoneHotzoneLength is the hot zone under none resilience,
+	// which no keyslot area bounds; it bounds the memory of one zone.
+	reencryptNoneHotzoneLength = 32 << 20
+	// reencryptDataCipher is the default data cipher of a rotation's tests.
 	reencryptDataCipher = "aes-xts-plain64"
 	// reencryptIVUnit is the unit plain64 counts in: the 512-byte sector.
 	reencryptIVUnit = 512
@@ -76,17 +79,20 @@ func checkReencryptSupported(k header.ReencryptKeyslot, newEncryption string) er
 	if k.Direction != header.ReencryptDirectionForward {
 		return reencryptUnsupported("%s reencryption is not supported; only forward is", k.Direction)
 	}
-	if k.Resilience != header.ReencryptResilienceChecksum {
-		return reencryptUnsupported("%s resilience is not supported; only checksum is", k.Resilience)
+	switch k.Resilience {
+	case header.ReencryptResilienceChecksum:
+		if _, err := reencryptChecksumHash(k.Hash); err != nil {
+			return err
+		}
+		if k.SectorSize < reencryptIVUnit || k.SectorSize&(k.SectorSize-1) != 0 {
+			return reencryptUnsupported("checksum sector size %d is not supported", k.SectorSize)
+		}
+	case header.ReencryptResilienceJournal, header.ReencryptResilienceNone:
+	default:
+		return reencryptUnsupported("%s resilience is not supported; only checksum, journal and none are", k.Resilience)
 	}
-	if _, err := reencryptChecksumHash(k.Hash); err != nil {
-		return err
-	}
-	if k.SectorSize < reencryptIVUnit || k.SectorSize&(k.SectorSize-1) != 0 {
-		return reencryptUnsupported("checksum sector size %d is not supported", k.SectorSize)
-	}
-	if newEncryption != reencryptDataCipher {
-		return reencryptUnsupported("data cipher %q is not supported for reencryption; only %s is", newEncryption, reencryptDataCipher)
+	if _, ok := formatCiphers[newEncryption]; !ok {
+		return reencryptUnsupported("data cipher %q is not supported for reencryption; only aes-xts-plain64 and aes-cbc-essiv:sha256 are", newEncryption)
 	}
 	return nil
 }
@@ -105,8 +111,8 @@ func reencryptSideOf(m *header.Metadata, id string, sys volumeSys) (reencryptSid
 	if seg == nil {
 		return reencryptSide{}, &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("segment %q is missing", id)}
 	}
-	if seg.Type != "crypt" || seg.Encryption != reencryptDataCipher {
-		return reencryptSide{}, reencryptUnsupported("segment %s is %s %q; only crypt %s is supported for reencryption", id, seg.Type, seg.Encryption, reencryptDataCipher)
+	if _, ok := formatCiphers[seg.Encryption]; seg.Type != "crypt" || !ok {
+		return reencryptSide{}, reencryptUnsupported("segment %s is %s %q; only crypt aes-xts-plain64 or aes-cbc-essiv:sha256 is supported for reencryption", id, seg.Type, seg.Encryption)
 	}
 	transform, ok := areacipher.Parse(seg.Encryption)
 	if !ok {
@@ -431,6 +437,8 @@ type reencryptRunner struct {
 	sum            func() hash.Hash
 	block          uint64
 	zone           uint64
+	resilience     string
+	areaSize       uint64
 	dataSize       uint64
 }
 
@@ -512,8 +520,11 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 	if err := reencryptDigestVerify(m, state, oldKey, newKey, dev.sys); err != nil {
 		return nil, err
 	}
-	if r.sum, err = reencryptChecksumHash(state.Keyslot.Hash); err != nil {
-		return nil, err
+	r.resilience = state.Keyslot.Resilience
+	if r.resilience == header.ReencryptResilienceChecksum {
+		if r.sum, err = reencryptChecksumHash(state.Keyslot.Hash); err != nil {
+			return nil, err
+		}
 	}
 
 	area := m.Keyslots[state.KeyslotID].Area
@@ -542,19 +553,33 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 		r.dataSize = uint64(size) // #nosec G115 -- parseSize refuses negatives
 	}
 
-	// reencrypt_length for checksum resilience: one hash per checksum block
-	// fits the area, capped at LUKS2_REENCRYPT_MAX_HOTZONE_LENGTH and the
-	// caller's maximum, and aligned to reencrypt_get_alignment.
+	// reencrypt_length: for checksum one hash per checksum block fits the
+	// area; for journal the area holds the whole zone; for none the zone is
+	// the maximum hot zone. Each is capped at
+	// LUKS2_REENCRYPT_MAX_HOTZONE_LENGTH and the caller's maximum, and
+	// aligned to reencrypt_get_alignment.
 	alignment := uint64(max(r.old.sectorSize, r.new.sectorSize)) // #nosec G115 -- validated sector sizes
-	alignment = max(alignment, r.block)
-	zone := uint64(areaSize) / uint64(r.sum().Size()) * r.block // #nosec G115 -- parseSize refuses negatives
+	var zone uint64
+	switch r.resilience {
+	case header.ReencryptResilienceChecksum:
+		alignment = max(alignment, r.block)
+		zone = uint64(areaSize) / uint64(r.sum().Size()) * r.block // #nosec G115 -- parseSize refuses negatives
+	case header.ReencryptResilienceJournal:
+		zone = uint64(areaSize) // #nosec G115 -- parseSize refuses negatives
+	default:
+		zone = reencryptNoneHotzoneLength
+	}
+	r.areaSize = uint64(areaSize) // #nosec G115 -- parseSize refuses negatives
+	if r.block == 0 {
+		r.block = alignment
+	}
 	zone = min(zone, reencryptMaxHotzoneLength)
 	if opts.maxHotzone != 0 {
 		zone = min(zone, opts.maxHotzone)
 	}
 	zone -= zone % alignment
 	if zone == 0 {
-		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "the reencrypt keyslot area is too small for one checksum block"}
+		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "the reencrypt keyslot area is too small for one hot zone block"}
 	}
 	r.zone = zone
 	return r, nil
@@ -620,12 +645,26 @@ func (r *reencryptRunner) step(ctx context.Context, offset, length uint64) error
 	if err != nil {
 		return err
 	}
-	sums := r.checksums(buf)
-	if err := r.dev.writeArea(ctx, "store the hot zone checksums", r.areaOffset, sums, int64(len(sums))); err != nil {
-		return err
+	// reencrypt_hotzone_protect_final: checksum stores one hash per block
+	// of the old ciphertext, journal the old ciphertext itself, none
+	// nothing. With none the hot zone is not committed either
+	// (reencrypt_assign_segments with commit off), so a crash inside the
+	// zone loses it, as cryptsetup documents.
+	switch r.resilience {
+	case header.ReencryptResilienceChecksum:
+		sums := r.checksums(buf)
+		if err := r.dev.writeArea(ctx, "store the hot zone checksums", r.areaOffset, sums, int64(len(sums))); err != nil {
+			return err
+		}
+	case header.ReencryptResilienceJournal:
+		if err := r.dev.writeArea(ctx, "store the hot zone journal", r.areaOffset, buf, int64(len(buf))); err != nil { // #nosec G115 -- a hot zone length
+			return err
+		}
 	}
-	if err := r.checkpoint(ctx, offset, length, "write the hot zone header"); err != nil {
-		return err
+	if r.resilience != header.ReencryptResilienceNone {
+		if err := r.checkpoint(ctx, offset, length, "write the hot zone header"); err != nil {
+			return err
+		}
 	}
 	if err := r.old.crypt(r.oldKey, buf, offset, true); err != nil {
 		return err
@@ -646,6 +685,13 @@ func (r *reencryptRunner) step(ctx context.Context, offset, length uint64) error
 func (r *reencryptRunner) recoverZone(ctx context.Context, zone header.ReencryptRange) error {
 	if zone.Length == 0 || zone.Length%r.block != 0 {
 		return &errs.Error{Kind: ErrInvalidHeader, Detail: "the hot zone is not a whole number of checksum blocks"}
+	}
+	switch r.resilience {
+	case header.ReencryptResilienceJournal:
+		return r.recoverJournal(ctx, zone)
+	case header.ReencryptResilienceNone:
+		// reencrypt_recover_segment has no recovery for REENC_PROTECTION_NONE.
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: "a hot zone under none resilience cannot be recovered"}
 	}
 	hashSize := uint64(r.sum().Size()) // #nosec G115 -- a hash size
 	stored := make([]byte, zone.Length/r.block*hashSize)
@@ -669,6 +715,26 @@ func (r *reencryptRunner) recoverZone(ctx context.Context, zone header.Reencrypt
 		if err != nil {
 			return err
 		}
+	}
+	if err := r.new.crypt(r.newKey, buf, zone.Offset, false); err != nil {
+		return err
+	}
+	return r.writeData(ctx, zone.Offset, buf, "write the recovered hot zone")
+}
+
+// recoverJournal is the journal case of reencrypt_recover_segment: the area
+// holds the old ciphertext of the whole hot zone, which is decrypted with the
+// old key at the zone's own IVs, encrypted with the new key and written back.
+func (r *reencryptRunner) recoverJournal(ctx context.Context, zone header.ReencryptRange) error {
+	if zone.Length > r.areaSize {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: "the journal hot zone is larger than the journal"}
+	}
+	buf := make([]byte, zone.Length)
+	if _, err := r.dev.reader().ReadAt(buf, r.areaOffset); err != nil {
+		return &errs.Error{Kind: ErrIO, Detail: "failed to read the hot zone journal", Err: err}
+	}
+	if err := r.old.crypt(r.oldKey, buf, zone.Offset, true); err != nil {
+		return err
 	}
 	if err := r.new.crypt(r.newKey, buf, zone.Offset, false); err != nil {
 		return err
