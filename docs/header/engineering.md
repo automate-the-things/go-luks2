@@ -87,6 +87,43 @@ header-wide structure check, so a read is never stricter than cryptsetup's.
 requirement is declared. Every write still refuses such a header with
 `ErrUnsupportedRequirement`.
 
+### Segment member presence
+
+cryptsetup writes a `linear` segment with `type`, `offset`, `size` and any
+`flags`, and no `iv_tweak`, `encryption` or `sector_size`
+(`json_segment_create_linear`). `Segment` records, in an unexported field,
+which of those three members a non-crypt segment was read without, and
+re-encodes it with exactly the members it was read with. `crypt`, `hw-opal`
+and `hw-opal-crypt` segments always write all three, as before. A segment
+whose type changes to one of those writes them all.
+
+### Progress and checkpoints
+
+`ReencryptState.Progress` and `ReencryptSegmentsAt` work in logical data
+offsets: each regular (non-backup) segment starts where the one before it
+ends. Each rule follows a function in cryptsetup's `luks2_reencrypt.c`.
+
+| Rule | Error | cryptsetup |
+|---|---|---|
+| The hot zone is the segment flagged `in-reencryption`, at its offset less the new data offset (the `backup-final` segment's offset); at most one is hot | `ErrInvalidHeader` | `reencrypt_offset`, `LUKS2_reencrypt_data_offset` |
+| With no hot zone, a forward run has one segment, or two whose first is done; a backward run one, or two whose second is done; more is refused | `ErrInvalidHeader` | `reencrypt_offset_forward`, `reencrypt_offset_backward` |
+| A lone segment is done when it is on the final side: crypt for `encrypt`, linear for `decrypt`, named by the new digest for `reencrypt` | — | `reencrypt_assign_segments` |
+| With a moved segment, linear segments are the old side of an encryption | — | `reencrypt_offset_backward_moved` |
+| The table is fixed-length when no regular segment is `dynamic`; the data size is then the recorded one | `ErrInvalidHeader` | `LUKS2_get_data_size` |
+| A zone is aligned to the larger sector size of the two sides (linear counts as 512) or the checksum block, except the last zone's end at the device end | `ErrInvalidHeader` | `reencrypt_get_alignment` |
+| A zone lies within the data and never steps back over data done | `ErrInvalidHeader` | `reencrypt_offset`, `reencrypt_next_hotzone` |
+| The hot table: done part, hot segment, remaining part | — | `reencrypt_make_hot_segments_forward`, `reencrypt_make_hot_segments_backward` |
+| The table between zones: done part and remaining part; a backward run cuts segment 0 short for its old part | — | `reencrypt_make_post_segments_forward`, `reencrypt_make_post_segments_backward` |
+| New, old and hot segments: crypt in the new or old cipher and sector size, iv_tweak the logical offset in 512-byte sectors, or linear | — | `reencrypt_make_segment_new`, `reencrypt_make_segment_old`, `reencrypt_make_segment_reencrypt` |
+| An encryption whose data shift moved a segment shrinks the last linear segment under the hot zone; between zones the table is known only at the run's own boundary | `ErrInvalidHeader` | `reencrypt_make_hot_segments_encrypt_shift`, `_enc_create_segments_shift_after` |
+| Backup segments follow at the first free ids: previous, final, moved | — | `reencrypt_assign_segments_simple` |
+
+`ReencryptSegmentsAt` takes the data size cryptsetup reads from the device
+(`rh->device_size`), since a dynamic table does not record it. It assigns no
+digests, and a decryption with a moved segment is not modeled
+(`ErrInvalidArgument`). The device's own block size, which
+`reencrypt_get_alignment` also takes, is not known from the header.
+
 ## Error semantics
 
 | Error | Meaning |

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -406,5 +407,379 @@ func TestSortedNumericIDs(t *testing.T) {
 	want := []string{"1", "2", "10", "a", "x"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("sortedNumericIDs = %v, want %v", got, want)
+	}
+}
+
+// reencryptDataSize is the data the fixtures cover: a 64 MiB image whose
+// data starts at 16 MiB.
+const reencryptDataSize = 50331648
+
+// segmentsJSON encodes a segment table as the header writes it.
+func segmentsJSON(t *testing.T, segs map[string]*Segment) string {
+	t.Helper()
+	out, err := json.Marshal(segs)
+	if err != nil {
+		t.Fatalf("encode segments: %v", err)
+	}
+	return string(out)
+}
+
+// reencryptStateOf reads the fixture's reencryption state.
+func reencryptStateOf(t *testing.T, m *Metadata) *ReencryptState {
+	t.Helper()
+	s, ok, err := m.ReencryptState()
+	if err != nil || !ok {
+		t.Fatalf("ReencryptState: ok=%v err=%v", ok, err)
+	}
+	return s
+}
+
+// checkpointOf is the checkpoint a Progress stands at.
+func checkpointOf(p ReencryptProgress, direction string, dataSize uint64) (uint64, uint64) {
+	if p.InHotzone {
+		return p.Hotzone.Offset, p.Hotzone.Length
+	}
+	if direction == ReencryptDirectionForward {
+		return p.Done.end(dataSize), 0
+	}
+	return p.Remaining.end(dataSize), 0
+}
+
+func TestReencryptProgressOfEachFixture(t *testing.T) {
+	dynamic := ReencryptRange{Dynamic: true}
+	tests := []struct {
+		name     string
+		fixture  string
+		dataSize uint64
+		want     ReencryptProgress
+	}{
+		{name: "reencrypt checksum forward", fixture: reencryptChecksumForward, dataSize: reencryptDataSize, want: ReencryptProgress{Remaining: dynamic}},
+		{name: "reencrypt journal forward", fixture: reencryptJournalForward, dataSize: reencryptDataSize, want: ReencryptProgress{Remaining: dynamic}},
+		{name: "reencrypt datashift backward", fixture: reencryptDatashiftBackward, dataSize: reencryptDataSize, want: ReencryptProgress{Remaining: dynamic}},
+		{name: "encrypt datashift moved", fixture: encryptDatashiftMoved, dataSize: 33554432, want: ReencryptProgress{
+			Remaining: ReencryptRange{Length: 33554432}, FixedLength: true,
+		}},
+		{name: "reencrypt journal backward", fixture: reencryptJournalBackward, dataSize: reencryptDataSize, want: ReencryptProgress{
+			Done:      ReencryptRange{Offset: 34103296, Dynamic: true},
+			Remaining: ReencryptRange{Length: 17874944},
+			Hotzone:   ReencryptRange{Offset: 17874944, Length: 16228352},
+			InHotzone: true,
+		}},
+		{name: "decrypt none backward", fixture: decryptNoneBackward, dataSize: reencryptDataSize, want: ReencryptProgress{Remaining: dynamic}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := parseReencryptFixture(t, tt.fixture)
+			s := reencryptStateOf(t, m)
+			p, err := s.Progress(m)
+			if err != nil {
+				t.Fatalf("Progress: %v", err)
+			}
+			if p != tt.want {
+				t.Fatalf("Progress = %+v, want %+v", p, tt.want)
+			}
+			// Recomputing the table at the fixture's own checkpoint gives
+			// the table cryptsetup wrote.
+			offset, length := checkpointOf(p, s.Keyslot.Direction, tt.dataSize)
+			got, err := ReencryptSegmentsAt(m, s, offset, length, tt.dataSize)
+			if err != nil {
+				t.Fatalf("ReencryptSegmentsAt(%d, %d): %v", offset, length, err)
+			}
+			if g, w := segmentsJSON(t, got), segmentsJSON(t, m.Segments); g != w {
+				t.Fatalf("ReencryptSegmentsAt(%d, %d)\n got %s\nwant %s", offset, length, g, w)
+			}
+		})
+	}
+}
+
+// linearize turns a segment into the linear one cryptsetup writes.
+func linearize(seg *Segment) {
+	seg.Type, seg.IVTweak, seg.Encryption, seg.SectorSize = "linear", "", "", 0
+	seg.absent = segmentMemberIVTweak | segmentMemberEncryption | segmentMemberSectorSize
+}
+
+// reencryptScenario is a forward journal fixture recast to a mode and
+// direction: encrypt starts from linear and decrypt ends in it.
+func reencryptScenario(t *testing.T, mode, direction string, fixed bool) (*Metadata, *ReencryptState) {
+	t.Helper()
+	m := parseReencryptFixture(t, reencryptJournalForward)
+	s := reencryptStateOf(t, m)
+	s.Keyslot.Mode, s.Keyslot.Direction = mode, direction
+	switch mode {
+	case ReencryptModeEncrypt:
+		linearize(m.Segments["0"])
+		linearize(m.Segments[s.BackupPrevious])
+	case ReencryptModeDecrypt:
+		linearize(m.Segments[s.BackupFinal])
+	}
+	if fixed {
+		m.Segments["0"].Size = strconv.FormatUint(reencryptDataSize, 10)
+	}
+	return m, s
+}
+
+// commitSegments makes a table the header's, as the run commits it, and
+// moves a lone segment's digest to the new side once the run is done.
+func commitSegments(m *Metadata, s *ReencryptState, segs map[string]*Segment, done bool) {
+	m.Segments = segs
+	s.BackupPrevious = segmentByFlag(m, SegmentFlagBackupPrevious)
+	s.BackupFinal = segmentByFlag(m, SegmentFlagBackupFinal)
+	s.BackupMoved = segmentByFlag(m, SegmentFlagBackupMoved)
+	if done && s.Keyslot.Mode == ReencryptModeReencrypt {
+		m.Digests[s.OldDigest].Segments = []string{s.BackupPrevious}
+		m.Digests[s.NewDigest].Segments = []string{"0", s.BackupFinal}
+	}
+}
+
+func TestReencryptSegmentsAtWalksAWholeRun(t *testing.T) {
+	const zone = 16777216
+	for _, mode := range []string{ReencryptModeReencrypt, ReencryptModeEncrypt, ReencryptModeDecrypt} {
+		for _, direction := range []string{ReencryptDirectionForward, ReencryptDirectionBackward} {
+			for _, fixed := range []bool{false, true} {
+				t.Run(mode+" "+direction+" fixed="+strconv.FormatBool(fixed), func(t *testing.T) {
+					m, s := reencryptScenario(t, mode, direction, fixed)
+					forward := direction == ReencryptDirectionForward
+					boundary := uint64(0)
+					if !forward {
+						boundary = reencryptDataSize
+					}
+					for step := 0; ; step++ {
+						p, err := s.Progress(m)
+						if err != nil {
+							t.Fatalf("step %d: Progress: %v", step, err)
+						}
+						if p.Complete {
+							if boundary != 0 && boundary != reencryptDataSize {
+								t.Fatalf("step %d: complete at %d", step, boundary)
+							}
+							break
+						}
+						if step > 10 {
+							t.Fatalf("the run does not end: %+v", p)
+						}
+						if got, _ := checkpointOf(p, direction, reencryptDataSize); got != boundary {
+							t.Fatalf("step %d: checkpoint %d, want %d (%+v)", step, got, boundary, p)
+						}
+						offset, length := boundary, uint64(zone)
+						if forward {
+							length = min(length, reencryptDataSize-offset)
+						} else {
+							length = min(length, boundary)
+							offset = boundary - length
+						}
+						hot, err := ReencryptSegmentsAt(m, s, offset, length, reencryptDataSize)
+						if err != nil {
+							t.Fatalf("step %d: hot table at %d+%d: %v", step, offset, length, err)
+						}
+						commitSegments(m, s, hot, false)
+						if p, err = s.Progress(m); err != nil || !p.InHotzone || p.Hotzone != (ReencryptRange{Offset: offset, Length: length}) {
+							t.Fatalf("step %d: hot Progress = %+v, %v", step, p, err)
+						}
+						// A resume rewrites the same hot table.
+						again, err := ReencryptSegmentsAt(m, s, offset, length, reencryptDataSize)
+						if err != nil || segmentsJSON(t, again) != segmentsJSON(t, hot) {
+							t.Fatalf("step %d: resumed hot table differs: %v", step, err)
+						}
+						if forward {
+							boundary = offset + length
+						} else {
+							boundary = offset
+						}
+						post, err := ReencryptSegmentsAt(m, s, boundary, 0, reencryptDataSize)
+						if err != nil {
+							t.Fatalf("step %d: post table at %d: %v", step, boundary, err)
+						}
+						commitSegments(m, s, post, (boundary == 0 && !forward) || (boundary == reencryptDataSize && forward))
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestReencryptSegmentsAtHotTables(t *testing.T) {
+	m, s := reencryptScenario(t, ReencryptModeEncrypt, ReencryptDirectionForward, false)
+	got, err := ReencryptSegmentsAt(m, s, 4096, 8192, reencryptDataSize)
+	if err != nil {
+		t.Fatalf("ReencryptSegmentsAt: %v", err)
+	}
+	want := `{"0":{"type":"crypt","offset":"16777216","size":"4096","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096},` +
+		`"1":{"type":"crypt","offset":"16781312","size":"8192","iv_tweak":"8","encryption":"aes-xts-plain64","sector_size":4096,"flags":["in-reencryption"]},` +
+		`"2":{"type":"linear","offset":"16789504","size":"dynamic"},` +
+		`"3":{"type":"linear","offset":"16777216","size":"dynamic","flags":["backup-previous"]},` +
+		`"4":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096,"flags":["backup-final"]}}`
+	if g := segmentsJSON(t, got); g != want {
+		t.Fatalf("encrypt forward hot table\n got %s\nwant %s", g, want)
+	}
+
+	m, s = reencryptScenario(t, ReencryptModeDecrypt, ReencryptDirectionBackward, true)
+	got, err = ReencryptSegmentsAt(m, s, reencryptDataSize-8192, 8192, reencryptDataSize)
+	if err != nil {
+		t.Fatalf("ReencryptSegmentsAt: %v", err)
+	}
+	want = `{"0":{"type":"crypt","offset":"16777216","size":"50323456","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096},` +
+		`"1":{"type":"linear","offset":"67100672","size":"8192","flags":["in-reencryption"]},` +
+		`"2":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096,"flags":["backup-previous"]},` +
+		`"3":{"type":"linear","offset":"16777216","size":"dynamic","flags":["backup-final"]}}`
+	if g := segmentsJSON(t, got); g != want {
+		t.Fatalf("decrypt backward hot table\n got %s\nwant %s", g, want)
+	}
+}
+
+func TestReencryptSegmentsAtMovedSegment(t *testing.T) {
+	const dataSize, shift = 33554432, 16777216
+	m := parseReencryptFixture(t, encryptDatashiftMoved)
+	s := reencryptStateOf(t, m)
+	for _, zone := range []uint64{shift, 0} {
+		hot, err := ReencryptSegmentsAt(m, s, zone, shift, dataSize)
+		if err != nil {
+			t.Fatalf("hot table at %d: %v", zone, err)
+		}
+		commitSegments(m, s, hot, false)
+		p, err := s.Progress(m)
+		if err != nil || p.Hotzone != (ReencryptRange{Offset: zone, Length: shift}) {
+			t.Fatalf("hot Progress at %d = %+v, %v", zone, p, err)
+		}
+		if again, err := ReencryptSegmentsAt(m, s, zone, shift, dataSize); err != nil || segmentsJSON(t, again) != segmentsJSON(t, hot) {
+			t.Fatalf("resumed hot table at %d differs: %v", zone, err)
+		}
+		if _, err := ReencryptSegmentsAt(m, s, zone+4096, shift-4096, dataSize); !errors.Is(err, errs.ErrInvalidHeader) {
+			t.Fatalf("another zone than the hot one: %v", err)
+		}
+		if _, err := ReencryptSegmentsAt(m, s, zone+4096, 0, dataSize); !errors.Is(err, errs.ErrInvalidHeader) {
+			t.Fatalf("a boundary off the hot zone: %v", err)
+		}
+		post, err := ReencryptSegmentsAt(m, s, zone, 0, dataSize)
+		if err != nil {
+			t.Fatalf("post table at %d: %v", zone, err)
+		}
+		commitSegments(m, s, post, false)
+		if p, err = s.Progress(m); err != nil || p.Done != (ReencryptRange{Offset: zone, Length: dataSize - zone, Dynamic: zone == 0}.normal()) {
+			t.Fatalf("post Progress at %d = %+v, %v", zone, p, err)
+		}
+		if p.Complete != (zone == 0) {
+			t.Fatalf("post Progress at %d: complete %v", zone, p.Complete)
+		}
+	}
+	want := `{"0":{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":512}`
+	if g := segmentsJSON(t, m.Segments); !strings.HasPrefix(g, want) {
+		t.Fatalf("final table %s", g)
+	}
+}
+
+// normal drops the length of a range that runs to the end.
+func (r ReencryptRange) normal() ReencryptRange {
+	if r.Dynamic {
+		r.Length = 0
+	}
+	return r
+}
+
+func TestReencryptSegmentsAtRefusesBadZones(t *testing.T) {
+	backward := func() (*Metadata, *ReencryptState) {
+		m := parseReencryptFixture(t, reencryptJournalBackward)
+		return m, reencryptStateOf(t, m)
+	}
+	forwardMidRun := func() (*Metadata, *ReencryptState) {
+		m, s := reencryptScenario(t, ReencryptModeReencrypt, ReencryptDirectionForward, false)
+		post, err := ReencryptSegmentsAt(m, s, 16777216, 0, reencryptDataSize)
+		if err != nil {
+			t.Fatalf("post table: %v", err)
+		}
+		commitSegments(m, s, post, false)
+		return m, s
+	}
+	moved := func() (*Metadata, *ReencryptState) {
+		m := parseReencryptFixture(t, encryptDatashiftMoved)
+		return m, reencryptStateOf(t, m)
+	}
+	tests := []struct {
+		name     string
+		state    func() (*Metadata, *ReencryptState)
+		offset   uint64
+		length   uint64
+		dataSize uint64
+		kind     error
+	}{
+		{name: "unaligned offset", state: backward, offset: 512, dataSize: reencryptDataSize},
+		{name: "unaligned length", state: backward, offset: 4096, length: 4096 + 512, dataSize: reencryptDataSize},
+		{name: "past the device end", state: backward, offset: reencryptDataSize, length: 4096, dataSize: reencryptDataSize},
+		{name: "offset past the device end", state: backward, offset: reencryptDataSize + 4096, dataSize: reencryptDataSize},
+		{name: "backward step over done data", state: backward, offset: 34103296, length: 4096, dataSize: reencryptDataSize},
+		{name: "forward step over done data", state: forwardMidRun, offset: 0, length: 4096, dataSize: reencryptDataSize},
+		{name: "zero data size", state: backward, dataSize: 0},
+		{name: "data size off the sector grid", state: backward, dataSize: reencryptDataSize + 1},
+		{name: "fixed length that is not the data size", state: moved, dataSize: reencryptDataSize},
+		{name: "moved boundary that is not the run's", state: moved, offset: 4096, dataSize: 33554432},
+		{name: "moved zone short of the linear end", state: moved, offset: 4096, length: 4096, dataSize: 33554432},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, s := tt.state()
+			_, err := ReencryptSegmentsAt(m, s, tt.offset, tt.length, tt.dataSize)
+			if !errors.Is(err, errs.ErrInvalidHeader) {
+				t.Fatalf("ReencryptSegmentsAt(%d, %d, %d) = %v, want %v", tt.offset, tt.length, tt.dataSize, err, errs.ErrInvalidHeader)
+			}
+		})
+	}
+
+	m, s := moved()
+	s.Keyslot.Mode, s.Keyslot.Direction = ReencryptModeDecrypt, ReencryptDirectionForward
+	if _, err := ReencryptSegmentsAt(m, s, 0, 0, 33554432); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("decrypt forward with a moved segment: %v", err)
+	}
+}
+
+func TestReencryptProgressRefusesWhatCryptsetupRefuses(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(m *Metadata)
+	}{
+		{name: "null segment", mutate: func(m *Metadata) { m.Segments["0"] = nil }},
+		{name: "flags not strings", mutate: func(m *Metadata) { m.Segments["0"].unknown["flags"] = []byte(`[1]`) }},
+		{name: "segment after a dynamic one", mutate: func(m *Metadata) { m.Segments["1"].Size = "dynamic" }},
+		{name: "bad offset", mutate: func(m *Metadata) { m.Segments["0"].Offset = "x" }},
+		{name: "bad size", mutate: func(m *Metadata) { m.Segments["0"].Size = "-1" }},
+		{name: "two zones in reencryption", mutate: func(m *Metadata) {
+			m.Segments["0"].unknown["flags"] = []byte(`["in-reencryption"]`)
+		}},
+		{name: "hot zone before the new data", mutate: func(m *Metadata) { m.Segments["1"].Offset = "4096" }},
+		{name: "three segments with none hot", mutate: func(m *Metadata) { m.Segments["1"].unknown = nil }},
+		{name: "no regular segment", mutate: func(m *Metadata) {
+			for _, id := range []string{"0", "1", "2"} {
+				delete(m.Segments, id)
+			}
+		}},
+		{name: "backup-final missing", mutate: func(m *Metadata) { delete(m.Segments, "4") }},
+		{name: "backup-final offset", mutate: func(m *Metadata) { m.Segments["4"].Offset = "" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := parseReencryptFixture(t, reencryptJournalBackward)
+			s := reencryptStateOf(t, m)
+			if m.Segments["0"].unknown == nil {
+				m.Segments["0"].unknown = unknownFields{}
+			}
+			tt.mutate(m)
+			if _, err := s.Progress(m); !errors.Is(err, errs.ErrInvalidHeader) {
+				t.Fatalf("Progress = %v, want %v", err, errs.ErrInvalidHeader)
+			}
+		})
+	}
+}
+
+func TestRemoveSegmentFlagKeepsTheOthers(t *testing.T) {
+	seg := &Segment{unknown: unknownFields{"flags": []byte(`["in-reencryption","other"]`)}}
+	removeSegmentFlag(seg, SegmentFlagInReencryption)
+	if got := string(seg.unknown["flags"]); got != `["other"]` {
+		t.Fatalf("flags = %s", got)
+	}
+	removeSegmentFlag(seg, "other")
+	if _, ok := seg.unknown["flags"]; ok {
+		t.Fatal("an emptied flags array is kept")
+	}
+	removeSegmentFlag(seg, "other")
+	if cloneSegment(nil) != nil {
+		t.Fatal("cloneSegment(nil) is not nil")
 	}
 }

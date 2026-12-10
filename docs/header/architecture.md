@@ -207,9 +207,16 @@ resilience area from the members carried through unmodelled, and
 version, the reencrypt keyslot, the `backup-previous`, `backup-final` and
 `backup-moved-segment` segments, the segments in reencryption, and the old,
 new and verification digests. A header in which a digest names the backup
-segments ambiguously is refused on read (`ErrInvalidHeader`). Every write
-still refuses the container; nothing here runs, resumes or finishes a
-reencryption.
+segments ambiguously is refused on read (`ErrInvalidHeader`).
+
+Progress is read too. `ReencryptState.Progress` reports the data already in
+its final layout, the data still to process, the hot zone a resume would
+recover first, and whether the run is complete. `ReencryptSegmentsAt` returns
+the segment table cryptsetup commits at a given checkpoint, hot or between
+zones, and refuses a checkpoint cryptsetup would never write
+(`ErrInvalidHeader`). Both are pure functions of the header. Performing a
+reencryption is not implemented yet: every write still refuses the container,
+and nothing here runs, resumes or finishes a reencryption.
 
 That includes `inline-hw-tags` (LUKS2 On-Disk Format 1.1.4): the data
 segment uses only dm-crypt, with authentication tags kept inline by the
