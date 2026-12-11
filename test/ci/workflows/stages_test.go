@@ -568,8 +568,12 @@ func TestImageAndIntegrationJobsUseNoRunnerToolchain(t *testing.T) {
 		if strings.Contains(j, "apt-get") {
 			t.Errorf("%s installs a tool on the runner; the image carries it", name)
 		}
-		// Forge credentials, then LAN addresses, are masked before any other step; then stale stacks are reaped.
-		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 3)
+		// Forge credentials, then LAN addresses, are masked before any other step; then stale stacks
+		// are reaped. A hosted job frees its disk in the background (v1.86.0) just before the reap.
+		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 4)
+		if len(named) > 2 && named[2][1] == "Free the hosted runner's disk in the background (v1.86.0)" {
+			named = append(named[:2], named[3:]...)
+		}
 		if len(named) < 3 || named[0][1] != "Mask the forge credentials" || named[1][1] != "Mask the LAN addresses" || named[2][1] != "Reap stale CI stacks" {
 			t.Errorf("%s does not start by masking the credentials and the LAN addresses, then reaping: %v", name, named)
 		}
@@ -670,7 +674,9 @@ func TestHostedGoCache(t *testing.T) {
 		for _, want := range []string{
 			"id: gocache", "github.server_url == 'https://github.com'", "runner.environment == 'github-hosted'",
 			"          GO_CACHE_JOB: " + class + "   # ",
-			`echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${TOOLCHAIN_IMAGE##*:}-"`,
+			// v1.85.2: the content hash alone, never the local tag's tag.
+			"hash=$(make -s ci-image-cache-hash IMAGE_FAMILY=toolchain)",
+			`echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-$hash-"`,
 			`echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache"`,
 		} {
 			if !strings.Contains(block, want) {
@@ -807,6 +813,8 @@ var runnerTargets = []string{
 	"docker-build-integration", "toolchain-image", "it-image", "apk-index-sum", "apt-index-sum", "integration-test",
 	"ci-mask-lan", "ci-image-history", "ci-image-cache-pull",
 	"ci-image-cache-resolve", "ci-image-cache-save", "ci-image-cache-publish", // ci-template v1.85.0
+	"ci-free-disk", "ci-go-list-cmd", // ci-template v1.86.0
+	"ci-image-cache-hash", // ci-template v1.85.2: the hosted Go cache key
 }
 
 var (
