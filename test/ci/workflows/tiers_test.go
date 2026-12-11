@@ -52,8 +52,11 @@ var (
 
 // outsideGate names the jobs CI Gate neither needs nor checks: the
 // ci-template v1.81 failure-issue caller, which needs CI Gate itself and is
-// held to its own exact shape by TestCIFailureIssueCallerShape.
-var outsideGate = map[string]bool{"failure-issue": true}
+// held to its own exact shape by TestCIFailureIssueCallerShape, and
+// ci-template v1.86.0's queue-sweep (merge_group only, API calls), which
+// judges the queue, not the run. ci.yml has no schedule trigger, so it has
+// no affected-audit job.
+var outsideGate = map[string]bool{"failure-issue": true, "queue-sweep": true}
 
 // mainOnly names the jobs that run on a push or dispatch on main only and
 // that CI Gate neither needs nor checks: ci-template v1.85.0's
@@ -327,11 +330,18 @@ func TestCIGateRunsOnTheSelectedRunner(t *testing.T) {
 }
 
 // freeDiskStep is the step a job that needs more disk than a toolchain-only
-// job runs before its build on a hosted runner (stock free disk about 14 GB).
-const freeDiskStep = "Free runner disk"
+// job runs on a hosted runner (stock free disk about 14 GB): ci-template
+// v1.86.0's ci-free-disk.sh v1, here `make ci-free-disk` (#211), started in
+// the background after the LAN mask; freeDiskWait waits for it before the
+// job takes or builds an image.
+const (
+	freeDiskStep = "Free the hosted runner's disk in the background (v1.86.0)"
+	freeDiskWait = "Wait for the freed disk (v1.86.0)"
+)
 
 // freeDiskThresholds maps each job that runs freeDiskStep to its threshold in
-// GB: the job's estimated need plus a margin. image builds both devcontainer
+// GB, the default of its CI_FREE_DISK_MIN_GB: the job's estimated need plus a
+// margin. image builds both devcontainer
 // images; integration and soak build them and run the suite under compose;
 // integration-coverage builds the toolchain image. The jobs that only build
 // the toolchain image and run Go in it (lint, merge-check, test-race, fips)
@@ -374,28 +384,33 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 	for id := range freeDiskThresholds {
 		j := job(t, ci, id)
 		free := strings.Index(j, "- name: "+freeDiskStep+"\n")
-		if free < 0 {
-			t.Errorf("job %s needs more than the stock disk and has no %q step", id, freeDiskStep)
+		wait := strings.Index(j, "- name: "+freeDiskWait+"\n")
+		if free < 0 || wait < 0 {
+			t.Errorf("job %s needs more than the stock disk and lacks its %q or %q step", id, freeDiskStep, freeDiskWait)
 			continue
 		}
-		if build := strings.Index(j, "make docker-build"); build >= 0 && build < free {
-			t.Errorf("job %s builds an image before %q", id, freeDiskStep)
+		if wait < free {
+			t.Errorf("job %s waits for the freed disk before it starts freeing it", id)
 		}
-		block, _, _ := strings.Cut(j[free:], "\n\n")
-		if !strings.Contains(block, "github.server_url == 'https://github.com'") {
-			t.Errorf("job %s's %q step is not limited to github.com:\n%s", id, freeDiskStep, block)
+		for _, image := range []string{"make docker-build", "ci-image-cache-pull", "actions/download-artifact"} {
+			if at := strings.Index(j, image); at >= 0 && at < wait {
+				t.Errorf("job %s runs %s before %q", id, image, freeDiskWait)
+			}
 		}
-		if !strings.Contains(block, "runner.environment == 'github-hosted'") {
-			t.Errorf("job %s's %q step is not limited to a GitHub-hosted runner:\n%s", id, freeDiskStep, block)
+		// ci-free-disk acts on a GitHub-hosted runner only (RUNNER_ENVIRONMENT).
+		block, _, _ := strings.Cut(j[wait:], "\n\n")
+		if !strings.Contains(block, "run: make ci-free-disk FREE_DISK=wait") {
+			t.Errorf("job %s's %q step does not run make ci-free-disk FREE_DISK=wait:\n%s", id, freeDiskWait, block)
 		}
 	}
 }
 
 // TestFreeRunnerDiskOnlyUnderTheJobsNeed pins the disk gate: only the jobs in
-// freeDiskThresholds carry a "Free runner disk" step, and each reads the free
-// space on /, prints it with its threshold, and returns before removing
-// anything at its own threshold or more. The step never masks a failure: it
-// carries no continue-on-error, so a job that runs out of disk fails.
+// freeDiskThresholds carry freeDiskStep and freeDiskWait, once each, and the
+// start step runs `make ci-free-disk FREE_DISK=start` with the job's own
+// threshold as CI_FREE_DISK_MIN_GB's default (the recipe deletes nothing at
+// that free space or more). Neither step masks a failure: no
+// continue-on-error, so a job that runs out of disk fails.
 func TestFreeRunnerDiskOnlyUnderTheJobsNeed(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	steps := 0
@@ -412,20 +427,20 @@ func TestFreeRunnerDiskOnlyUnderTheJobsNeed(t *testing.T) {
 		}
 		steps++
 		block, _, _ := strings.Cut(j[free:], "\n\n")
-		df := strings.Index(block, "df --output=avail -BG /")
-		early := strings.Index(block, fmt.Sprintf(`[ "$avail" -ge %d ]; then`, want))
-		rm := strings.Index(block, "sudo rm -rf")
+		wait := strings.Index(j, "- name: "+freeDiskWait+"\n")
+		waitBlock := ""
+		if wait >= 0 {
+			waitBlock, _, _ = strings.Cut(j[wait:], "\n\n")
+		}
 		switch {
-		case df < 0 || early < 0 || rm < 0:
-			t.Errorf("job %s's %q step has no %dG gate:\n%s", id, freeDiskStep, want, block)
-		case !(df < early && early < rm):
-			t.Errorf("job %s's %q step removes before it checks the free space:\n%s", id, freeDiskStep, block)
-		case !strings.Contains(block, fmt.Sprintf(`echo "free on /: ${avail:-unknown}G (threshold %dG)"`, want)):
-			t.Errorf("job %s's %q step does not print the free space and its %dG threshold:\n%s", id, freeDiskStep, want, block)
-		case !strings.Contains(block[early:rm], "exit 0"):
-			t.Errorf("job %s's %q step does not return early at %dG:\n%s", id, freeDiskStep, want, block)
-		case strings.Contains(block, "continue-on-error"):
-			t.Errorf("job %s's %q step masks a failure:\n%s", id, freeDiskStep, block)
+		case strings.Count(j, "- name: "+freeDiskStep+"\n") != 1 || strings.Count(j, "- name: "+freeDiskWait+"\n") != 1:
+			t.Errorf("job %s carries %q and %q other than once each", id, freeDiskStep, freeDiskWait)
+		case !strings.Contains(block, "run: make ci-free-disk FREE_DISK=start"):
+			t.Errorf("job %s's %q step does not run make ci-free-disk FREE_DISK=start:\n%s", id, freeDiskStep, block)
+		case !strings.Contains(block, fmt.Sprintf("CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB || '%d' }}", want)):
+			t.Errorf("job %s's %q step has no %dG default threshold:\n%s", id, freeDiskStep, want, block)
+		case strings.Contains(block, "continue-on-error") || strings.Contains(waitBlock, "continue-on-error"):
+			t.Errorf("job %s's disk steps mask a failure:\n%s\n%s", id, block, waitBlock)
 		}
 	}
 	if steps != len(freeDiskThresholds) {
@@ -741,7 +756,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		case nightlyJobIf:
 			want = "nightly"
 			nightly = append(nightly, id)
-		case codeJobIf:
+		case codeJobIf, goCodeJobIf:
 			want = "code"
 			code = append(code, id)
 		case scopedJobIf:
@@ -809,8 +824,13 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 		t.Errorf("the jobs a merge queue proof skips are %v, want %v", proven, mqProofJobs)
 	}
 	pre := job(t, ci, "preflight")
+	// v1.86.0 adds MQ_SCOPE_JOBS in the same <id>=<prefix> form: count in MQ_PROOF_JOBS only.
+	proofBlock := regexp.MustCompile(`(?m)^          MQ_PROOF_JOBS: \|\n((?:            .*\n)+)`).FindStringSubmatch(pre)
+	if proofBlock == nil {
+		t.Fatal("preflight sets no MQ_PROOF_JOBS block")
+	}
 	for _, id := range mqProofJobs {
-		if n := len(regexp.MustCompile(`(?m)^            `+regexp.QuoteMeta(id)+`=\S`).FindAllString(pre, -1)); n != 1 {
+		if n := len(regexp.MustCompile(`(?m)^            `+regexp.QuoteMeta(id)+`=\S`).FindAllString(proofBlock[1], -1)); n != 1 {
 			t.Errorf("preflight's MQ_PROOF_JOBS names %s %d times, want 1", id, n)
 		}
 	}

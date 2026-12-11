@@ -33,7 +33,7 @@ func goTestPkgsLines(t *testing.T, c goTestPkgsCase, pkgs string) []string {
 	if pkgs != "" {
 		args = append(args, "GO_TEST_PKGS="+pkgs)
 	}
-	stdout, stderr := runMake(t, environ([]string{"GO_TEST_PKGS"}, nil), args...)
+	stdout, stderr := runMake(t, environ([]string{"GO_TEST_PKGS", "GO_LINT_PKGS"}, nil), args...)
 	var lines []string
 	for _, line := range strings.Split(stdout, "\n") {
 		if strings.Contains(line, c.marker) {
@@ -89,5 +89,31 @@ func TestGoTestPkgsUnitLegOfPkgLuks2FollowsTheSelection(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "grep -vx 'github.com/jeremyhahn/go-luks2/pkg/luks2'") {
 		t.Errorf("make -n test-unit no longer filters pkg/luks2 out of the rest leg:\n%s%s", stdout, stderr)
+	}
+}
+
+// GO_LINT_PKGS is the CI template's lint selection (ci-template v1.86.0): set,
+// golangci-lint reads only those packages, whatever GO_TEST_PKGS names; unset,
+// lint follows GO_TEST_PKGS, as the cases above hold.
+func TestGoLintPkgsNamesTheLintSelection(t *testing.T) {
+	const other = "./internal/kdf"
+	stdout, stderr := runMake(t, environ([]string{"GO_TEST_PKGS", "GO_LINT_PKGS"}, nil),
+		"--no-print-directory", "-n", "lint", "GO_BUILD_TAGS=integration",
+		"GO_LINT_PKGS="+goTestPkgsSelection, "GO_TEST_PKGS="+other)
+	runs := 0
+	for _, line := range strings.Split(stdout, "\n") {
+		if !strings.Contains(line, "$LINTER run ") {
+			continue
+		}
+		runs++
+		if strings.Contains(line, "./...") || strings.Contains(line, other) {
+			t.Errorf("make -n lint with GO_LINT_PKGS set names other packages: %q", line)
+		}
+		if !strings.Contains(line, " "+goTestPkgsSelection) {
+			t.Errorf("make -n lint does not name the GO_LINT_PKGS selection %q: %q", goTestPkgsSelection, line)
+		}
+	}
+	if runs == 0 {
+		t.Fatalf("make -n lint shows no golangci-lint run:\n%s%s", stdout, stderr)
 	}
 }
