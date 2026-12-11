@@ -232,7 +232,7 @@ func reencKeyForSlot(t *testing.T, f *reencFixture, id, pass string) []byte {
 		t.Fatal(err)
 	}
 	defer func() { _ = img.Close() }()
-	k, err := unlockKeyslotFrom(context.Background(), img, id, []byte(pass), m.Keyslots[id], m.Digests, reencTestSys())
+	k, err := unlockKeyslotFrom(context.Background(), img, id, []byte(pass), m.Keyslots[id], m.Digests, m.Segments, reencTestSys())
 	if err != nil {
 		t.Fatalf("keyslot %s: %v", id, err)
 	}
