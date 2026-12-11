@@ -256,11 +256,12 @@ func reencryptVersion(flag string) (int, error) {
 	if flag == "online-reencrypt" {
 		return 1, nil
 	}
-	version, err := strconv.Atoi(flag[len("online-reencrypt-v"):])
+	// ParseUint, unlike Atoi, refuses a sign: "online-reencrypt-v+3" is no version.
+	version, err := strconv.ParseUint(flag[len("online-reencrypt-v"):], 10, 31)
 	if err != nil || version < 1 {
 		return 0, headerStructureError("requirement %q does not name a reencryption version", flag)
 	}
-	return version, nil
+	return int(version), nil
 }
 
 // segmentByFlag is LUKS2_get_segment_id_by_flag: the lowest segment id whose

@@ -412,6 +412,29 @@ func TestSortedNumericIDs(t *testing.T) {
 	}
 }
 
+func TestReencryptVersionParse(t *testing.T) {
+	for flag, want := range map[string]int{
+		"online-reencrypt":    1,
+		"online-reencrypt-v2": 2,
+		"online-reencrypt-v3": 3,
+	} {
+		if got, err := reencryptVersion(flag); err != nil || got != want {
+			t.Errorf("reencryptVersion(%q) = %d, %v; want %d", flag, got, err, want)
+		}
+	}
+	for _, flag := range []string{
+		"online-reencrypt-v+3",
+		"online-reencrypt-v-3",
+		"online-reencrypt-v0",
+		"online-reencrypt-v",
+		"online-reencrypt-v99999999999",
+	} {
+		if _, err := reencryptVersion(flag); err == nil {
+			t.Errorf("reencryptVersion(%q) accepted a flag that names no version", flag)
+		}
+	}
+}
+
 // reencryptDataSize is the data the fixtures cover: a 64 MiB image whose
 // data starts at 16 MiB.
 const reencryptDataSize = 50331648
