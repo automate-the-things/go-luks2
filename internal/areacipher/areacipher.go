@@ -177,38 +177,46 @@ const SectorSize = 512
 // run transforms src into dst in sectorSize sectors. Scratch for a trailing
 // partial XTS sector comes from c.
 func (t Transform) run(c secret.Custody, dst, src, key []byte, sectorSize int, dir direction) error {
-	return t.runFrom(c, dst, src, key, sectorSize, 0, dir)
+	return t.runFrom(c, dst, src, key, sectorSize, 0, 1, dir)
 }
 
 // runFrom is run with the first sector at IV firstIV.
-func (t Transform) runFrom(c secret.Custody, dst, src, key []byte, sectorSize int, firstIV uint64, dir direction) error {
+func (t Transform) runFrom(c secret.Custody, dst, src, key []byte, sectorSize int, firstIV, step uint64, dir direction) error {
 	if t.mode == modeXTS {
 		if err := t.requireXTSKey(key); err != nil {
 			return err
 		}
 		// XTS tweaks on the 64-bit index; plain's 32-bit truncation names the
 		// same bytes for every area that is admitted (see Parse).
-		return xtsSectorsFrom(c, dst, src, key, sectorSize, firstIV, dir)
+		return xtsSectorsFrom(c, dst, src, key, sectorSize, firstIV, step, dir)
 	}
-	return cbcSectorsFrom(t.iv, dst, src, key, sectorSize, firstIV, dir)
+	return cbcSectorsFrom(t.iv, dst, src, key, sectorSize, firstIV, step, dir)
 }
 
 // EncryptSectors encrypts src into dst sector by sector, as dm-crypt does for
-// a data segment: the first sector takes IV firstIV and each following
-// sector the next one. firstIV is the dm-crypt IV of the first sector:
-// plain64 counts 512-byte units, and with iv_large_sectors (which cryptsetup
-// sets whenever sector_size exceeds 512) it counts sectorSize units; the
-// caller derives it from the segment offset and iv_tweak. The IV advances by
-// one per sectorSize bytes, so with sectors larger than 512 the caller must
-// be on iv_large_sectors. With firstIV 0 and a 512-byte sector it is the
-// keyslot-area transform.
+// a data segment as dm-crypt does for LUKS2: firstIV is the IV of the first
+// sector, counted in 512-byte units from the segment's iv_tweak, and each
+// following sector takes the IV sectorSize/512 further on. A LUKS2 segment
+// never carries iv_large_sectors (cryptsetup sets it only for plain and
+// BITLK), so a 4096-byte sector advances the IV by 8. With firstIV 0 and a
+// 512-byte sector it is the keyslot-area transform.
 func (t Transform) EncryptSectors(c secret.Custody, dst, src, key []byte, sectorSize int, firstIV uint64) error {
-	return t.runFrom(c, dst, src, key, sectorSize, firstIV, encrypt)
+	return t.runFrom(c, dst, src, key, sectorSize, firstIV, dataIVStep(sectorSize), encrypt)
+}
+
+// dataIVStep is how far a LUKS2 data segment's IV advances per sector: one
+// per 512 bytes, so sectorSize/512 per sector, and at least one.
+func dataIVStep(sectorSize int) uint64 {
+	step := uint64(1)
+	for n := sectorSize - SectorSize; n >= SectorSize; n -= SectorSize {
+		step++
+	}
+	return step
 }
 
 // DecryptSectors is the inverse of EncryptSectors for the same firstIV.
 func (t Transform) DecryptSectors(c secret.Custody, dst, src, key []byte, sectorSize int, firstIV uint64) error {
-	return t.runFrom(c, dst, src, key, sectorSize, firstIV, decrypt)
+	return t.runFrom(c, dst, src, key, sectorSize, firstIV, dataIVStep(sectorSize), decrypt)
 }
 
 // WithFIPS returns t bound to FIPS mode m. In FIPS 140-3 mode an AES-XTS key
@@ -367,12 +375,12 @@ func WritableAreaKeySize(n int) int {
 
 // xtsSectors runs AES-XTS sector by sector in place between src and dst (same length); only a trailing partial sector uses locked scratch.
 func xtsSectors(c secret.Custody, dst, src, key []byte, sectorSize int, dir direction) error {
-	return xtsSectorsFrom(c, dst, src, key, sectorSize, 0, dir)
+	return xtsSectorsFrom(c, dst, src, key, sectorSize, 0, 1, dir)
 }
 
 // xtsSectorsFrom is xtsSectors with the first sector tweaked by firstIV and
 // each following sector by the next index.
-func xtsSectorsFrom(c secret.Custody, dst, src, key []byte, sectorSize int, firstIV uint64, dir direction) error {
+func xtsSectorsFrom(c secret.Custody, dst, src, key []byte, sectorSize int, firstIV, step uint64, dir direction) error {
 	// A callable validator so the keyslot screen can ask the same question from metadata alone.
 	if err := ValidateXTSKeySize(len(key)); err != nil {
 		return err
@@ -396,7 +404,7 @@ func xtsSectorsFrom(c secret.Custody, dst, src, key []byte, sectorSize int, firs
 	for i := 0; i < numSectors; i++ {
 		start := i * sectorSize
 		end := min(start+sectorSize, len(src))
-		index := firstIV + uint64(i) // #nosec G115 - loop counter bounded by data length
+		index := firstIV + uint64(i)*step // #nosec G115 - loop counter bounded by data length
 
 		if end-start == sectorSize {
 			xtsSector(xtsCipher, dst[start:end], src[start:end], index, dir)
@@ -438,12 +446,12 @@ func xtsPartialSector(c secret.Custody, dst, src []byte, xtsCipher *xts.Cipher, 
 
 // cbcSectors runs AES-CBC over whole sectors, each chained from its own IV; the ESSIV salt is cleared once its schedule exists.
 func cbcSectors(iv ivGen, dst, src, key []byte, sectorSize int, dir direction) error {
-	return cbcSectorsFrom(iv, dst, src, key, sectorSize, 0, dir)
+	return cbcSectorsFrom(iv, dst, src, key, sectorSize, 0, 1, dir)
 }
 
 // cbcSectorsFrom is cbcSectors with the first sector's IV derived from
 // firstIV and each following sector's from the next index.
-func cbcSectorsFrom(iv ivGen, dst, src, key []byte, sectorSize int, firstIV uint64, dir direction) error {
+func cbcSectorsFrom(iv ivGen, dst, src, key []byte, sectorSize int, firstIV, step uint64, dir direction) error {
 	if err := (Transform{mode: modeCBC}).ValidateKeySize(len(key)); err != nil {
 		return err
 	}
@@ -474,7 +482,7 @@ func cbcSectorsFrom(iv ivGen, dst, src, key []byte, sectorSize int, firstIV uint
 
 	sectorIV := make([]byte, aes.BlockSize)
 	for start := 0; start < len(src); start += sectorSize {
-		index := firstIV + uint64(start/sectorSize) // #nosec G115 -- bounded by the buffer length
+		index := firstIV + uint64(start/sectorSize)*step // #nosec G115 -- bounded by the buffer length
 		clear(sectorIV)
 		if iv == ivPlain {
 			binary.LittleEndian.PutUint32(sectorIV, uint32(index)) // #nosec G115 -- plain truncates to 32 bits by definition

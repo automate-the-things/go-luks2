@@ -745,14 +745,16 @@ func TestEncryptSectorsOffset(t *testing.T) {
 					}
 					src := plain[k*sectorSize:]
 					part := make([]byte, len(src))
-					if err := tc.tr.EncryptSectors(testCustody, part, src, key, sectorSize, uint64(k)); err != nil {
+					// A LUKS2 segment's IV counts 512-byte units.
+					iv := uint64(k) * dataIVStep(sectorSize)
+					if err := tc.tr.EncryptSectors(testCustody, part, src, key, sectorSize, iv); err != nil {
 						t.Fatalf("EncryptSectors from %d: %v", k, err)
 					}
 					if !bytes.Equal(part, whole[k*sectorSize:]) {
 						t.Fatalf("firstIV=%d is not the %d-th slice of the run from 0", k, k)
 					}
 					back := make([]byte, len(part))
-					if err := tc.tr.DecryptSectors(testCustody, back, part, key, sectorSize, uint64(k)); err != nil {
+					if err := tc.tr.DecryptSectors(testCustody, back, part, key, sectorSize, iv); err != nil {
 						t.Fatalf("DecryptSectors: %v", err)
 					}
 					if !bytes.Equal(back, src) {
@@ -776,5 +778,43 @@ func TestEncryptSectorsOffset(t *testing.T) {
 	}
 	if !bytes.Equal(area, data) {
 		t.Fatal("EncryptSectors at IV 0 differs from the keyslot-area transform")
+	}
+}
+
+// TestEncryptSectorsLargeSectorIVStep pins dm-crypt's LUKS2 IV: without
+// iv_large_sectors a 4096-byte sector advances the IV by 8, so the second
+// sector of a run from IV 0 is the single sector at IV 8, not at IV 1.
+func TestEncryptSectorsLargeSectorIVStep(t *testing.T) {
+	for name, tr := range map[string]Transform{
+		"aes-xts-plain64": {mode: modeXTS, iv: ivPlain64},
+		"aes-cbc-essiv":   {mode: modeCBC, iv: ivESSIVSHA256},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const sectorSize = 4096
+			key := katKey(64)
+			if tr.mode == modeCBC {
+				key = katKey(32)
+			}
+			plain := make([]byte, 2*sectorSize)
+			for i := range plain {
+				plain[i] = byte(i * 13)
+			}
+			run := make([]byte, len(plain))
+			if err := tr.EncryptSectors(testCustody, run, plain, key, sectorSize, 0); err != nil {
+				t.Fatal(err)
+			}
+			for iv, want := range map[uint64]bool{8: true, 1: false} {
+				one := make([]byte, sectorSize)
+				if err := tr.EncryptSectors(testCustody, one, plain[sectorSize:], key, sectorSize, iv); err != nil {
+					t.Fatal(err)
+				}
+				if got := bytes.Equal(one, run[sectorSize:]); got != want {
+					t.Fatalf("second 4096-byte sector equals the one at IV %d: %v, want %v", iv, got, want)
+				}
+			}
+			if dataIVStep(512) != 1 || dataIVStep(4096) != 8 {
+				t.Fatalf("dataIVStep(512)=%d dataIVStep(4096)=%d, want 1 and 8", dataIVStep(512), dataIVStep(4096))
+			}
+		})
 	}
 }

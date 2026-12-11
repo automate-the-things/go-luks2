@@ -274,6 +274,21 @@ func reencSectorSizes(t *testing.T, fn func(t *testing.T, sectorSize int)) {
 	}
 }
 
+// TestReencryptFirstIVCounts512ByteUnits pins the IV of a rotation's data to
+// dm-crypt's for a LUKS2 segment: 512-byte units from iv_tweak whatever the
+// sector size, since LUKS2 never sets iv_large_sectors. Counting 4096-byte
+// sectors wrote data cryptsetup then mapped to other plaintext.
+func TestReencryptFirstIVCounts512ByteUnits(t *testing.T) {
+	for _, s := range []reencryptSide{
+		{ivTweak: 16, sectorSize: 512, sectorBytes: 512},
+		{ivTweak: 16, sectorSize: 4096, sectorBytes: 4096},
+	} {
+		if got, want := s.firstIV(3*4096), uint64(16+24); got != want {
+			t.Fatalf("sector size %d: firstIV(12288) = %d, want %d", s.sectorSize, got, want)
+		}
+	}
+}
+
 func TestReencryptRunFileImage(t *testing.T) {
 	reencSectorSizes(t, func(t *testing.T, ss int) {
 		f := newReencFixture(t, ss)

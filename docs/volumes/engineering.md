@@ -763,8 +763,9 @@ block must fit the reencrypt keyslot area, so a zone is
 (`max_hotzone_size`), aligned down to the largest of the old sector size, the
 new sector size and the checksum block (`reencrypt_get_alignment`), and cut
 to the data left. The IV of each sector is plain64 from the segment's
-`iv_tweak`, counted in sector-size units when sectors exceed 512 bytes
-(`iv_large_sectors`).
+`iv_tweak`, counted in 512-byte units whatever the sector size: a LUKS2
+segment never carries `iv_large_sectors`, so a 4096-byte sector advances the
+IV by 8.
 
 **Crash recovery** (`reencrypt_recover_segment`, checksum branch). Resume
 needs nothing outside the header. A header in a hot zone means a crash after

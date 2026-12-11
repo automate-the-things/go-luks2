@@ -202,11 +202,11 @@ func reencryptDataSize(f *os.File, seg *header.Segment, offset uint64) (uint64, 
 }
 
 // firstIV is the dm-crypt IV of the sector at byte rel of the segment:
-// plain64 counts 512-byte units from iv_tweak, and iv_large_sectors, which
-// cryptsetup sets on every LUKS2 segment with sectors over 512, counts in
-// sector_size units.
+// plain64 counts 512-byte units from iv_tweak whatever the sector size: a
+// LUKS2 segment never carries iv_large_sectors (cryptsetup sets it only for
+// plain and BITLK, and its reencryption storage runs without large IVs).
 func (s reencryptSide) firstIV(rel uint64) uint64 {
-	return (s.ivTweak + rel/reencryptIVUnit) / (s.sectorBytes / reencryptIVUnit)
+	return s.ivTweak + rel/reencryptIVUnit
 }
 
 // crypt decrypts or encrypts buf in place, buf lying at byte rel of the
