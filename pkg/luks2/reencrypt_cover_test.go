@@ -2,6 +2,7 @@ package luks2
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"math"
 	"os"
@@ -250,5 +251,66 @@ func TestSegmentIsBackupAndEncryption(t *testing.T) {
 	}
 	if got := segmentEncryption(m, "7"); got != "" {
 		t.Fatalf("missing segment encryption %q", got)
+	}
+}
+
+func TestReencryptRunnerDataErrors(t *testing.T) {
+	boom := errors.New("boom")
+	f, err := os.Create(filepath.Join(t.TempDir(), "img"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := f.Truncate(4096); err != nil {
+		t.Fatal(err)
+	}
+	newRunner := func(sys volumeSys) *reencryptRunner {
+		return &reencryptRunner{dev: &keyslotDevice{sys: sys, file: f}, areaSize: 1024, areaOffset: 1 << 20}
+	}
+	ctx := context.Background()
+
+	r := newRunner(reencTestSys())
+	if _, err := r.readData(0, 512); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if _, err := r.readData(8192, 512); !errors.Is(err, ErrIO) {
+		t.Fatalf("read past the end: %v, want ErrIO", err)
+	}
+	r.old.offset = math.MaxInt64
+	if _, err := r.readData(1, 512); !errors.Is(err, ErrInvalidHeader) {
+		t.Fatalf("read past MaxInt64: %v, want ErrInvalidHeader", err)
+	}
+	r.new.offset = math.MaxInt64
+	if err := r.writeData(ctx, 1, make([]byte, 512), "w"); !errors.Is(err, ErrInvalidHeader) {
+		t.Fatalf("write past MaxInt64: %v, want ErrInvalidHeader", err)
+	}
+
+	sys := reencTestSys()
+	sys.keyslotWriteStep = func(context.Context, *keyslotDevice, string) error { return boom }
+	if err := newRunner(sys).writeData(ctx, 0, make([]byte, 512), "w"); !errors.Is(err, boom) {
+		t.Fatalf("write step: %v, want boom", err)
+	}
+	sys = reencTestSys()
+	sys.syncDevice = func(*os.File) error { return boom }
+	if err := newRunner(sys).writeData(ctx, 0, make([]byte, 512), "w"); !errors.Is(err, ErrIO) || !errors.Is(err, boom) {
+		t.Fatalf("sync: %v, want ErrIO wrapping boom", err)
+	}
+
+	r = newRunner(reencTestSys())
+	if err := r.recoverJournal(ctx, header.ReencryptRange{Offset: 0, Length: 2048}); !errors.Is(err, ErrInvalidHeader) {
+		t.Fatalf("oversized journal zone: %v, want ErrInvalidHeader", err)
+	}
+	if err := r.recoverJournal(ctx, header.ReencryptRange{Offset: 0, Length: 512}); !errors.Is(err, ErrIO) {
+		t.Fatalf("journal past the end: %v, want ErrIO", err)
+	}
+
+	ro, err := os.Open(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ro.Close() }()
+	r = &reencryptRunner{dev: &keyslotDevice{sys: reencTestSys(), file: ro}}
+	if err := r.writeData(ctx, 0, make([]byte, 512), "w"); !errors.Is(err, ErrIO) {
+		t.Fatalf("write to a read-only file: %v, want ErrIO", err)
 	}
 }
