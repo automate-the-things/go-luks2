@@ -178,6 +178,13 @@ exits 1 before the file is made. The zero pass covers the whole device, so
 `create` takes as long as writing it. cryptsetup opens the result, and
 `luks2 open` opens volumes cryptsetup formatted this way.
 
+A modified sector then fails to read (`EIO`) instead of returning altered
+data, in every integrity mode. A sector, or the whole device, written back
+to an older authentic copy of itself is not detected in any mode: the older
+data reads back. "Authenticated" protects against modification, not
+rollback. The per-mode table is in
+[dm-crypt-activation/architecture.md](../dm-crypt-activation/architecture.md#what-an-authenticated-segment-detects).
+
 ```bash
 sudo luks2 create --integrity hmac-sha256 /dev/sdb1
 ```
