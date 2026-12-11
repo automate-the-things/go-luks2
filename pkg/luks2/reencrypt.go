@@ -154,6 +154,22 @@ func reencryptFileOffset(pos uint64) (int64, error) {
 	return int64(pos), nil
 }
 
+// reencryptFromMedium syncs the device, then evicts its cached pages, so
+// every byte a rotation reads comes off the medium. A dm-crypt mapping of the
+// same device (cryptsetup open, or this library's) writes past the device's
+// page cache, so a page cached before such a write -- by a udev probe, a
+// header read's readahead -- still holds the earlier ciphertext, and a run
+// that read it would re-encrypt stale data under the new key.
+func reencryptFromMedium(dev *keyslotDevice) error {
+	if err := dev.sys.syncDevice(dev.file); err != nil {
+		return &errs.Error{Kind: ErrIO, Detail: "failed to make what an earlier write left in the page cache durable before reading", Err: err}
+	}
+	if err := dev.sys.dropDeviceCache(dev.file); err != nil {
+		return &errs.Error{Kind: ErrIO, Detail: "failed to evict the device's cached pages before reading the data", Err: err}
+	}
+	return nil
+}
+
 // reencryptDataSize returns the byte length of the data segment seg that
 // starts at offset: its fixed size, or for a dynamic segment the device size
 // (BLKGETSIZE64 on a block device) less the offset. The whole segment must

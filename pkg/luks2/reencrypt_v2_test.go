@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -310,6 +311,69 @@ func TestReencryptCipherChange(t *testing.T) {
 			if !bytes.Equal(f.raw(t, 0, 16<<20+len(f.plain)), before) {
 				t.Fatal("a refused rotation wrote the image")
 			}
+		})
+	}
+}
+
+// TestReencryptReadsTheMedium models the interop failure where cryptsetup
+// mapped a rotated volume to different plaintext: the plaintext was written
+// through a dm-crypt mapping, which writes past the device's page cache, so
+// pages cached before that write still held the earlier ciphertext. A run
+// that read through the cache re-encrypted the stale data. The rotation must
+// sync and evict before it reads, so what it rewrites is what is on the
+// medium.
+func TestReencryptReadsTheMedium(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resume=%v", resume), func(t *testing.T) {
+			f := rotFixtureCipher(t, "aes", "xts-plain64", 512)
+			const dataOffset = 16 << 20
+			stale := f.raw(t, 0, dataOffset+len(f.plain))
+			// The mapping's write: new plaintext reaches the medium, not the cache.
+			fresh := make([]byte, len(f.plain))
+			if _, err := rand.Read(fresh); err != nil {
+				t.Fatal(err)
+			}
+			f.writeData(t, "0", f.oldKey, fresh)
+			f.plain = fresh
+
+			sys := reencTestSys()
+			dropped, synced := false, false
+			sys.syncDevice = func(*os.File) error { synced = true; return nil }
+			sys.dropDeviceCache = func(*os.File) error { dropped = synced; return nil }
+			sys.pinnedDeviceReader = func(file *os.File) io.ReaderAt {
+				return readerFunc(func(p []byte, off int64) (int, error) {
+					if dropped || off < dataOffset || off+int64(len(p)) > int64(len(stale)) {
+						return file.ReadAt(p, off)
+					}
+					return copy(p, stale[off:]), nil
+				})
+			}
+			v := rotOpen(t, f.path, sys)
+			key := rotUnlock(t, v)
+			if resume {
+				// A run canceled after its first zone leaves the rest for
+				// ResumeReencrypt, whose own reads must come off the medium.
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				_, err := v.Reencrypt(ctx, key, ReencryptParams{Keyslots: rotSlot0(t), Progress: func(ReencryptProgress) { cancel() }})
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Reencrypt canceled after one zone: %v, want context.Canceled", err)
+				}
+				dropped, synced = false, false
+				nk, err := v.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{})
+				if err != nil {
+					t.Fatalf("ResumeReencrypt: %v", err)
+				}
+				defer nk.Destroy()
+				rotCheck(t, f, rotKeyBytes(t, nk), conformancePassphrase)
+				return
+			}
+			nk, err := v.Reencrypt(context.Background(), key, ReencryptParams{Keyslots: rotSlot0(t)})
+			if err != nil {
+				t.Fatalf("Reencrypt: %v", err)
+			}
+			defer nk.Destroy()
+			rotCheck(t, f, rotKeyBytes(t, nk), conformancePassphrase)
 		})
 	}
 }
