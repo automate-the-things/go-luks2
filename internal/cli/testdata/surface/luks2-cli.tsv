@@ -33,6 +33,7 @@ flag	create	--pbkdf-parallel	string
 flag	create	--batch-mode	bool	
 flag	create	--yes	bool	
 flag	create	--force	bool	
+flag	create	--integrity	string	
 verb	header restore
 flag	header restore	--batch-mode	bool	
 flag	header restore	--yes	bool	

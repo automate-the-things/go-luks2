@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/integrity"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 )
 
@@ -33,6 +34,19 @@ const maxLabelLength = 47
 var formatCiphers = map[string][]int{
 	"aes-xts-plain64":      {256, 512},
 	"aes-cbc-essiv:sha256": {256},
+}
+
+// areaKeyBytes is the volume-key size resolveKeyslotArea sizes keyslot 0's
+// default AES-XTS area key from. It matches the volume key for a plain
+// segment. An authenticated segment's volume key (cipher key plus integrity
+// key) is no AES-XTS key size, so the area takes a 512-bit key, as
+// cryptsetup's luksFormat --integrity writes; an explicit KeyslotKeySize or a
+// non-XTS KeyslotCipher still decides the area key as resolveKeyslotArea states.
+func areaKeyBytes(opts formatOptionsForTest, masterKeySize int) int {
+	if opts.Integrity != "" {
+		return maxKeySize / 8
+	}
+	return masterKeySize
 }
 
 // validateFormatChoices refuses a cipher combination outside formatCiphers and
@@ -50,7 +64,10 @@ func validateFormatChoices(opts formatOptionsForTest) error {
 		keySize = DefaultKeySize
 	}
 	spec := cipher + "-" + mode
-	if sizes, ok := formatCiphers[spec]; !ok || !slices.Contains(sizes, keySize) {
+	// An authenticated segment's cipher and combined key were admitted by
+	// integrity.Select (FormatParams.validateWith); formatCiphers lists the
+	// plain segments only.
+	if sizes, ok := formatCiphers[spec]; opts.Integrity == "" && (!ok || !slices.Contains(sizes, keySize)) {
 		return &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
 			"%s with a %d-bit key; Format writes aes-xts-plain64 (256 or 512 bits) and aes-cbc-essiv:sha256 (256 bits)", spec, keySize)}
 	}
@@ -176,6 +193,12 @@ func formatCore(ctx context.Context, f *os.File, device string, opts, kdfOpts fo
 	deriveAreaKey func(kdf *header.KDF, keySize int) (enclave.ByteAccess, error)) error {
 	masterKeySize := opts.KeySize / 8 // Convert bits to bytes
 
+	// The keyslot-area cipher and key size, refused before anything is written.
+	area, err := resolveKeyslotArea(opts.KeyslotCipher, opts.KeyslotKeySize, areaKeyBytes(opts, masterKeySize), sys.fipsMode())
+	if err != nil {
+		return err
+	}
+
 	// The whole layout is known now, before the KDF is paid for and before a
 	// byte is written, so a device that cannot hold it is refused untouched.
 	layout := newFormatLayout(opts.MetadataSize, masterKeySize)
@@ -197,7 +220,7 @@ func formatCore(ctx context.Context, f *os.File, device string, opts, kdfOpts fo
 	}
 
 	// Create KDF for keyslot 0
-	kdf, err := createKDF(kdfOpts, masterKeySize, callerSuppliedCredential, sys.fipsMode, sys.calibratedCountFloor, sys.cryptoRand)
+	kdf, err := createKDF(kdfOpts, area.keySize, callerSuppliedCredential, sys.fipsMode, sys.calibratedCountFloor, sys.cryptoRand)
 	if err != nil {
 		return err
 	}
@@ -205,7 +228,7 @@ func formatCore(ctx context.Context, f *os.File, device string, opts, kdfOpts fo
 	// Derive key from passphrase. The passphrase is the caller's memory and
 	// stays that way -- see deriveKeyEnclave -- but what is derived from it is
 	// held locked from here on.
-	passphraseKey, err := deriveAreaKey(kdf, masterKeySize)
+	passphraseKey, err := deriveAreaKey(kdf, area.keySize)
 	if err != nil {
 		return err
 	}
@@ -227,7 +250,7 @@ func formatCore(ctx context.Context, f *os.File, device string, opts, kdfOpts fo
 	defer custody.Release(afData)
 
 	// Encrypt the AF-split key material with the passphrase-derived key; the result is plain memory because it goes to disk as is.
-	encryptedKeyMaterial, err := areacipher.Default().WithFIPS(sys.fipsMode()).EncryptEnclave(custody, afData, passphraseKey)
+	encryptedKeyMaterial, err := area.transform.EncryptEnclave(custody, afData, passphraseKey)
 	if err != nil {
 		return err
 	}
@@ -243,7 +266,7 @@ func formatCore(ctx context.Context, f *os.File, device string, opts, kdfOpts fo
 	// Create metadata structure
 	// keyslot0Size is the actual size of keyslot 0's area
 	// keyslotsAreaSize is the total reserved space for keyslots (allows adding more keys)
-	metadata := createMetadata(kdf, digestKDF, digestValue, opts, masterKeySize,
+	metadata := createMetadataWithArea(kdf, digestKDF, digestValue, opts, masterKeySize, area,
 		int(keyslotAreaStart), int(alignedKeyMaterialSize), int(keyslotsAreaSize), int(dataOffset))
 
 	// Write and sync keyslot 0 and the area filler first, the header copies last as the commit point; old header copies go before everything.
@@ -268,7 +291,15 @@ func formatCore(ctx context.Context, f *os.File, device string, opts, kdfOpts fo
 	}
 
 	// The commit point. The header writer syncs each copy before returning.
-	return writeHeaderTo(f, hdr, metadata, sys.syncDevice)
+	if err := writeHeaderTo(f, hdr, metadata, sys.syncDevice); err != nil {
+		return err
+	}
+	if opts.keepVolumeKey != nil {
+		// An authenticated segment's data area is formatted after the
+		// header, with this key; the caller owns the copy it takes.
+		return opts.keepVolumeKey(masterKey)
+	}
+	return nil
 }
 
 // DefaultCipher is the cipher dm-crypt is configured with when
@@ -298,9 +329,25 @@ type FormatParams struct {
 	SectorSize   int         // zero: DefaultSectorSize
 	MetadataSize int         // zero: 16 KiB header area
 
+	// KeyslotCipher is the keyslot-area cipher spec, as cryptsetup's
+	// --keyslot-cipher; zero: aes-xts-plain64.
+	KeyslotCipher string
+	// KeyslotKeySize is the keyslot-area key size in bits, as cryptsetup's
+	// --keyslot-key-size; zero: the volume key's length when it keys AES-XTS
+	// (else 512; in FIPS mode 512 also for a 384-bit volume key) for an XTS
+	// area, 256 for an AES-CBC area. FIPS mode takes only AES-XTS at 256 or
+	// 512 bits.
+	KeyslotKeySize int
+
 	Label, Subsystem string
 
 	KDF KDFParams
+
+	// Integrity selects an authenticated segment: "hmac(sha256)",
+	// "hmac(sha512)" or "aead" (aes-gcm-random). Empty means no integrity.
+	// The volume key then holds the cipher key followed by the integrity
+	// key, sized by integrity.Params.VolumeKeyBytes.
+	Integrity string
 }
 
 // Validate refuses a FormatParams Format cannot write: a cipher, mode and
@@ -313,6 +360,27 @@ type FormatParams struct {
 // returns an error.
 func (p FormatParams) Validate() error {
 	return p.validateWith(fips.Probe)
+}
+
+// integrityParams resolves p.Integrity against the cipher spec and cipher
+// key size with integrity.Select. KeySize is the cipher key alone; zero
+// takes the largest key the combination admits (512 bits for XTS, 256 for
+// GCM). An unknown combination is ErrUnsupported, a non-approved one in FIPS
+// mode fips.ErrNotApproved, both before any device is opened.
+func (p FormatParams) integrityParams(mode fips.Mode) (integrity.Params, error) {
+	encryption := cipherSpecOrDefault(p.Cipher)
+	if p.KeySize < 0 || p.KeySize%8 != 0 {
+		return integrity.Params{}, &errs.Error{Kind: ErrInvalidArgument,
+			Detail: fmt.Sprintf("key size %d bits is not a whole number of bytes", p.KeySize)}
+	}
+	cipherKeyBytes := p.KeySize / 8
+	if cipherKeyBytes == 0 {
+		cipherKeyBytes = maxKeySize / 8
+		if strings.Contains(encryption, "gcm") {
+			cipherKeyBytes = minKeySize / 8
+		}
+	}
+	return integrity.Select(encryption, p.Integrity, cipherKeyBytes, mode)
 }
 
 func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
@@ -331,6 +399,22 @@ func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
 		return err
 	}
 
+	if p.Integrity != "" {
+		if _, err := p.integrityParams(fipsMode()); err != nil {
+			return err
+		}
+		if !integrity.HasDataFormatter() {
+			return &errs.Error{Kind: ErrUnsupported,
+				Detail: "integrity data format needs pkg/dmcrypt linked in"}
+		}
+		// The cipher spec was admitted by integrity.Select; only the
+		// label checks of validateFormatChoices still apply.
+		return validateFormatChoices(formatOptionsForTest{
+			Cipher: "aes", CipherMode: "xts-plain64", KeySize: maxKeySize,
+			Label: p.Label, Subsystem: p.Subsystem,
+		})
+	}
+
 	cipher, mode := splitCipherSpec(cipherSpecOrDefault(p.Cipher))
 	if err := validateFormatChoices(formatOptionsForTest{
 		Cipher: cipher, CipherMode: mode, KeySize: keySize,
@@ -345,6 +429,14 @@ func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
 		if afSize/header.AFStripes != keyBytes {
 			return ErrInvalidArgument
 		}
+	}
+
+	volumeKeyBits := keySize
+	if volumeKeyBits == 0 {
+		volumeKeyBits = DefaultKeySize
+	}
+	if _, err := resolveKeyslotArea(p.KeyslotCipher, p.KeyslotKeySize, volumeKeyBits/8, fipsMode()); err != nil {
+		return err
 	}
 	return nil
 }
@@ -396,17 +488,30 @@ func (p FormatParams) toFormatOptions(device string, fipsMode fips.Mode) (opts, 
 	if hash == 0 {
 		hash = DefaultHash
 	}
+	// An authenticated segment's volume key is the cipher key followed by
+	// the integrity key; keyslots and the digest cover the whole of it.
+	// validateWith resolved the combination already, so err is nil here.
+	integrityType := ""
+	if p.Integrity != "" {
+		if ip, err := p.integrityParams(fipsMode); err == nil {
+			keySize = ip.VolumeKeyBytes() * 8
+			integrityType = ip.Combination().Type
+		}
+	}
 
 	opts = formatOptionsForTest{
-		Device:       device,
-		Label:        p.Label,
-		Subsystem:    p.Subsystem,
-		Cipher:       cipher,
-		CipherMode:   mode,
-		KeySize:      keySize,
-		HashAlgo:     hashAlgoName(hash),
-		SectorSize:   sectorSize,
-		MetadataSize: p.MetadataSize,
+		Integrity:      integrityType,
+		Device:         device,
+		Label:          p.Label,
+		Subsystem:      p.Subsystem,
+		Cipher:         cipher,
+		CipherMode:     mode,
+		KeySize:        keySize,
+		HashAlgo:       hashAlgoName(hash),
+		SectorSize:     sectorSize,
+		MetadataSize:   p.MetadataSize,
+		KeyslotCipher:  p.KeyslotCipher,
+		KeyslotKeySize: p.KeyslotKeySize,
 	}
 
 	kdfType, kdfHash := p.KDF.resolved(fipsMode)
@@ -430,6 +535,33 @@ func (p FormatParams) toFormatOptions(device string, fipsMode fips.Mode) (opts, 
 // second time. pass is the caller's enclave and stays the caller's: it is
 // only ever borrowed, for the passphrase derivation.
 func (v *Volume) Format(ctx context.Context, pass enclave.ByteAccess, p FormatParams) error {
+	var volumeKey enclave.ByteAccess
+	if err := v.formatHeader(ctx, pass, p, &volumeKey); err != nil {
+		return err
+	}
+	if volumeKey == nil {
+		return nil
+	}
+	// The data area of an authenticated segment is formatted with the
+	// device lock, the flock and the O_EXCL claim released: activation
+	// opens the device and reads the header through this Volume again.
+	if err := v.formatIntegrityData(ctx, volumeKey); err != nil {
+		return errAt("Volume.Format", v.path, err)
+	}
+	return nil
+}
+
+// formatHeader writes the header under the volume lock. For an
+// authenticated segment it leaves a copy of the volume key in *keep.
+func (v *Volume) formatHeader(ctx context.Context, pass enclave.ByteAccess, p FormatParams, keep *enclave.ByteAccess) (retErr error) {
+	// A volume key kept before a later failure is destroyed here; the caller
+	// receives it only on success.
+	defer func() {
+		if retErr != nil && *keep != nil {
+			v.sys.custody.Release(*keep)
+			*keep = nil
+		}
+	}()
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if err := v.checkOpen("Volume.Format"); err != nil {
@@ -445,6 +577,18 @@ func (v *Volume) Format(ctx context.Context, pass enclave.ByteAccess, p FormatPa
 	}
 
 	opts, kdfOpts := p.toFormatOptions(v.path, v.sys.fipsMode())
+	if opts.Integrity != "" {
+		opts.keepVolumeKey = func(key enclave.ByteAccess) error {
+			return secret.Borrow(op, key, func(b []byte) error {
+				cloned, err := v.sys.custody.Clone(op, b)
+				if err != nil {
+					return err
+				}
+				*keep = cloned
+				return nil
+			})
+		}
+	}
 
 	// Refuse a SHA-1 KDF or an unwritable AF/digest hash before locking the device.
 	if err := refuseSHA1ForCreation(kdfOpts.KDFType, kdfOpts.HashAlgo, v.sys.fipsMode()); err != nil {
@@ -497,6 +641,14 @@ func (v *Volume) Format(ctx context.Context, pass enclave.ByteAccess, p FormatPa
 // keyslotsAreaSize is the total reserved space for all keyslots (for Config.KeyslotsSize)
 func createMetadata(kdf, digestKDF *header.KDF, digestValue string, opts formatOptionsForTest,
 	masterKeySize, keyslotOffset, keyslot0Size, keyslotsAreaSize, dataOffset int) *header.Metadata {
+	area := keyslotAreaChoice{spec: keyslotAreaEncryption, keySize: masterKeySize}
+	return createMetadataWithArea(kdf, digestKDF, digestValue, opts, masterKeySize, area,
+		keyslotOffset, keyslot0Size, keyslotsAreaSize, dataOffset)
+}
+
+// createMetadataWithArea is createMetadata with keyslot 0's area cipher and key size chosen.
+func createMetadataWithArea(kdf, digestKDF *header.KDF, digestValue string, opts formatOptionsForTest,
+	masterKeySize int, area keyslotAreaChoice, keyslotOffset, keyslot0Size, keyslotsAreaSize, dataOffset int) *header.Metadata {
 
 	// Create the keyslot; priority stays unset, as cryptsetup writes it.
 	keyslots := make(map[string]*header.Keyslot)
@@ -505,11 +657,11 @@ func createMetadata(kdf, digestKDF *header.KDF, digestValue string, opts formatO
 		KeySize: masterKeySize,
 		Area: &header.KeyslotArea{
 			Type:    "raw",
-			KeySize: masterKeySize,
+			KeySize: area.keySize,
 			Offset:  formatSize(int64(keyslotOffset)),
 			Size:    formatSize(int64(keyslot0Size)),
-			// The keyslot area cipher is areacipher.Default (AES-XTS), not the data cipher.
-			Encryption: keyslotAreaEncryption,
+			// The keyslot area cipher is the caller's keyslot cipher, not the data cipher.
+			Encryption: area.spec,
 		},
 		KDF: kdf,
 		AF: &header.AntiForensic{
@@ -528,6 +680,16 @@ func createMetadata(kdf, digestKDF *header.KDF, digestValue string, opts formatO
 		IVTweak:    "0",
 		Encryption: opts.Cipher + "-" + opts.CipherMode,
 		SectorSize: opts.SectorSize,
+	}
+	if opts.Integrity != "" {
+		// cryptsetup 2.7.x writes the member with both journal fields
+		// "none" and no key_size: the integrity key size follows from the
+		// type and the segment's share of the volume key.
+		segments["0"].SetIntegrity(header.SegmentIntegrity{
+			Type:              opts.Integrity,
+			JournalEncryption: integrity.JournalNone,
+			JournalIntegrity:  integrity.JournalNone,
+		})
 	}
 
 	// Create digests
@@ -627,5 +789,5 @@ func createDigest(masterKey enclave.ByteAccess, hashAlgo string, sys volumeSys) 
 	return kdf, encoded, nil
 }
 
-// keyslotAreaEncryption is the only keyslot area encryption written: AES-XTS plain64, independent of the data cipher.
+// keyslotAreaEncryption is the default keyslot area encryption, AES-XTS plain64, independent of the data cipher; see resolveKeyslotArea.
 const keyslotAreaEncryption = areacipher.WriteSpec

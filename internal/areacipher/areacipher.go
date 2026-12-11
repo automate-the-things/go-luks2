@@ -74,8 +74,10 @@ type Transform struct {
 	fips fips.Mode // see WithFIPS
 }
 
-// WriteSpec is the ONLY area encryption this module writes to a keyslot:
-// AES-XTS tweaked on the 64-bit sector index. It is deliberately not the
+// WriteSpec is the DEFAULT area encryption this module writes to a keyslot:
+// AES-XTS tweaked on the 64-bit sector index. A caller may name any other
+// spec Parse accepts as the keyslot cipher (cryptsetup's --keyslot-cipher);
+// in FIPS mode only the AES-XTS specs are written. It is deliberately not the
 // container's DATA cipher, which describes the data segment and says nothing
 // about how keyslots are wrapped.
 const WriteSpec = "aes-xts-plain64"
@@ -347,8 +349,9 @@ func ValidateXTSKeySize(n int) error {
 // ValidateVolumeKeySize reports whether a volume key of n bytes keys an AES
 // data cipher: one AES key (16, 24 or 32 bytes, CBC and the like) or two
 // (32, 48 or 64, XTS). The volume key of a dm-integrity volume also carries
-// the integrity key, and is refused here; such a volume is not activated
-// either.
+// the integrity key, and is refused here; keyslot screening admits those
+// sizes separately, from the integrity combination table
+// (internal/integrity.VolumeKeySizes).
 func ValidateVolumeKeySize(n int) error {
 	switch n {
 	case 16, 24, 32, 48, 64:

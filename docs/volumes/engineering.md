@@ -273,6 +273,7 @@ function or method takes a boolean argument. Constructors take functional option
 | `SectorSize` | `DefaultSectorSize` (512) |
 | `MetadataSize` | 16 KiB header area |
 | `KDF` | `DefaultKDFType()`: PBKDF2-SHA512 in FIPS mode, Argon2id otherwise |
+| `Integrity` | No authenticated segment. `hmac(sha256)` or `hmac(sha512)` over `aes-xts-plain64`, or `aead` over `aes-gcm-random`, makes one; `KeySize` stays the cipher key, and the volume key is the cipher key followed by the integrity key |
 
 `filesystem.MountParams` carries source, target, type,
 mount flags and data string. An empty type is detected with `blkid`;
@@ -285,7 +286,23 @@ The on-disk schema (binary header, JSON metadata, keyslots area layout) is
 to the volume lifecycle specifically: `Format` writes both header copies and
 fills the rest of the 16 MiB header region with random bytes, so the
 allocation (not the content) of a new container is fixed at format time; the
-data area is left as it was. A header-only wipe (crypto-erase) is
+data area is left as it was, except for an authenticated segment.
+
+With `FormatParams.Integrity` set, `Format` writes the header as cryptsetup
+2.7 does (segment `integrity` member with `type`, `journal_encryption` and
+`journal_integrity` `none`, no `key_size`; keyslot and digest over the
+combined key; a 512-bit keyslot area key) and then formats the data area as
+luksFormat does: it zeroes the first 4096 bytes of the segment, loads an
+eight-sector dm-integrity table so the kernel writes the superblock
+(`INTEGRITY_format`, lib/integrity/integrity.c), activates the stacked
+dm-integrity and dm-crypt pair under a temporary name, writes zeros over the
+whole top device in 1 MiB chunks so every sector carries a valid tag
+(`crypt_wipe_device`, lib/setup.c), and tears both mappings down. ctx is
+checked between chunks. A failure removes whatever mapping was created; the
+header stays, and formatting again redoes both. The pass runs after `Format`
+has released the volume's lock and needs `pkg/dmcrypt` linked in (otherwise
+the params are refused with `ErrUnsupported`): `pkg/dmcrypt` imports
+`pkg/luks2`, so it registers the pass through `internal/integrity`. A header-only wipe (crypto-erase) is
 [wipe](../wipe/engineering.md)'s contract.
 
 ## Test strategy
