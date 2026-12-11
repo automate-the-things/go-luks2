@@ -167,6 +167,9 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 		return nil, errAt(op, v.path, err)
 	}
 	defer func() { _ = claimed.Close() }()
+	if err := reencryptFromMedium(dev); err != nil {
+		return nil, errAt(op, v.path, err)
+	}
 	_, m, err := dev.readHeader()
 	if err != nil {
 		return nil, errAt(op, v.path, err)
@@ -343,6 +346,9 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 		return nil, errAt(op, v.path, err)
 	}
 	defer func() { _ = claimed.Close() }()
+	if err := reencryptFromMedium(dev); err != nil {
+		return nil, errAt(op, v.path, err)
+	}
 	_, m, err := dev.readHeader()
 	if err != nil {
 		return nil, errAt(op, v.path, err)
