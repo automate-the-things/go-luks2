@@ -10,9 +10,11 @@ keyslot, as cryptsetup's `--keyslot-cipher` and `--keyslot-key-size`.
 
 - The accepted specs are those `areacipher.Parse` reads: `aes-xts-plain64`,
   `aes-xts-plain`, `aes-cbc-essiv:sha256`, `aes-cbc-plain64`, `aes-cbc-plain`.
-- A spec outside that list is refused with `ErrUnsupported`. In FIPS mode an
-  AES-CBC spec is refused with `ErrUnsupported` that also matches
-  `ErrFIPSNotApproved`: only AES-XTS wraps keyslots there.
+- A spec outside that list is refused with `ErrUnsupported`. FIPS mode takes
+  only AES-XTS at 256 or 512 bits (XTS-AES-128 and XTS-AES-256, SP 800-38E):
+  an AES-CBC spec, or an XTS key size of 384 bits, is refused with
+  `ErrUnsupported` that also matches `ErrFIPSNotApproved`. A zero key size
+  that would follow a 384-bit volume key is 512 bits in FIPS mode.
 - A key size the cipher cannot use (XTS: 256, 384, 512 bits; CBC: 128, 192,
   256 bits) is refused with `ErrInvalidArgument`.
 - `Volume.Format` writes keyslot 0's `area.encryption` and `area.key_size`
