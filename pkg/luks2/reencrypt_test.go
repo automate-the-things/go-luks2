@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -368,6 +369,133 @@ func TestReencryptCrashTornZone(t *testing.T) {
 		}
 		f.checkDone(t)
 	})
+}
+
+// reencTestResizeHotzone sets the size of the in-reencryption segment and
+// moves every segment after it by the same amount, so the header still reads.
+func reencTestResizeHotzone(t *testing.T, path string, size uint64) {
+	t.Helper()
+
+	_, m, err := readHeaderForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	segs, ok := doc["segments"].(map[string]any)
+	if !ok {
+		t.Fatal("the header JSON has no segments object")
+	}
+	var hot map[string]any
+	for _, s := range segs {
+		seg, _ := s.(map[string]any)
+		flags, _ := seg["flags"].([]any)
+		for _, fl := range flags {
+			if fl == "in-reencryption" {
+				hot = seg
+			}
+		}
+	}
+	if hot == nil {
+		t.Fatal("the header has no in-reencryption segment")
+	}
+	num := func(v any) uint64 {
+		s, _ := v.(string)
+		n, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			t.Fatalf("segment number %v: %v", v, err)
+		}
+		return n
+	}
+	hotOffset, oldSize := num(hot["offset"]), num(hot["size"])
+	delta := size - oldSize
+	for _, s := range segs {
+		seg, _ := s.(map[string]any)
+		if off := num(seg["offset"]); off > hotOffset {
+			seg["offset"] = strconv.FormatUint(off+delta, 10)
+		}
+	}
+	hot["size"] = strconv.FormatUint(size, 10)
+	if raw, err = json.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	writeHeaderJSON(t, path, string(raw))
+}
+
+// TestReencryptResumeRefusesAnOversizedHotzone resumes a checksum image whose
+// in-reencryption segment a tampered header has enlarged. The segment size is
+// not covered by the verification digest, so the resume must refuse it before
+// it reads or writes the zone, and leave the image as it was.
+func TestReencryptResumeRefusesAnOversizedHotzone(t *testing.T) {
+	sizes := map[string]uint64{
+		"past the data area":      1 << 20,
+		"over the hot zone limit": 2 * reencryptMaxHotzoneLength,
+	}
+	for name, size := range sizes {
+		t.Run(name, func(t *testing.T) {
+			f := newReencFixture(t, 512)
+			if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			if err := f.run(t, context.Background(), crashSys("write the hot zone data", 1), f.oldKey, f.newKey); !errors.Is(err, errReencTestCrash) {
+				t.Fatalf("run: %v, want the simulated crash", err)
+			}
+			reencTestResizeHotzone(t, f.path, size)
+			before, err := os.ReadFile(f.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.run(t, context.Background(), reencTestSys(), f.oldKey, f.newKey); !errors.Is(err, ErrInvalidHeader) {
+				t.Fatalf("resume: %v, want ErrInvalidHeader", err)
+			}
+			after, err := os.ReadFile(f.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatal("the refused resume changed the image")
+			}
+		})
+	}
+}
+
+// TestReencryptRecoverZoneBoundsTheHotzone checks each bound recoverZone puts
+// on a hot zone read from the header before it allocates, reads or writes.
+func TestReencryptRecoverZoneBoundsTheHotzone(t *testing.T) {
+	const block, hashSize, areaSize = 512, 32, 4096
+	cases := []struct {
+		name       string
+		resilience string
+		dataSize   uint64
+		zone       header.ReencryptRange
+	}{
+		{"checksums past the keyslot area", header.ReencryptResilienceChecksum, 1 << 20,
+			header.ReencryptRange{Offset: 0, Length: (areaSize/hashSize + 1) * block}},
+		{"over the hot zone limit", header.ReencryptResilienceChecksum, 1 << 40,
+			header.ReencryptRange{Offset: 0, Length: reencryptMaxHotzoneLength + block}},
+		{"offset past the data area", header.ReencryptResilienceChecksum, 1 << 20,
+			header.ReencryptRange{Offset: 1<<20 + block, Length: block}},
+		{"end past the data area", header.ReencryptResilienceChecksum, 1 << 20,
+			header.ReencryptRange{Offset: 1<<20 - block, Length: 2 * block}},
+		{"journal end past the data area", header.ReencryptResilienceJournal, 1 << 20,
+			header.ReencryptRange{Offset: 1<<20 - block, Length: 2 * block}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// No device: a zone that passes the bounds would panic on r.dev.
+			r := &reencryptRunner{block: block, hashSize: hashSize, areaSize: areaSize,
+				dataSize: tc.dataSize, resilience: tc.resilience}
+			if err := r.recoverZone(context.Background(), tc.zone); !errors.Is(err, ErrInvalidHeader) {
+				t.Fatalf("recoverZone: %v, want ErrInvalidHeader", err)
+			}
+		})
+	}
 }
 
 func TestReencryptCancelResume(t *testing.T) {
