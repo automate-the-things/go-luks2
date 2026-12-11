@@ -759,6 +759,18 @@ func (r *reencryptRunner) recoverZone(ctx context.Context, zone header.Reencrypt
 	if zone.Length == 0 || zone.Length%r.block != 0 {
 		return &errs.Error{Kind: ErrInvalidHeader, Detail: "the hot zone is not a whole number of checksum blocks"}
 	}
+	// The in-reencryption segment's size is not covered by the verification
+	// digest, so bound it before it sizes any allocation, read or write, as
+	// cryptsetup bounds rh->length.
+	if zone.Length > reencryptMaxHotzoneLength {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: "the hot zone exceeds the maximum hot zone length"}
+	}
+	if zone.Offset > r.dataSize || zone.Length > r.dataSize-zone.Offset {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: "the hot zone lies outside the data area"}
+	}
+	if r.resilience == header.ReencryptResilienceChecksum && zone.Length/r.block*r.hashSize > r.areaSize {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: "the hot zone checksums exceed the reencrypt keyslot area"}
+	}
 	switch r.resilience {
 	case header.ReencryptResilienceJournal:
 		return r.recoverJournal(ctx, zone)
