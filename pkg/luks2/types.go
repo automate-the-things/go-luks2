@@ -72,6 +72,11 @@ type formatOptionsForTest struct {
 	// will carry large tokens; metadata that does not fit is refused with
 	// ErrNoSpace rather than grown into.
 	MetadataSize int
+
+	// KeyslotCipher and KeyslotKeySize (bits) are the keyslot-area cipher and
+	// key size; zero values resolve as resolveKeyslotArea states.
+	KeyslotCipher  string
+	KeyslotKeySize int
 }
 
 // volumeInfoForTest contains information about a LUKS volume
