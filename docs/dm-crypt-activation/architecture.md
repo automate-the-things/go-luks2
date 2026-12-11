@@ -143,6 +143,34 @@ either layer removes both. `Deactivate` removes the crypt mapping first, then
 `<name>_dif` when its UUID names the same volume; a `_dif` device of another
 volume is left alone.
 
+### What an authenticated segment detects
+
+Each sector carries a tag computed under the volume key over the sector's
+ciphertext and its sector number. A read whose tag does not verify fails with
+an I/O error (`EIO`) instead of returning data. The tag proves that this
+sector was written at this position under this volume's key; it does not
+prove that it is the latest write there.
+
+| Integrity type (header) | Cipher | Modified sector (any bit of data or tag changed, or a sector moved to another position) | Replayed sector (an older authentic copy of the same sector written back) | Supported here |
+|---|---|---|---|---|
+| `hmac(sha256)` | `aes-xts-plain64` | Detected: the read fails with `EIO` | Not detected: the older data reads back | Format and open; the default |
+| `hmac(sha512)` | `aes-xts-plain64` | Detected: the read fails with `EIO` | Not detected: the older data reads back | Format and open |
+| `aead` | `aes-gcm-random` | Detected: the read fails with `EIO` | Not detected: the older data reads back | Format (`FormatParams`, not the CLI) and open; refused in FIPS mode |
+
+No mode detects replay: a sector, or a whole device, rolled back to an
+earlier state of itself is indistinguishable from the current state, because
+nothing outside the sector records which write is the latest. An
+authenticated segment is therefore protection against modification, not
+against rollback. A caller that needs freshness keeps it outside the volume,
+for example a counter or a hash of the device held in a TPM or by a remote
+party. Without an `integrity` member a segment detects neither: a modified
+sector decrypts to different data and the read succeeds.
+
+The integration suite pins both columns: a flipped byte reads back as `EIO`
+(`TestCompatOurIntegrityVolumeOpensInCryptsetup`), and a device written back
+to an earlier copy opens and reads that copy with no error
+(`TestCompatIntegrityReplayIsNotDetected`).
+
 ## Trust boundary: the kernel-keyring handoff
 
 The volume key lives in go-enclave protected memory for its whole lifetime

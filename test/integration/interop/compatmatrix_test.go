@@ -1353,6 +1353,91 @@ func flipByte(t *testing.T, device string, off int64) {
 	}
 }
 
+// TestCompatIntegrityReplayIsNotDetected pins the limit the integrity
+// documentation states (docs/dm-crypt-activation/architecture.md, "What an
+// authenticated segment detects"): a per-sector tag proves a sector was
+// written under the volume key, not that it is the latest write. The raw
+// device is saved after a first write, a second write goes through the
+// mapping, and the saved bytes, data and tags, are written back. The volume
+// then opens and reads the first write back in full, with no I/O error.
+func TestCompatIntegrityReplayIsNotDetected(t *testing.T) {
+	requireCryptsetupDeclared(t)
+	for _, tc := range []struct {
+		name      string
+		integrity string
+		keyBits   int
+	}{
+		{"hmac(sha256)", "hmac(sha256)", 512},
+		{"hmac(sha512)", "hmac(sha512)", 512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer parallel(t)()
+
+			loop, _ := activationLoop(t, "matrix.img", 96, nil)
+			p := formatParamsForTest(FormatOptions{KeySize: tc.keyBits, PBKDFIterTime: 1})
+			p.Integrity = tc.integrity
+			formatIntegrityVolume(t, loop, p)
+
+			name := runVolume(t, matrixName("matrix-replay"))
+			t.Cleanup(func() { releaseVolume(t, name) })
+			unlock := func() {
+				t.Helper()
+				if err := Unlock(loop, []byte(matrixPassphrase), name); err != nil {
+					t.Fatalf("Unlock: %v", err)
+				}
+			}
+
+			older := randomPattern(t)
+			unlock()
+			mappingRegions(t, name, older)
+			releaseVolume(t, name)
+			saved := readDevice(t, loop)
+
+			unlock()
+			mappingRegions(t, name, randomPattern(t))
+			releaseVolume(t, name)
+
+			writeDevice(t, loop, saved)
+			unlock()
+			got := mappingRegions(t, name, nil)
+			err := readWholeMapping(name)
+			releaseVolume(t, name)
+			if err != nil {
+				t.Fatalf("a replayed older copy read back as %v, want no error", err)
+			}
+			if !bytes.Equal(got, older) {
+				t.Fatal("the replayed volume does not read back the older write")
+			}
+		})
+	}
+}
+
+// readDevice returns every byte of the device.
+func readDevice(t *testing.T, device string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Clean(device))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// writeDevice writes b over the device from offset 0 and syncs it.
+func writeDevice(t *testing.T, device string, b []byte) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Clean(device), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteAt(b, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // withoutDevice masks the backing device of a dm-crypt table line: over
 // dm-integrity it is the <name>_dif device, whose number differs per open.
 func withoutDevice(table string) string {
