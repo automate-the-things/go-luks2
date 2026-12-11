@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff api-baseline coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish
+.PHONY: api-dump api-diff api-baseline coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish ci-image-cache-hash ci-free-disk ci-go-list ci-go-list-cmd
 
 # Default target
 .DEFAULT_GOAL := help
@@ -763,7 +763,10 @@ vet: ## Run go vet, including the integration build tag
 ACTIONLINT_CONFIG   = .github/actionlint.yaml
 
 # With GO_BUILD_TAGS set, golangci-lint runs untagged with every linter, then tagged without unused.
-LINT_TAGGED_PASS = $$LINTER run --output.text.print-issued-lines=false --build-tags=$(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS))) --disable=unused $(GO_TEST_PKG_ARGS) || exit 1;
+# GO_LINT_PKGS: the packages golangci-lint reads (ci-template v1.86.0: a scoped pull request passes its affected-package selection); empty means GO_TEST_PKGS's packages.
+GO_LINT_PKGS ?=
+GO_LINT_PKG_ARGS := $(if $(strip $(GO_LINT_PKGS)),$(GO_LINT_PKGS),$(GO_TEST_PKG_ARGS))
+LINT_TAGGED_PASS = $$LINTER run --output.text.print-issued-lines=false --build-tags=$(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS))) --disable=unused $(GO_LINT_PKG_ARGS) || exit 1;
 
 lint: export AL_CONFIG := $(ACTIONLINT_CONFIG)
 lint: ## Run gofmt, golangci-lint and actionlint over .github/workflows (all required)
@@ -781,7 +784,7 @@ lint: ## Run gofmt, golangci-lint and actionlint over .github/workflows (all req
 		echo "  Install: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)"; \
 		exit 1; \
 	fi; \
-	$$LINTER run --output.text.print-issued-lines=false $(GO_TEST_PKG_ARGS) || exit 1; \
+	$$LINTER run --output.text.print-issued-lines=false $(GO_LINT_PKG_ARGS) || exit 1; \
 	$(if $(strip $(GO_BUILD_TAGS)),$(LINT_TAGGED_PASS)) \
 	echo "$(COLOR_GREEN)✓ Lint passed$(COLOR_RESET)"
 	@echo "$(COLOR_BOLD)Running actionlint...$(COLOR_RESET)"
@@ -1286,6 +1289,8 @@ override CI_STACK_PREFIX := go-luks2-ci-
 #
 # v1.78 (pilot): CI_GO_CACHE_DIR, an absolute host directory (a GitHub-hosted job's runner.temp/go-cache, which actions/cache restores and saves), replaces the named cache volumes: its build/, golangci/ and, on bridge, mod/ are bind-mounted as GOCACHE, GOLANGCI_LINT_CACHE and GOMODCACHE, chowned to the container user first; the files stay world-readable for the save.
 # v7 (in-toolchain-image.sh v7, ci-template v1.85): CI_CACHE_CLASS also takes mq (a merge_group run), and a pr or mq cache volume that is still empty is seeded once from main's, mounted read-only; no class but main ever writes main's.
+# v8 (in-toolchain-image.sh v8, ci-template v1.85.3): a nearly empty pr or mq volume is seeded too: each kind (gobuild, golangci, gomod) is copied from main's when the class's holds less than CI_SEED_MIN_KIB and less than a quarter of main's, so a volume a cancelled first run left with a few files no longer runs cold.
+CI_SEED_MIN_KIB := 524288
 IN_IMAGE_NETWORK ?= none
 CI_OUT ?=
 CI_OUT_DIR ?= $(CURDIR)
@@ -1391,7 +1396,7 @@ ci-toolchain-run: ## Run CMD in the toolchain image over a copy of the checkout 
 		mainvols="$(CI_STACK_PREFIX)cache-main"; \
 		seed=; margs=; \
 		if [ "$$class" != main ]; then \
-			seed="for k in gobuild golangci gomod; do [ -n \"\$$(ls -A /c/\$$k 2>/dev/null)\" ] || [ ! -d /m/\$$k ] || cp -a /m/\$$k/. /c/\$$k/ 2>/dev/null || true; done; "; \
+			seed="for k in gobuild golangci gomod; do [ -d /m/\$$k ] || continue; c=\$$(du -sk /c/\$$k 2>/dev/null | cut -f1); m=\$$(du -sk /m/\$$k 2>/dev/null | cut -f1); c=\$${c:-0}; m=\$${m:-0}; if [ -n \"\$$(ls -A /c/\$$k 2>/dev/null)\" ]; then [ \"\$$c\" -lt $(CI_SEED_MIN_KIB) ] && [ \$$((c * 4)) -lt \"\$$m\" ] || continue; fi; cp -a /m/\$$k/. /c/\$$k/ 2>/dev/null || true; done; "; \
 			margs="-v $$mainvols-gobuild:/m/gobuild:ro -v $$mainvols-golangci:/m/golangci:ro -v $$mainvols-gomod:/m/gomod:ro"; \
 		fi; \
 		docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
@@ -1650,19 +1655,25 @@ ci-trim-caches: ## Keep this repository's CI cache volumes under CI_CACHE_MAX_GI
 
 # ci-mask-lan and ci-image-history as Makefile recipes; test/makefile holds them to the template.
 
-# ci-mask-lan prints ::add-mask:: for every private-IPv4 host in the runner's proxy, cache and registry variables.
+# ci-mask-lan prints ::add-mask:: for every internal host in the runner's proxy, cache and registry variables: an RFC 1918
+# address, a name under an internal suffix or a single-label name (ci-mask-lan.sh, ci-template v1.85.3).
 ci-mask-lan: SHELL := /bin/bash
 ci-mask-lan: .SHELLFLAGS := -euo pipefail -c
 ci-mask-lan: ## Mask the LAN addresses the runner's environment names (CI, ruling 887)
 	@private() { \
-		case $$1 in \
+		local h=$${1,,}; \
+		h=$${h%.}; \
+		case $$h in \
 		10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) return 0 ;; \
+		'' | direct | off) return 1 ;; \
+		*.internal | *.lan | *.local | *.localdomain | *.home.arpa | *.corp) return 0 ;; \
+		*.*) return 1 ;; \
 		esac; \
-		return 1; \
+		return 0; \
 	}; \
 	for v in $$(compgen -e); do \
 		case $$v in \
-		DEVCACHE_* | GOPROXY | CI_REGISTRY | CI_IMAGE_REGISTRY | RELEASE_REGISTRY | GITHUB_SERVER_URL) ;; \
+		DEVCACHE_* | GOPROXY | *_REGISTRY | GITHUB_SERVER_URL) ;; \
 		*) continue ;; \
 		esac; \
 		IFS='|, ' read -ra entries <<<"$${!v}"; \
@@ -1677,12 +1688,15 @@ ci-mask-lan: ## Mask the LAN addresses the runner's environment names (CI, rulin
 		done; \
 	done
 
-# ci-image-history fails when an image's history or config carries an RFC 1918 address; it names the entry, never the address.
+# ci-image-history fails when an image's history or config carries an RFC 1918 address, a runner-provided internal
+# address or host name (exactly the values ci-mask-lan masks), or a credential's shape (a GitHub token, an AWS access
+# key id, a PEM private key, a URL with a password); it names the entry and the class, never the value. It runs on
+# every runner kind (ci-image-history.sh v2, ci-template v1.85.3).
 IMAGES ?=
 ci-image-history: export IH_IMAGES := $(IMAGES)
 ci-image-history: SHELL := /bin/bash
 ci-image-history: .SHELLFLAGS := -euo pipefail -c
-ci-image-history: ## Fail when an image's history or config carries a private address (CI, ruling 888)
+ci-image-history: ## Fail when an image's history or config carries a private or runner-provided address or a credential (CI, rulings 888, 901)
 	@set -f; set -- $$IH_IMAGES; set +f; \
 	if [ $$# -eq 0 ]; then \
 		echo "usage: make ci-image-history IMAGES='<image>...'" >&2; \
@@ -1690,6 +1704,12 @@ ci-image-history: ## Fail when an image's history or config carries a private ad
 	fi; \
 	octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'; \
 	private="(^|[^0-9.])(10\.$$octet|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.$$octet\.$$octet([^0-9]|\$$)"; \
+	credential='(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[a-zA-Z][a-zA-Z0-9+.-]*://[^/@[:space:]:]+:[^/@[:space:]]+@)'; \
+	internal=$$($(MAKE) -s --no-print-directory ci-mask-lan | sed -n 's/^::add-mask:://p' | sort -u); \
+	runner_lines() { \
+		[ -n "$$internal" ] || return 0; \
+		{ grep -Fiwn -f <(printf '%s\n' "$$internal") <<<"$$1" || :; } | cut -d: -f1; \
+	}; \
 	status=0; \
 	for image in "$$@"; do \
 		if ! history=$$(docker history --no-trunc --format '{{.CreatedBy}} {{.Comment}}' "$$image") || \
@@ -1701,14 +1721,31 @@ ci-image-history: ## Fail when an image's history or config carries a private ad
 			echo "ci-image-history: $$image: history entry $$entry carries a private address" >&2; \
 			status=1; \
 		done < <(grep -En "$$private" <<<"$$history" || :); \
+		while read -r entry; do \
+			echo "ci-image-history: $$image: history entry $$entry carries a runner-provided address" >&2; \
+			status=1; \
+		done < <(runner_lines "$$history"); \
+		while IFS=: read -r entry _; do \
+			echo "ci-image-history: $$image: history entry $$entry carries a credential" >&2; \
+			status=1; \
+		done < <(grep -En "$$credential" <<<"$$history" || :); \
 		if grep -Eq "$$private" <<<"$$config"; then \
 			echo "ci-image-history: $$image: its config (env, labels, command) carries a private address" >&2; \
+			status=1; \
+		fi; \
+		if [ -n "$$(runner_lines "$$config")" ]; then \
+			echo "ci-image-history: $$image: its config (env, labels, command) carries a runner-provided address" >&2; \
+			status=1; \
+		fi; \
+		if grep -Eq "$$credential" <<<"$$config"; then \
+			echo "ci-image-history: $$image: its config (env, labels, command) carries a credential" >&2; \
 			status=1; \
 		fi; \
 	done; \
 	exit "$$status"
 
-# ci-image-cache-resolve, -pull, -save and -publish: the template's ci-image-cache.sh v6 (ci-template v1.85) as
+# ci-image-cache-resolve, -pull, -save, -publish and -hash: the template's ci-image-cache.sh v8 (ci-template v1.85.3;
+# v7's bounded publish retry and `hash`, and v8's check of the image before `save` writes the hand-off) as
 # Makefile recipes, github.com path only (the other-forge registry path is not adopted here). IMAGE_FAMILY is
 # toolchain (the default) or it; the local tag is `make -s <family>-image`, the ghcr.io name
 # ghcr.io/<owner>/<repo>/toolchain:<hash>-main or .../ci-it:<hash>-main, where <hash> is `make -s <family>-hash`
@@ -1719,6 +1756,7 @@ ci-image-history: ## Fail when an image's history or config carries a private ad
 #            refused unless its id is the builder's; else IMAGE_REF, the digest resolved once; else the lookup
 #            itself. A handover that cannot be taken fails, never builds. Exits 1 on a miss (the job builds).
 #   save     writes the daemon's image to IMAGE_FILE and prints its id
+#   hash     prints the content hash alone, with no Docker daemon and no network (the hosted Go cache key, v1.85.2)
 #   publish  main only: builds (toolchain) or takes the run's build (it), scans it with trivy image and
 #            ci-image-history, and pushes it when ghcr.io lacks its tag (toolchain-image.yml, publish-integration-image)
 # IMAGE_TAR, IMAGE_ID and IMAGE_REF come from the job step's environment; the token (GHCR_TOKEN) reaches curl and
@@ -1730,7 +1768,7 @@ if [ "${GITHUB_SERVER_URL:-}" != https://github.com ]; then
   case $mode in
     pull) echo "ci-image-cache: no image cache on this forge; the job builds the image"; exit 1 ;;
     resolve) echo "ci-image-cache: no image cache on this forge" >&2; exit 1 ;;
-    save) ;;
+    save | hash) ;;
     *) die "publish runs on github.com only" ;;
   esac
 fi
@@ -1746,6 +1784,10 @@ esac
 if [ "$mode" = save ]; then
   [ -n "${CIC_FILE:-}" ] || die "usage: make -s ci-image-cache-save IMAGE_FAMILY=toolchain|it IMAGE_FILE=<file>"
   got=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || die "the daemon holds no $local_tag to save"
+  # v8 (ci-template v1.85.3): a hand-off is a workflow artifact, which anyone who can read a public repository's
+  # runs can download: the image is checked first, as publish checks before every push.
+  make -s ci-image-history IMAGES="$local_tag" \
+    || die "$local_tag carries a private address, a runner-provided address or a credential in its history or config; refusing to save it"
   docker save -o "$CIC_FILE" "$local_tag" || die "docker save of $local_tag failed"
   printf '%s\n' "$got"
   exit 0
@@ -1762,6 +1804,10 @@ else
   hash=${local_tag##*:}
 fi
 [[ $hash =~ ^[A-Za-z0-9_.-]{1,100}$ ]] || die "the $fam content hash '$hash' is not a tag"
+if [ "$mode" = hash ]; then
+  printf '%s\n' "$hash"
+  exit 0
+fi
 # The ONE tag every event class reads, and only main writes.
 tag="$hash-main"
 ref="ghcr.io/$path:$tag"
@@ -1912,7 +1958,7 @@ endef
 
 IMAGE_FAMILY ?= toolchain
 IMAGE_FILE ?=
-CI_IMAGE_CACHE_TARGETS := ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish
+CI_IMAGE_CACHE_TARGETS := ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish ci-image-cache-hash
 $(CI_IMAGE_CACHE_TARGETS): SHELL := /bin/bash
 $(CI_IMAGE_CACHE_TARGETS): .SHELLFLAGS := -euo pipefail -c
 $(CI_IMAGE_CACHE_TARGETS): export CI_IMAGE_CACHE_SH := $(value CI_IMAGE_CACHE_RECIPE)
@@ -1930,6 +1976,104 @@ ci-image-cache-save: ## Write the daemon's IMAGE_FAMILY image to IMAGE_FILE for 
 	@mode=save fam=$$CIC_FAMILY; eval "$$CI_IMAGE_CACHE_SH"
 ci-image-cache-publish: ## Scan and push the IMAGE_FAMILY image to ghcr.io when it lacks this hash, on main only (toolchain-image.yml, ci.yml publish-integration-image)
 	@mode=publish fam=$$CIC_FAMILY; eval "$$CI_IMAGE_CACHE_SH"
+ci-image-cache-hash: ## Print the content hash of the IMAGE_FAMILY image alone, with no daemon or network (CI, ci-template v1.85.2)
+	@mode=hash fam=$$CIC_FAMILY; eval "$$CI_IMAGE_CACHE_SH"
+
+# ci-free-disk: the template's ci-free-disk.sh v1 (ci-template v1.86.0) as a Makefile recipe (#211). It frees a
+# GitHub-hosted runner's disk only when it is short, and in the background, so a job's first steps run while the
+# preinstalled toolsets it never uses are deleted:
+#   start  nothing off a GitHub-hosted runner (RUNNER_ENVIRONMENT) or when the filesystem of DOCKER_ROOT (default
+#          /var/lib/docker, else /) has CI_FREE_DISK_MIN_GB free (default 40); otherwise deletes FREE_DISK_PATHS in
+#          the background and records the pid in $RUNNER_TEMP/ci-free-disk.pid
+#   wait   waits for that deletion, at most CI_FREE_DISK_WAIT_SECONDS (default 600), then prints the free space; it
+#          fails only when the deletion is still running at the bound
+# It never touches Docker's data, the workspace or the tool cache Go uses.
+define CI_FREE_DISK_RECIPE
+: "${CI_FREE_DISK_MIN_GB:=40}"
+: "${CI_FREE_DISK_WAIT_SECONDS:=600}"
+: "${RUNNER_TEMP:?RUNNER_TEMP is not set}"
+DOCKER_ROOT=${DOCKER_ROOT:-/var/lib/docker}
+FREE_DISK_PATHS=${FREE_DISK_PATHS:-/usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift /usr/local/julia* /opt/az /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft}
+pidf="$RUNNER_TEMP/ci-free-disk.pid"
+
+free_gb() {
+  local d=$DOCKER_ROOT
+  [ -d "$d" ] || d=/
+  df -P -B1G "$d" 2>/dev/null | awk 'NR == 2 { print $4 }'
+}
+
+case "${CFD_ACTION:-}" in
+  start)
+    if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+      echo "free disk: not a GitHub-hosted runner; nothing to do"
+      exit 0
+    fi
+    f=$(free_gb)
+    if [ -n "$f" ] && [ "$f" -ge "$CI_FREE_DISK_MIN_GB" ]; then
+      echo "free disk: ${f} GB free, at least ${CI_FREE_DISK_MIN_GB}; nothing to delete"
+      exit 0
+    fi
+    echo "free disk: ${f:-unknown} GB free, under ${CI_FREE_DISK_MIN_GB}; deleting the unused toolsets in the background"
+    nohup sudo rm -rf $FREE_DISK_PATHS >/dev/null 2>&1 &
+    echo $! > "$pidf"
+    ;;
+  wait)
+    if [ ! -f "$pidf" ]; then
+      echo "free disk: no deletion was started"
+      exit 0
+    fi
+    pid=$(cat "$pidf")
+    t=0
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ "$t" -ge "$CI_FREE_DISK_WAIT_SECONDS" ]; then
+        echo "::error::the disk deletion is still running after ${CI_FREE_DISK_WAIT_SECONDS} s"
+        exit 1
+      fi
+      sleep 2
+      t=$((t + 2))
+    done
+    rm -f "$pidf"
+    echo "free disk: ${t} s waited; $(free_gb) GB free"
+    ;;
+  *)
+    echo "usage: make ci-free-disk FREE_DISK=start|wait" >&2
+    exit 2
+    ;;
+esac
+endef
+
+FREE_DISK ?=
+ci-free-disk: SHELL := /bin/bash
+ci-free-disk: .SHELLFLAGS := -uo pipefail -c
+ci-free-disk: export CI_FREE_DISK_SH := $(value CI_FREE_DISK_RECIPE)
+ci-free-disk: export CFD_ACTION := $(FREE_DISK)
+ci-free-disk: ## Free a short GitHub-hosted runner's disk in the background (FREE_DISK=start), or wait for it (FREE_DISK=wait) (CI, ci-template v1.86)
+	@eval "$$CI_FREE_DISK_SH"
+
+# ci-go-list: `go list -e -json -tags <set> ./...` for each `;`-separated TAGSETS entry (an entry may be empty), each
+# after its `@@ci-affected tags=<set>` marker line, in the toolchain image (ci-toolchain-run), for
+# .github/scripts/ci-affected.py (ci-template v1.86.0), whose default runner is the template's
+# scripts/in-toolchain-image.sh. ci-go-list-cmd writes the command ci-affected.py takes as --golist-cmd (it passes
+# the tag sets as arguments) to $RUNNER_TEMP, outside the checkout, and prints its path.
+TAGSETS ?=
+ci-go-list: SHELL := /bin/bash
+ci-go-list: .SHELLFLAGS := -euo pipefail -c
+ci-go-list: export GL_SETS := $(TAGSETS)
+ci-go-list: ## List the module's packages as JSON per build-tag set, in the toolchain image (CI, ci-affected.py)
+	@IFS=';' read -ra sets <<<"$$GL_SETS" || :; \
+	[ "$${#sets[@]}" -gt 0 ] || sets=(''); \
+	loop='set -e'; \
+	for t in "$${sets[@]}"; do \
+		[[ $$t =~ ^[A-Za-z0-9_.,]*$$ ]] || { echo "ci-go-list: build tags with unexpected characters: $$t" >&2; exit 2; }; \
+		loop="$$loop; echo '@@ci-affected tags=$$t' && go list -e -json -tags '$$t' ./..."; \
+	done; \
+	$(MAKE) -s --no-print-directory ci-toolchain-run CMD="$$loop"
+
+ci-go-list-cmd: ## Write ci-affected.py's --golist-cmd (make ci-go-list) to RUNNER_TEMP and print its path (CI)
+	@f="$${RUNNER_TEMP:?RUNNER_TEMP is not set}/ci-go-list"; \
+	printf '%s\n' '#!/bin/sh' 'sets=; for t in "$$@"; do sets="$$sets$$t;"; done' 'exec make -s --no-print-directory -C "$(CURDIR)" ci-go-list TAGSETS="$$sets"' > "$$f"; \
+	chmod 0755 "$$f"; \
+	printf '%s\n' "$$f"
 
 
 # Never build through a go.work workspace.
