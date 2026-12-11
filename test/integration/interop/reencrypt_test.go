@@ -125,13 +125,17 @@ func TestInteropResumeInterruptedCryptsetup(t *testing.T) {
 	args := append([]string{"reencrypt", "--init-only", "--batch-mode"}, reencryptKDF...)
 	cryptsetupWithPassphrase(t, append(args, loopDev)...)
 
-	cmd := cryptsetupCommand(fipsImportPassphrase, "reencrypt", "--resume-only", "--batch-mode", "--hotzone-size", "64k", loopDev)
+	// 4 KiB hot zones make the run tens of thousands of zones, each with its
+	// header commits, so it cannot finish before the interrupt; one that
+	// lands before the run starts leaves the init-only state, still a
+	// reencryption for this library to resume.
+	cmd := cryptsetupCommand(fipsImportPassphrase, "reencrypt", "--resume-only", "--batch-mode", "--hotzone-size", "4k", loopDev)
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting cryptsetup reencrypt: %v", err)
 	}
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	_ = cmd.Process.Signal(syscall.SIGINT)
 	err := cmd.Wait()
 	var exitErr *exec.ExitError
@@ -150,7 +154,12 @@ func TestInteropResumeInterruptedCryptsetup(t *testing.T) {
 func TestInteropCryptsetupResumesOurs(t *testing.T) {
 	for _, res := range []string{luks2.ReencryptResilienceChecksum, luks2.ReencryptResilienceJournal, luks2.ReencryptResilienceNone} {
 		t.Run(res, func(t *testing.T) {
-			loopDev, plaintext := reencryptVolume(t, "reenc-cs-resumes-"+res, 64)
+			// A checksum hot zone is the reencrypt keyslot area's hash count
+			// times the sector size, capped at 1 GiB: with the default 16 MiB
+			// keyslots area one zone covers the whole volume and the run ends
+			// before the cancel is seen. A 1 MiB keyslots area and 512-byte
+			// sectors cut the run into several zones, as cryptsetup would.
+			loopDev, plaintext := reencryptVolume(t, "reenc-cs-resumes-"+res, 64, "--sector-size", "512", "--luks2-keyslots-size", "1048576")
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			v, err := luks2.Open(ctx, loopDev)
