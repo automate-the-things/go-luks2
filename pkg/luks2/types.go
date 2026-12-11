@@ -5,6 +5,8 @@
 package luks2
 
 import (
+	"github.com/jeremyhahn/go-enclave"
+
 	"github.com/jeremyhahn/go-luks2/internal/header"
 )
 
@@ -72,6 +74,20 @@ type formatOptionsForTest struct {
 	// will carry large tokens; metadata that does not fit is refused with
 	// ErrNoSpace rather than grown into.
 	MetadataSize int
+
+	// Integrity is the segment's integrity type ("hmac(sha256)", ...) when
+	// the segment is authenticated, empty otherwise. KeySize then counts
+	// the cipher key and the integrity key together.
+	Integrity string
+
+	// keepVolumeKey, when set, is handed the volume key once the header is
+	// committed, to take its own copy; formatCore still releases its own.
+	keepVolumeKey func(key enclave.ByteAccess) error
+
+	// KeyslotCipher and KeyslotKeySize (bits) are the keyslot-area cipher and
+	// key size; zero values resolve as resolveKeyslotArea states.
+	KeyslotCipher  string
+	KeyslotKeySize int
 }
 
 // volumeInfoForTest contains information about a LUKS volume

@@ -9,6 +9,7 @@ package luks2
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"os"
@@ -334,7 +335,7 @@ func TestTheUnlockPathRefusesEveryShapeTheRemovalGuardMustNotCount(t *testing.T)
 				t.Fatalf("the fixture lost its sibling keyslot")
 			}
 
-			key, err := unlockKeyslot(context.Background(), path, siblingSlotID, []byte(conformancePassphrase), sibling, metadata.Digests, testVolumeSys())
+			key, err := unlockKeyslot(context.Background(), path, siblingSlotID, []byte(conformancePassphrase), sibling, metadata.Digests, metadata.Segments, testVolumeSys())
 			if err == nil {
 				mustDestroy(t, key)
 				t.Fatal("the unlock path accepted a keyslot this test asserts it cannot open; the shape is not damaged the way it claims")
@@ -399,7 +400,7 @@ func TestScreenKeyslotAcceptsAKeyslotThisLibraryWrote(t *testing.T) {
 	}
 	keyslot := metadata.Keyslots["0"]
 
-	plan, err := screenKeyslot("0", keyslot, metadata.Digests, fips.Probe)
+	plan, err := screenKeyslot("0", keyslot, metadata.Digests, metadata.Segments, fips.Probe)
 	if err != nil {
 		t.Fatalf("the screen refused a keyslot this library just wrote: %v", err)
 	}
@@ -447,7 +448,7 @@ func TestScreenKeyslotKeepsTheDigestBindingClassification(t *testing.T) {
 		digest.Keyslots = nil
 	}
 
-	_, err = screenKeyslot("0", metadata.Keyslots["0"], metadata.Digests, fips.Probe)
+	_, err = screenKeyslot("0", metadata.Keyslots["0"], metadata.Digests, metadata.Segments, fips.Probe)
 	if err == nil {
 		t.Fatal("the screen accepted a keyslot no digest authenticates")
 	}
@@ -733,7 +734,7 @@ func TestScreenKeyslotRefusalsAreTypedAndAttributed(t *testing.T) {
 				tc.apply(keyslot)
 			}
 
-			_, err = screenKeyslot("0", keyslot, metadata.Digests, fips.Probe)
+			_, err = screenKeyslot("0", keyslot, metadata.Digests, metadata.Segments, fips.Probe)
 			if err == nil {
 				t.Fatal("the screen accepted the keyslot")
 			}
@@ -751,6 +752,98 @@ func TestScreenKeyslotRefusalsAreTypedAndAttributed(t *testing.T) {
 				t.Fatal("refusal carries no detail")
 			}
 		})
+	}
+}
+
+// TestKeyslotVolumeKeySizeAdmitsIntegrityKeys pins the sizes keyslot
+// screening admits: every AES data-cipher size, and the cipher-plus-integrity
+// keys of cryptsetup --integrity volumes (64 and 96 bytes for hmac-sha256).
+func TestKeyslotVolumeKeySizeAdmitsIntegrityKeys(t *testing.T) {
+	digests := map[string]*header.Digest{"0": {Keyslots: []string{"0"}, Segments: []string{"0"}}}
+	integritySegment := &header.Segment{Type: "crypt", Encryption: "aes-xts-plain64"}
+	integritySegment.SetUnknownMember("integrity", json.RawMessage(`{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"none"}`))
+	withIntegrity := map[string]*header.Segment{"0": integritySegment}
+	plain := map[string]*header.Segment{"0": {Type: "crypt", Encryption: "aes-xts-plain64"}}
+
+	for _, n := range []int{16, 24, 32, 48, 64} {
+		if err := validateKeyslotVolumeKeySize("0", n, digests, plain); err != nil {
+			t.Errorf("a %d-byte volume key for a plain segment was refused: %v", n, err)
+		}
+	}
+	for _, n := range []int{16, 24, 32, 48, 64, 96, 128} {
+		if err := validateKeyslotVolumeKeySize("0", n, digests, withIntegrity); err != nil {
+			t.Errorf("a %d-byte volume key for an integrity segment was refused: %v", n, err)
+		}
+	}
+	refused := func(name string, n int, segments map[string]*header.Segment) {
+		t.Helper()
+		err := validateKeyslotVolumeKeySize("0", n, digests, segments)
+		if err == nil {
+			t.Errorf("%s: a %d-byte volume key was admitted", name, n)
+			return
+		}
+		if !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("%s: a %d-byte refusal is not ErrInvalidArgument: %v", name, n, err)
+		}
+	}
+	for _, n := range []int{0, 1, 40, 65, 80, 95, 97, 112, 256} {
+		refused("integrity segment", n, withIntegrity)
+	}
+	for _, n := range []int{96, 128} {
+		refused("plain segment", n, plain)
+		refused("no segments", n, nil)
+		// Bound to one plain and one integrity segment: not every bound segment carries integrity.
+		mixed := map[string]*header.Segment{"0": integritySegment, "1": plain["0"]}
+		mixedDigests := map[string]*header.Digest{"0": {Keyslots: []string{"0"}, Segments: []string{"0", "1"}}}
+		if err := validateKeyslotVolumeKeySize("0", n, mixedDigests, mixed); err == nil {
+			t.Errorf("a %d-byte key bound to a plain segment as well was admitted", n)
+		}
+	}
+}
+
+// A plain aes-xts-plain64 segment whose keyslot declares an integrity-sized
+// volume key is refused by the passphrase-free screen and not counted by the
+// removal guard; the same keyslot bound to an integrity segment passes.
+func TestScreenKeyslotIntegrityKeySizeOnlyForIntegritySegments(t *testing.T) {
+	defer parallel(t)()
+
+	path := newImage(t, "screen-integrity-keysize.img")
+	formatWithLibrary(t, path)
+
+	_, metadata, err := readHeaderForTest(path)
+	if err != nil {
+		t.Fatalf("ReadHeader failed: %v", err)
+	}
+	if enc := metadata.Segments["0"].Encryption; enc != "aes-xts-plain64" {
+		t.Fatalf("fixture segment encryption = %q, want aes-xts-plain64", enc)
+	}
+	keyslot := *metadata.Keyslots["0"]
+	af := *keyslot.AF
+	af.Stripes = 1000 // 96 x 1000 bytes of AF material fits the area 64 x 4000 did.
+	keyslot.AF = &af
+	keyslot.KeySize = 96
+
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	if _, err := screenKeyslot("0", &keyslot, metadata.Digests, metadata.Segments, fips.Probe); !errors.Is(err, ErrKeyslotNotFound) {
+		t.Fatalf("plain segment, 96-byte key: screen returned %v, want ErrKeyslotNotFound", err)
+	}
+	if keyslotHoldsKeyMaterial(f, "0", &keyslot, metadata.Digests, metadata.Segments, deviceSizeFromFile) {
+		t.Fatal("plain segment, 96-byte key: the removal guard counted the keyslot")
+	}
+
+	segment := *metadata.Segments["0"]
+	segment.SetUnknownMember("integrity", json.RawMessage(`{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"none"}`))
+	segments := map[string]*header.Segment{"0": &segment}
+	if _, err := screenKeyslot("0", &keyslot, metadata.Digests, segments, fips.Probe); err != nil {
+		t.Fatalf("integrity segment, 96-byte key: screen refused it: %v", err)
+	}
+	if !keyslotHoldsKeyMaterial(f, "0", &keyslot, metadata.Digests, segments, deviceSizeFromFile) {
+		t.Fatal("integrity segment, 96-byte key: the removal guard did not count the keyslot")
 	}
 }
 

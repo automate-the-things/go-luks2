@@ -11,7 +11,7 @@ import (
 
 // ci-template v1.85.0 (rulings 1894 and 1901): each CI image is built at most
 // once per run. The Makefile recipes `make ci-image-cache-resolve|pull|save|
-// publish` stand in for the template's ci-image-cache.sh v6; these tests run
+// publish|hash` stand in for the template's ci-image-cache.sh; these tests run
 // them against a stub docker, and pin how ci.yml's jobs take the run's one
 // toolchain image.
 
@@ -28,6 +28,7 @@ case "$1" in
       rm) exit 0 ;;
     esac ;;
   save) : > "$3"; exit 0 ;;
+  history) printf '%s\n' "${STUB_HISTORY:-}"; exit 0 ;;
 esac
 exit 1
 `
@@ -105,6 +106,13 @@ func TestImageCacheSavePrintsTheImageID(t *testing.T) {
 	if _, _, err := runImageCache(t, map[string]string{"STUB_ID": "sha256:cc"}, "ci-image-cache-save"); err == nil {
 		t.Error("save without IMAGE_FILE succeeded")
 	}
+	// ci-image-cache.sh v8 (ci-template v1.85.3): a hand-off is a workflow
+	// artifact, so save checks the image's history first and writes nothing
+	// for one that carries a private address.
+	log, calls, err = runImageCache(t, map[string]string{"STUB_ID": "sha256:cc", "STUB_HISTORY": "RUN wget http://10.1.2.3/x"}, "ci-image-cache-save", "IMAGE_FAMILY=toolchain", "IMAGE_FILE="+file) // lab-string-ok: RFC 1918 masking fixture
+	if err == nil || !strings.Contains(log, "refusing to save it") || strings.Contains(calls, "save -o ") {
+		t.Errorf("save wrote an image whose history carries a private address: %v\n%s\n%s", err, log, calls)
+	}
 }
 
 // TestImageCacheResolveIsReadOnly: without the job token resolve fails (the
@@ -120,6 +128,34 @@ func TestImageCacheResolveIsReadOnly(t *testing.T) {
 	}
 	if _, _, err := runImageCache(t, map[string]string{"GHCR_TOKEN": "x"}, "ci-image-cache-resolve", "IMAGE_FAMILY=release"); err == nil {
 		t.Error("resolve took an unknown image family")
+	}
+}
+
+// TestImageCacheHashPrintsTheContentHash: hash prints the tag of `make -s
+// toolchain-image` alone (ci-image-cache.sh v7's `hash toolchain`, the hosted
+// Go cache key), never touches the Docker daemon, and refuses an unknown
+// family.
+func TestImageCacheHashPrintsTheContentHash(t *testing.T) {
+	image, _, err := runImageCache(t, nil, "toolchain-image")
+	if err != nil {
+		t.Fatalf("make -s toolchain-image: %v\n%s", err, image)
+	}
+	_, want, ok := strings.Cut(strings.TrimSpace(image), ":")
+	if !ok || want == "" {
+		t.Fatalf("make -s toolchain-image printed %q, not <name>:<tag>", image)
+	}
+	log, calls, err := runImageCache(t, nil, "ci-image-cache-hash", "IMAGE_FAMILY=toolchain")
+	if err != nil {
+		t.Fatalf("hash failed: %v\n%s", err, log)
+	}
+	if log != want+"\n" {
+		t.Errorf("hash printed %q, want the content hash %q alone", log, want)
+	}
+	if calls != "" {
+		t.Errorf("hash called docker:\n%s", calls)
+	}
+	if _, _, err := runImageCache(t, nil, "ci-image-cache-hash", "IMAGE_FAMILY=release"); err == nil {
+		t.Error("hash took an unknown image family")
 	}
 }
 
