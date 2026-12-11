@@ -23,10 +23,19 @@ const unknownAreaSpec = "serpent-xts-plain64"
 
 // formatWithKeyslotArea formats a fresh image with the given keyslot-area
 // parameters, then reopens it and unlocks it with the passphrase.
+// nonFIPSTestSys is testVolumeSys outside FIPS mode, whatever mode the test
+// binary runs in: AES-CBC keyslot areas are refused in FIPS mode, so the tests
+// that write them pin the mode off (the FIPS refusals have tests of their own).
+func nonFIPSTestSys() volumeSys {
+	sys := testVolumeSys()
+	sys.fipsMode = func() fips.Mode { return false }
+	return sys
+}
+
 func formatWithKeyslotArea(t *testing.T, name, spec string, bits int) string {
 	t.Helper()
 	path := newImage(t, name)
-	v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
+	v, err := Open(context.Background(), path, withTestSys(nonFIPSTestSys()))
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -43,7 +52,7 @@ func formatWithKeyslotArea(t *testing.T, name, spec string, bits int) string {
 		t.Fatalf("Close failed: %v", err)
 	}
 
-	reopened, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
+	reopened, err := Open(context.Background(), path, withTestSys(nonFIPSTestSys()))
 	if err != nil {
 		t.Fatalf("reopen failed: %v", err)
 	}
@@ -90,7 +99,7 @@ func TestFormatWritesTheChosenKeyslotArea(t *testing.T) {
 func TestAddKeyslotWritesTheChosenKeyslotArea(t *testing.T) {
 	defer parallel(t)()
 	path := formatWithKeyslotArea(t, "keyslot-area-add.img", "", 0)
-	v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
+	v, err := Open(context.Background(), path, withTestSys(nonFIPSTestSys()))
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -164,7 +173,7 @@ func TestEveryKeyslotWriterTakesTheKeyslotCipher(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := formatWithKeyslotArea(t, "keyslot-area-writer.img", "", 0)
-			v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
+			v, err := Open(context.Background(), path, withTestSys(nonFIPSTestSys()))
 			if err != nil {
 				t.Fatalf("Open failed: %v", err)
 			}
@@ -331,9 +340,7 @@ func TestFormatRefusesABadKeyslotArea(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sys := testVolumeSys()
-			if tc.fips {
-				sys.fipsMode = func() fips.Mode { return true }
-			}
+			sys.fipsMode = func() fips.Mode { return fips.Mode(tc.fips) }
 			path := newImage(t, "keyslot-area-refused.img")
 			before := readAreaBytes(t, path, 0, goldenPrefixBytes)
 			v, err := Open(context.Background(), path, withTestSys(sys))
