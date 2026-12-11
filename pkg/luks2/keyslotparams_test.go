@@ -184,38 +184,77 @@ func TestEveryKeyslotWriterTakesTheKeyslotCipher(t *testing.T) {
 	}
 }
 
-// TestAddKeyslotRefusesACBCKeyslotCipherInFIPSMode pins that FIPS mode
-// refuses a non-approved keyslot-area cipher on AddKeyslot before any write.
-func TestAddKeyslotRefusesACBCKeyslotCipherInFIPSMode(t *testing.T) {
+// TestAddKeyslotRefusesANonApprovedKeyslotAreaInFIPSMode pins that FIPS mode
+// refuses a non-approved keyslot area on AddKeyslot before any write: an
+// AES-CBC cipher, and AES-192-XTS (a 384-bit XTS key, outside SP 800-38E).
+func TestAddKeyslotRefusesANonApprovedKeyslotAreaInFIPSMode(t *testing.T) {
 	defer parallel(t)()
-	path := formatWithKeyslotArea(t, "keyslot-area-add-fips.img", "", 0)
-	v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
-	if err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-	defer func() { _ = v.Close() }()
-	v.sys.fipsMode = func() fips.Mode { return true }
-	pass := newTestPassphrase(t)
-	defer func() { _ = pass.Destroy() }()
-	key, err := v.Unlock(context.Background(), pass)
-	if err != nil {
-		t.Fatalf("Unlock failed: %v", err)
-	}
-	defer key.Destroy()
+	for _, tc := range []struct {
+		name, spec string
+		bits       int
+	}{
+		{"cbc", "aes-cbc-essiv:sha256", 256},
+		{"xts-384", "aes-xts-plain64", 384},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := formatWithKeyslotArea(t, "keyslot-area-add-fips.img", "", 0)
+			v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
+			if err != nil {
+				t.Fatalf("Open failed: %v", err)
+			}
+			defer func() { _ = v.Close() }()
+			v.sys.fipsMode = func() fips.Mode { return true }
+			pass := newTestPassphrase(t)
+			defer func() { _ = pass.Destroy() }()
+			key, err := v.Unlock(context.Background(), pass)
+			if err != nil {
+				t.Fatalf("Unlock failed: %v", err)
+			}
+			defer key.Destroy()
 
-	before := fileDigest(t, path)
-	added := newPassphraseEnclave(t, "a cbc keyslot credential")
-	defer func() { _ = added.Destroy() }()
-	_, err = v.AddKeyslot(context.Background(), key, added, KeyslotParams{
-		KeyslotCipher:  "aes-cbc-essiv:sha256",
-		KeyslotKeySize: 256,
-		KDF:            KDFParams{Type: KDFPBKDF2, IterTime: time.Millisecond},
-	})
-	if !errors.Is(err, ErrUnsupported) || !errors.Is(err, ErrFIPSNotApproved) {
-		t.Fatalf("AddKeyslot(aes-cbc-essiv) in FIPS mode = %v, want ErrUnsupported and ErrFIPSNotApproved", err)
+			before := fileDigest(t, path)
+			added := newPassphraseEnclave(t, "a refused keyslot credential")
+			defer func() { _ = added.Destroy() }()
+			_, err = v.AddKeyslot(context.Background(), key, added, KeyslotParams{
+				KeyslotCipher:  tc.spec,
+				KeyslotKeySize: tc.bits,
+				KDF:            KDFParams{Type: KDFPBKDF2, IterTime: time.Millisecond},
+			})
+			if !errors.Is(err, ErrUnsupported) || !errors.Is(err, ErrFIPSNotApproved) {
+				t.Fatalf("AddKeyslot(%s/%d) in FIPS mode = %v, want ErrUnsupported and ErrFIPSNotApproved", tc.spec, tc.bits, err)
+			}
+			if fileDigest(t, path) != before {
+				t.Fatal("the refused AddKeyslot wrote to the device")
+			}
+		})
 	}
-	if fileDigest(t, path) != before {
-		t.Fatal("the refused AddKeyslot wrote to the device")
+}
+
+// TestResolveKeyslotAreaKeySizeInFIPSMode pins the XTS area key sizes FIPS
+// mode accepts: 256 and 512 bits explicitly, and a zero size that would follow
+// a 384-bit volume key is 512 bits instead of AES-192-XTS.
+func TestResolveKeyslotAreaKeySizeInFIPSMode(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		bits, vkBytes int
+		fipsMode      bool
+		want          int
+	}{
+		{"explicit 256", 256, 64, true, 32},
+		{"explicit 512", 512, 32, true, 64},
+		{"zero at a 256-bit volume key", 0, 32, true, 32},
+		{"zero at a 384-bit volume key", 0, 48, true, 64},
+		{"zero at a 384-bit volume key, not fips", 0, 48, false, 48},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveKeyslotArea("aes-xts-plain64", tc.bits, tc.vkBytes, fips.Mode(tc.fipsMode))
+			if err != nil {
+				t.Fatalf("resolveKeyslotArea = %v", err)
+			}
+			if got.keySize != tc.want {
+				t.Fatalf("keySize = %d, want %d", got.keySize, tc.want)
+			}
+		})
 	}
 }
 
@@ -288,6 +327,7 @@ func TestFormatRefusesABadKeyslotArea(t *testing.T) {
 		{"xts size", "aes-xts-plain64", 128, false, ErrInvalidArgument},
 		{"partial byte", "aes-xts-plain64", 260, false, ErrInvalidArgument},
 		{"cbc in fips mode", "aes-cbc-essiv:sha256", 256, true, ErrUnsupported},
+		{"xts-384 in fips mode", "aes-xts-plain64", 384, true, ErrUnsupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sys := testVolumeSys()

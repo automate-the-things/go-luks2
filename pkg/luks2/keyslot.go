@@ -196,8 +196,10 @@ type KeyslotParams struct {
 	// --keyslot-cipher; zero: aes-xts-plain64, whatever the volume's other
 	// keyslots use. KeyslotKeySize is its key size in bits, as
 	// --keyslot-key-size; zero: the volume key's length when it keys AES-XTS
-	// (else 512) for an XTS area, 256 for an AES-CBC area. ChangeKeyslot
-	// ignores both: the rewritten slot keeps its area cipher.
+	// (else 512; in FIPS mode 512 also for a 384-bit volume key) for an XTS
+	// area, 256 for an AES-CBC area. FIPS mode takes only AES-XTS at 256 or
+	// 512 bits. ChangeKeyslot ignores both: the rewritten slot keeps its area
+	// cipher.
 	KeyslotCipher  string
 	KeyslotKeySize int
 }
