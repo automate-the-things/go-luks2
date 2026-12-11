@@ -5479,7 +5479,7 @@ jobs:
               exit 0
             fi
             while IFS=$'\t' read -r id ref; do
-              [ -n "$id" ] && [ "$id" -lt "$RUN_ID" ] || continue
+              if [ -z "$id" ] || [ "$id" -ge "$RUN_ID" ]; then continue; fi
               pr=$(sed -nE 's#^gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]+$#\1#p' <<<"$ref")
               why=
               if [ -n "$me" ] && [ "$pr" = "$me" ] && [ "refs/heads/$ref" != "$MQ_REF" ] && [ "$ref" != "$MQ_REF" ]; then
