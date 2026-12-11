@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -117,26 +116,29 @@ func TestInteropResumeCryptsetupInitOnly(t *testing.T) {
 	assertCryptsetupReads(t, loopDev, plaintext, "reenc-init-only-read", "cryptsetup, after this library finished its reencryption")
 }
 
-// TestInteropResumeInterruptedCryptsetup: cryptsetup is stopped by SIGINT in
-// the middle of its run, which it handles by finishing the hot zone and
-// recording its progress; this library resumes from there.
+// TestInteropResumeInterruptedCryptsetup: cryptsetup is killed in the middle
+// of its run, as by a crash, leaving its last checkpoint and possibly a hot
+// zone; this library recovers the zone and resumes from there.
 func TestInteropResumeInterruptedCryptsetup(t *testing.T) {
 	loopDev, plaintext := reencryptVolume(t, "reenc-interrupted", 256)
 	args := append([]string{"reencrypt", "--init-only", "--batch-mode"}, reencryptKDF...)
 	cryptsetupWithPassphrase(t, append(args, loopDev)...)
 
 	// 4 KiB hot zones make the run tens of thousands of zones, each with its
-	// header commits, so it cannot finish before the interrupt; one that
-	// lands before the run starts leaves the init-only state, still a
-	// reencryption for this library to resume.
+	// header commits, so it runs for well over a minute. The interrupt is a
+	// kill, as a crash or power loss is: cryptsetup finishes its run on a
+	// SIGINT it takes before or inside the loop, which left the volume fully
+	// reencrypted and the test measuring nothing. A kill that lands before
+	// the run starts leaves the init-only state, still a reencryption for
+	// this library to resume; one inside a zone leaves a hot zone to recover.
 	cmd := cryptsetupCommand(fipsImportPassphrase, "reencrypt", "--resume-only", "--batch-mode", "--hotzone-size", "4k", loopDev)
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting cryptsetup reencrypt: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
-	_ = cmd.Process.Signal(syscall.SIGINT)
+	time.Sleep(time.Second)
+	_ = cmd.Process.Kill()
 	err := cmd.Wait()
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) {
