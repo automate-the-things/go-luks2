@@ -83,6 +83,11 @@ type formatOptionsForTest struct {
 	// keepVolumeKey, when set, is handed the volume key once the header is
 	// committed, to take its own copy; formatCore still releases its own.
 	keepVolumeKey func(key enclave.ByteAccess) error
+
+	// KeyslotCipher and KeyslotKeySize (bits) are the keyslot-area cipher and
+	// key size; zero values resolve as resolveKeyslotArea states.
+	KeyslotCipher  string
+	KeyslotKeySize int
 }
 
 // volumeInfoForTest contains information about a LUKS volume

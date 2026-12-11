@@ -74,8 +74,10 @@ type Transform struct {
 	fips fips.Mode // see WithFIPS
 }
 
-// WriteSpec is the ONLY area encryption this module writes to a keyslot:
-// AES-XTS tweaked on the 64-bit sector index. It is deliberately not the
+// WriteSpec is the DEFAULT area encryption this module writes to a keyslot:
+// AES-XTS tweaked on the 64-bit sector index. A caller may name any other
+// spec Parse accepts as the keyslot cipher (cryptsetup's --keyslot-cipher);
+// in FIPS mode only the AES-XTS specs are written. It is deliberately not the
 // container's DATA cipher, which describes the data segment and says nothing
 // about how keyslots are wrapped.
 const WriteSpec = "aes-xts-plain64"
