@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1167,7 +1168,7 @@ func TestCompatLibraryFormats(t *testing.T) {
 	}
 }
 
-func TestCompatIntegrityVolumeIsRefusedForActivation(t *testing.T) {
+func TestCompatIntegrityVolumeOpensOverDmIntegrity(t *testing.T) {
 	requireCryptsetupDeclared(t)
 	for _, tc := range []struct {
 		name    string
@@ -1179,37 +1180,272 @@ func TestCompatIntegrityVolumeIsRefusedForActivation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			defer parallel(t)()
 
+			// --integrity-no-wipe leaves the tags unset, so only sectors
+			// written through a mapping read back; both sides read only
+			// what the other wrote.
 			loop := csVolume(t, "--integrity", "hmac-sha256", "--integrity-no-wipe", "--key-size", tc.keyBits)
-			before := deviceDigest(t, loop, 16<<20)
+			if err := harness.TestKey(loop, []byte(matrixPassphrase)); err != nil {
+				t.Fatalf("TestKey on an integrity volume: %v", err)
+			}
+
+			theirs := randomPattern(t)
+			cs := csMapping(t, loop, []byte(matrixPassphrase))
+			mappingRegions(t, cs, theirs)
+			csCrypt, csDif := dmTable(t, cs), dmTable(t, cs+"_dif")
+			csClose(t, cs)
+
 			name := runVolume(t, matrixName("matrix-integrity"))
 			t.Cleanup(func() { releaseVolume(t, name) })
-			if err := Unlock(loop, []byte(matrixPassphrase), name); !errors.Is(err, luks2.ErrUnsupported) {
-				t.Fatalf("Unlock of an integrity volume = %v, want ErrUnsupported", err)
+			if err := Unlock(loop, []byte(matrixPassphrase), name); err != nil {
+				t.Fatalf("Unlock of an integrity volume: %v", err)
 			}
-			if IsUnlocked(name) {
-				t.Fatal("a mapping exists after the refused Unlock")
+			if !bytes.Equal(mappingRegions(t, name, nil), theirs) {
+				t.Fatal("go-luks2's mapping reads other bytes than cryptsetup's mapping wrote")
 			}
-			if deviceDigest(t, loop, 16<<20) != before {
-				t.Fatal("the refused Unlock changed the device")
-			}
-
-			// Volume.Unlock refuses the integrity segment before it reads a
-			// keyslot (integrity is not supported), so key recovery -- TestKey and the
-			// existing credential of AddKey -- is refused for either key size.
-			if err := harness.TestKey(loop, []byte(matrixPassphrase)); !errors.Is(err, luks2.ErrUnsupported) {
-				t.Fatalf("TestKey on an integrity volume = %v, want ErrUnsupported", err)
-			}
-			if err := AddKey(loop, []byte(matrixPassphrase), []byte(matrixNew), matrixAddKeyOptions); !errors.Is(err, luks2.ErrUnsupported) {
-				t.Fatalf("AddKey on an integrity volume = %v, want ErrUnsupported", err)
-			}
-			if deviceDigest(t, loop, 16<<20) != before {
-				t.Fatal("a refused AddKey changed the device")
+			ourCrypt, ourDif := dmTable(t, name), dmTable(t, name+"_dif")
+			mine := randomPattern(t)
+			mappingRegions(t, name, mine)
+			releaseVolume(t, name)
+			if mappingExists(name) || mappingExists(name+"_dif") {
+				t.Fatal("a mapping is left after the close")
 			}
 
-			theirs := csMapping(t, loop, []byte(matrixPassphrase))
-			csClose(t, theirs)
+			if ourDif != csDif {
+				t.Errorf("dm-integrity table\n ours: %s\n cryptsetup: %s", ourDif, csDif)
+			}
+			if withoutDevice(ourCrypt) != withoutDevice(csCrypt) {
+				t.Errorf("dm-crypt table\n ours: %s\n cryptsetup: %s", ourCrypt, csCrypt)
+			}
+
+			cs = csMapping(t, loop, []byte(matrixPassphrase))
+			got := mappingRegions(t, cs, nil)
+			csClose(t, cs)
+			if !bytes.Equal(got, mine) {
+				t.Fatal("cryptsetup's mapping reads other bytes than go-luks2's mapping wrote")
+			}
 		})
 	}
+}
+
+// TestCompatOurIntegrityVolumeOpensInCryptsetup is the other direction:
+// go-luks2 formats an authenticated volume -- the header, the dm-integrity
+// superblock and the zero pass through the stacked pair -- and writes data
+// through its own mapping. cryptsetup then opens it with the same tables,
+// reads that data back and every other sector without a tag error, and a
+// byte flipped on the medium reads back as an I/O error.
+func TestCompatOurIntegrityVolumeOpensInCryptsetup(t *testing.T) {
+	requireCryptsetupDeclared(t)
+	for _, tc := range []struct {
+		name      string
+		integrity string
+		keyBits   int
+	}{
+		{"hmac(sha256) over a 256-bit key", "hmac(sha256)", 256},
+		{"hmac(sha256) over a 512-bit key", "hmac(sha256)", 512},
+		{"hmac(sha512) over a 512-bit key", "hmac(sha512)", 512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer parallel(t)()
+
+			loop, _ := activationLoop(t, "matrix.img", 96, nil)
+			p := formatParamsForTest(FormatOptions{KeySize: tc.keyBits, PBKDFIterTime: 1})
+			p.Integrity = tc.integrity
+			formatIntegrityVolume(t, loop, p)
+
+			name := runVolume(t, matrixName("matrix-ourintegrity"))
+			t.Cleanup(func() { releaseVolume(t, name) })
+			if err := Unlock(loop, []byte(matrixPassphrase), name); err != nil {
+				t.Fatalf("Unlock of the volume go-luks2 formatted: %v", err)
+			}
+			mine := randomPattern(t)
+			mappingRegions(t, name, mine)
+			ourCrypt, ourDif := dmTable(t, name), dmTable(t, name+"_dif")
+			releaseVolume(t, name)
+
+			cs := csMapping(t, loop, []byte(matrixPassphrase))
+			csCrypt, csDif := dmTable(t, cs), dmTable(t, cs+"_dif")
+			if got := mappingRegions(t, cs, nil); !bytes.Equal(got, mine) {
+				csClose(t, cs)
+				t.Fatal("cryptsetup's mapping reads other bytes than go-luks2's mapping wrote")
+			}
+			// The zero pass gave every sector a valid tag: the whole device
+			// reads, not only the regions written.
+			if err := readWholeMapping(cs); err != nil {
+				csClose(t, cs)
+				t.Fatalf("cryptsetup's mapping of a freshly formatted volume does not read in full: %v", err)
+			}
+			csClose(t, cs)
+
+			if ourDif != csDif {
+				t.Errorf("dm-integrity table\n ours: %s\n cryptsetup: %s", ourDif, csDif)
+			}
+			if withoutDevice(ourCrypt) != withoutDevice(csCrypt) {
+				t.Errorf("dm-crypt table\n ours: %s\n cryptsetup: %s", ourCrypt, csCrypt)
+			}
+			if !strings.Contains(csDif, " integrity ") || !strings.Contains(csCrypt, "integrity:") {
+				t.Errorf("cryptsetup did not stack dm-crypt over dm-integrity:\n %s\n %s", csCrypt, csDif)
+			}
+
+			// Flip one byte in the middle of the data area, past the
+			// header, the superblock and the journal.
+			flipByte(t, loop, 56<<20)
+			cs = csMapping(t, loop, []byte(matrixPassphrase))
+			err := readWholeMapping(cs)
+			csClose(t, cs)
+			if !errors.Is(err, syscall.EIO) {
+				t.Fatalf("a flipped byte read back as %v, want an I/O error", err)
+			}
+		})
+	}
+}
+
+// formatIntegrityVolume formats loop with p through (*luks2.Volume).Format,
+// data area included.
+func formatIntegrityVolume(t *testing.T, loop string, p luks2.FormatParams) {
+	t.Helper()
+	ctx := context.Background()
+	v, err := luks2.Open(ctx, loop)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = v.Close() }()
+	pass, err := enclave.NewMemoryCopy([]byte(matrixPassphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pass.Destroy() }()
+	if err := v.Format(ctx, pass, p); err != nil {
+		t.Fatalf("Format with integrity %q: %v", p.Integrity, err)
+	}
+}
+
+// readWholeMapping reads every byte of the mapping name. Each call opens a
+// mapping cryptsetup has just created, so nothing is cached yet and every
+// read reaches dm-integrity's tag check.
+func readWholeMapping(name string) error {
+	f, err := os.Open(filepath.Clean(filepath.Join("/dev/mapper", name)))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	_, err = io.Copy(io.Discard, f)
+	return err
+}
+
+// flipByte inverts the byte at off on the device and syncs it.
+func flipByte(t *testing.T, device string, off int64) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Clean(device), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	b := make([]byte, 1)
+	if _, err := f.ReadAt(b, off); err != nil {
+		t.Fatal(err)
+	}
+	b[0] ^= 0xff
+	if _, err := f.WriteAt(b, off); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCompatIntegrityReplayIsNotDetected pins the limit the integrity
+// documentation states (docs/dm-crypt-activation/architecture.md, "What an
+// authenticated segment detects"): a per-sector tag proves a sector was
+// written under the volume key, not that it is the latest write. The raw
+// device is saved after a first write, a second write goes through the
+// mapping, and the saved bytes, data and tags, are written back. The volume
+// then opens and reads the first write back in full, with no I/O error.
+func TestCompatIntegrityReplayIsNotDetected(t *testing.T) {
+	requireCryptsetupDeclared(t)
+	for _, tc := range []struct {
+		name      string
+		integrity string
+		keyBits   int
+	}{
+		{"hmac(sha256)", "hmac(sha256)", 512},
+		{"hmac(sha512)", "hmac(sha512)", 512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer parallel(t)()
+
+			loop, _ := activationLoop(t, "matrix.img", 96, nil)
+			p := formatParamsForTest(FormatOptions{KeySize: tc.keyBits, PBKDFIterTime: 1})
+			p.Integrity = tc.integrity
+			formatIntegrityVolume(t, loop, p)
+
+			name := runVolume(t, matrixName("matrix-replay"))
+			t.Cleanup(func() { releaseVolume(t, name) })
+			unlock := func() {
+				t.Helper()
+				if err := Unlock(loop, []byte(matrixPassphrase), name); err != nil {
+					t.Fatalf("Unlock: %v", err)
+				}
+			}
+
+			older := randomPattern(t)
+			unlock()
+			mappingRegions(t, name, older)
+			releaseVolume(t, name)
+			saved := readDevice(t, loop)
+
+			unlock()
+			mappingRegions(t, name, randomPattern(t))
+			releaseVolume(t, name)
+
+			writeDevice(t, loop, saved)
+			unlock()
+			got := mappingRegions(t, name, nil)
+			err := readWholeMapping(name)
+			releaseVolume(t, name)
+			if err != nil {
+				t.Fatalf("a replayed older copy read back as %v, want no error", err)
+			}
+			if !bytes.Equal(got, older) {
+				t.Fatal("the replayed volume does not read back the older write")
+			}
+		})
+	}
+}
+
+// readDevice returns every byte of the device.
+func readDevice(t *testing.T, device string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Clean(device))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// writeDevice writes b over the device from offset 0 and syncs it.
+func writeDevice(t *testing.T, device string, b []byte) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Clean(device), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteAt(b, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// withoutDevice masks the backing device of a dm-crypt table line: over
+// dm-integrity it is the <name>_dif device, whose number differs per open.
+func withoutDevice(table string) string {
+	fields := strings.Fields(table)
+	if len(fields) > 6 {
+		fields[6] = "<device>"
+	}
+	return strings.Join(fields, " ")
 }
 
 func sameJSON(t *testing.T, a, b []byte) bool {

@@ -597,7 +597,7 @@ func TestVolumeUnlockRefusesAnIntegritySegment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadHeader failed: %v", err)
 	}
-	metadata.Segments["0"].SetUnknownMember("integrity", json.RawMessage(`{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"none"}`))
+	metadata.Segments["0"].SetUnknownMember("integrity", json.RawMessage(`{"type":"crc32c","journal_encryption":"none","journal_integrity":"none"}`))
 	hdr.SequenceID++
 	if err := writeHeaderInternal(device, hdr, metadata); err != nil {
 		t.Fatalf("writing the fixture failed: %v", err)
@@ -630,6 +630,54 @@ func TestVolumeUnlockRefusesAnIntegritySegment(t *testing.T) {
 	}
 	if err := testKeyForTest(device, passphrase); err != nil {
 		t.Fatalf("the keyslots of an integrity container are no longer usable: %v", err)
+	}
+}
+
+// TestVolumeTargetCarriesTheIntegrityParameters: an hmac(sha256) segment
+// (cryptsetup --integrity hmac-sha256) unlocks, and its Target names the
+// dm-integrity tag and the authenticated dm-crypt cipher.
+func TestVolumeTargetCarriesTheIntegrityParameters(t *testing.T) {
+	device, passphrase := unlockableVolume(t)
+
+	hdr, metadata, err := readHeaderForTest(device)
+	if err != nil {
+		t.Fatalf("ReadHeader failed: %v", err)
+	}
+	keyBytes := metadata.Keyslots["0"].KeySize
+	metadata.Segments["0"].SetUnknownMember("integrity", json.RawMessage(`{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"none"}`))
+	hdr.SequenceID++
+	if err := writeHeaderInternal(device, hdr, metadata); err != nil {
+		t.Fatalf("writing the fixture failed: %v", err)
+	}
+
+	v, err := Open(context.Background(), device, withTestSys(testVolumeSys()))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = v.Close() }()
+	v.sys.blockDeviceOf = func(*os.File) (uint64, error) { return 0x0703, nil }
+
+	pass, err := enclave.NewMemoryCopy(passphrase)
+	if err != nil {
+		t.Fatalf("could not build the test passphrase enclave: %v", err)
+	}
+	defer func() { _ = pass.Destroy() }()
+	key, err := v.Unlock(context.Background(), pass)
+	if err != nil {
+		t.Fatalf("Unlock failed: %v", err)
+	}
+	defer key.Destroy()
+
+	target, err := v.Target(context.Background(), key)
+	if err != nil {
+		t.Fatalf("Target failed: %v", err)
+	}
+	if target.KeySize != keyBytes*8 {
+		t.Errorf("KeySize = %d bits, want %d", target.KeySize, keyBytes*8)
+	}
+	want := TargetIntegrity{TagBytes: 32, Cipher: "capi:authenc(hmac(sha256),xts(aes))-plain64", Arg: "integrity:32:aead"}
+	if target.Integrity == nil || *target.Integrity != want {
+		t.Fatalf("Integrity = %+v, want %+v", target.Integrity, want)
 	}
 }
 

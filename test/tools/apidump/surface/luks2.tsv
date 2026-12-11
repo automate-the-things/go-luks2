@@ -35,7 +35,7 @@ const	TokenTypeRecovery	token.go
 fields	Enrollment{Keyslot,Token}	provider.go
 fields	FIPSImportRequiredError{Device,Keyslots,Digests}	errors.go
 fields	FIPSMigrationError{Device,Stage,State,Err}	errors.go
-fields	FormatParams{Cipher,KeySize,Hash,SectorSize,MetadataSize,KeyslotCipher,KeyslotKeySize,Label,Subsystem,KDF}	format.go
+fields	FormatParams{Cipher,KeySize,Hash,SectorSize,MetadataSize,KeyslotCipher,KeyslotKeySize,Label,Subsystem,KDF,Integrity}	format.go
 fields	KDFCostError{Param,Value,Min,Max}	errors.go
 fields	KDFParams{Type,Hash,IterTime,Iterations,Time,MemoryKiB,Parallel}	kdf.go
 fields	KeyslotInfo{ID,Type,KeySize,Priority,Encryption,KDF}	keyslot.go
@@ -45,7 +45,8 @@ fields	Migration{Keyslot,KeyslotAdded,MigratedDigests,RemovedKeyslots,RetainedNo
 fields	NonApprovedKDF{ID,Type,Hash,Reason}	errors.go
 fields	OrphanedKeyslotError{Keyslot,Err,Cause}	keyprovider.go
 fields	Segment{ID,Type,Offset,Size,Encryption,SectorSize,IVTweak}	header_v2.go
-fields	Target{Major,Minor,Offset,Length,Cipher,KeySize,IVOffset,SectorSize,Flags}	key_v2.go
+fields	TargetIntegrity{TagBytes,Cipher,Arg}	key_v2.go
+fields	Target{Major,Minor,Offset,Length,Cipher,KeySize,IVOffset,SectorSize,Flags,Integrity}	key_v2.go
 fields	Token{Type,Keyslots,Members}	token.go
 func	DefaultKDFSpec	kdf.go
 func	DefaultKDFType	kdf.go
@@ -142,6 +143,7 @@ type	RecoveryKeyFormat	recovery.go
 type	RecoveryKeyOption	recovery.go
 type	Segment	header_v2.go
 type	Target	key_v2.go
+type	TargetIntegrity	key_v2.go
 type	Token	token.go
 type	Volume	volume.go
 var	ErrClosed	errors.go

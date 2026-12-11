@@ -18,6 +18,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/integrity"
 )
 
 // screenKeyslot is the one passphrase-free answer to whether a keyslot can open the volume; unlock and the removal guard both consume it, and the guard may count fewer keyslots than unlock tries, never more.
@@ -51,7 +52,7 @@ type keyslotPlan struct {
 }
 
 // screenKeyslot makes every rejection unlockKeyslot can make without the passphrase, through the same validators, and returns the plan; failures keep their sentinels.
-func screenKeyslot(id string, keyslot *header.Keyslot, digests map[string]*header.Digest, fipsMode func() fips.Mode) (keyslotPlan, error) {
+func screenKeyslot(id string, keyslot *header.Keyslot, digests map[string]*header.Digest, segments map[string]*header.Segment, fipsMode func() fips.Mode) (keyslotPlan, error) {
 	var plan keyslotPlan
 
 	// A LUKS2 "reencrypt" keyslot has no kdf object and its area is a checksum
@@ -112,8 +113,8 @@ func screenKeyslot(id string, keyslot *header.Keyslot, digests map[string]*heade
 			"keyslot %s area encryption %q; the keyslot area transforms this package implements are %s",
 			id, keyslot.Area.Encryption, areacipher.Specs()), Err: ErrKeyslotNotFound}
 	}
-	if err := areacipher.ValidateVolumeKeySize(keyslot.KeySize); err != nil {
-		return plan, &errs.Error{Kind: ErrKeyslotNotFound, Detail: fmt.Sprintf("luks2 keyslot %q: declares a volume key size no AES data cipher can use", id), Err: err}
+	if err := validateKeyslotVolumeKeySize(id, keyslot.KeySize, digests, segments); err != nil {
+		return plan, &errs.Error{Kind: ErrKeyslotNotFound, Detail: fmt.Sprintf("luks2 keyslot %q: declares a volume key size no AES data cipher or integrity combination can use", id), Err: err}
 	}
 	// The area key size is what the KDF derives; missing (0) is refused.
 	plan.areaKeySize = keyslot.Area.KeySize
@@ -202,6 +203,44 @@ func parseKeyslotAreaEncryption(spec string) (areacipher.Transform, error) {
 			spec, areacipher.Specs()), Err: ErrKeyslotNotFound}
 	}
 	return t, nil
+}
+
+// validateKeyslotVolumeKeySize admits a keyslot's volume key size when it
+// keys an AES data cipher, or, only when every segment the keyslot is bound
+// to carries an integrity member, when it is the cipher-plus-integrity key of
+// a supported dm-integrity combination (cryptsetup --integrity). A plain
+// segment is held to areacipher.ValidateVolumeKeySize. Whether an integrity
+// size fits that segment's own combination is checked at unlock, by
+// integrity.FromSegment, which runs only for integrity segments.
+func validateKeyslotVolumeKeySize(id string, n int, digests map[string]*header.Digest, segments map[string]*header.Segment) error {
+	err := areacipher.ValidateVolumeKeySize(n)
+	if err == nil {
+		return nil
+	}
+	if keyslotKeysIntegritySegments(id, digests, segments) && slices.Contains(integrity.VolumeKeySizes(), n) {
+		return nil
+	}
+	return err
+}
+
+// keyslotKeysIntegritySegments reports whether every segment the digests
+// attesting keyslot id name exists and has an integrity member; false when
+// they name none.
+func keyslotKeysIntegritySegments(id string, digests map[string]*header.Digest, segments map[string]*header.Segment) bool {
+	bound := 0
+	for _, digest := range digests {
+		if !digestCovers(digest, id) {
+			continue
+		}
+		for _, segmentID := range digest.Segments {
+			segment := segments[segmentID]
+			if segment == nil || !segment.HasIntegrity() {
+				return false
+			}
+			bound++
+		}
+	}
+	return bound > 0
 }
 
 // digestCovers reports whether a digest attests the named keyslot.
@@ -364,7 +403,7 @@ func keyslotCanOpenVolume(f *os.File, hdr *header.BinaryHeader, metadata *header
 	if _, ok := header.CanonicalKeyslotID(id); !ok {
 		return false
 	}
-	if !keyslotHoldsKeyMaterial(f, id, metadata.Keyslots[id], metadata.Digests, measureDeviceSize) {
+	if !keyslotHoldsKeyMaterial(f, id, metadata.Keyslots[id], metadata.Digests, metadata.Segments, measureDeviceSize) {
 		return false
 	}
 	if !keyslotBoundToDataSegments(metadata, id) {
@@ -374,8 +413,8 @@ func keyslotCanOpenVolume(f *os.File, hdr *header.BinaryHeader, metadata *header
 }
 
 // keyslotHoldsKeyMaterial reports whether a keyslot's area holds key material some passphrase could open, bound or not.
-func keyslotHoldsKeyMaterial(f *os.File, id string, keyslot *header.Keyslot, digests map[string]*header.Digest, measureDeviceSize func(*os.File) (int64, error)) bool {
-	plan, err := screenKeyslot(id, keyslot, digests, fips.Probe)
+func keyslotHoldsKeyMaterial(f *os.File, id string, keyslot *header.Keyslot, digests map[string]*header.Digest, segments map[string]*header.Segment, measureDeviceSize func(*os.File) (int64, error)) bool {
+	plan, err := screenKeyslot(id, keyslot, digests, segments, fips.Probe)
 	if err != nil {
 		return false
 	}
