@@ -25,7 +25,6 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
-	"github.com/jeremyhahn/go-luks2/pkg/dmcrypt"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
@@ -105,7 +104,7 @@ func activateLibrary(t *testing.T, device, name string) {
 		t.Fatalf("Unlock failed: %v", err)
 	}
 	defer key.Destroy()
-	if _, err := dmcrypt.Activate(ctx, v, key, name); err != nil {
+	if err := activateRecorded(v, key, name); err != nil {
 		t.Fatalf("Activate failed: %v", err)
 	}
 }
