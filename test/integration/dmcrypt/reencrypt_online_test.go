@@ -111,17 +111,32 @@ func activateLibrary(t *testing.T, device, name string) {
 
 // fileWriter writes files into dir, each fsynced before its hash is kept,
 // until stopped.
+// writerFiles bounds the load: the writer cycles over this many names, so
+// it rewrites a fixed set of files (writerFiles x 32 KiB) instead of filling
+// the filesystem while the rotation runs.
+const writerFiles = 64
+
+// fileWriter writes 32 KiB files of random data under dir, each named
+// prefix plus a number, and records the hash of every file whose data and
+// directory entry are durable (file and directory fsynced).
 type fileWriter struct {
 	dir    string
+	prefix string
 	mu     sync.Mutex
 	hashes map[string][sha256.Size]byte
+	writes int
 	err    error
 	stop   chan struct{}
 	done   chan struct{}
+	once   sync.Once
 }
 
-func startFileWriter(dir string) *fileWriter {
-	w := &fileWriter{dir: dir, hashes: map[string][sha256.Size]byte{}, stop: make(chan struct{}), done: make(chan struct{})}
+// startFileWriter starts a writer and registers a cleanup that stops it. The
+// writer starts after the mount, so its cleanup runs before the unmount
+// cleanup of newOnlineVolume: no writer holds the filesystem busy.
+func startFileWriter(t *testing.T, dir, prefix string) *fileWriter {
+	t.Helper()
+	w := &fileWriter{dir: dir, prefix: prefix, hashes: map[string][sha256.Size]byte{}, stop: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		defer close(w.done)
 		for i := 0; ; i++ {
@@ -130,7 +145,7 @@ func startFileWriter(dir string) *fileWriter {
 				return
 			default:
 			}
-			if err := w.writeOne(fmt.Sprintf("f%05d", i)); err != nil {
+			if err := w.writeOne(fmt.Sprintf("%s%05d", w.prefix, i%writerFiles)); err != nil {
 				w.mu.Lock()
 				w.err = err
 				w.mu.Unlock()
@@ -138,8 +153,18 @@ func startFileWriter(dir string) *fileWriter {
 			}
 		}
 	}()
+	t.Cleanup(func() {
+		w.halt()
+		select {
+		case <-w.done:
+		case <-time.After(2 * time.Minute):
+			t.Error("the file writer did not stop at cleanup: I/O on the mapping is stuck")
+		}
+	})
 	return w
 }
+
+func (w *fileWriter) halt() { w.once.Do(func() { close(w.stop) }) }
 
 func (w *fileWriter) writeOne(name string) error {
 	buf := make([]byte, 32<<10)
@@ -161,31 +186,63 @@ func (w *fileWriter) writeOne(name string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
+	d, err := os.Open(w.dir) // #nosec G304 -- the test's mount point
+	if err != nil {
+		return err
+	}
+	if err := d.Sync(); err != nil {
+		_ = d.Close()
+		return err
+	}
+	if err := d.Close(); err != nil {
+		return err
+	}
 	w.mu.Lock()
 	w.hashes[name] = sha256.Sum256(buf)
+	w.writes++
 	w.mu.Unlock()
 	return nil
 }
 
+// count returns the number of durable writes so far (a rewrite counts again).
 func (w *fileWriter) count() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return len(w.hashes)
+	return w.writes
 }
 
-// finish stops the writer and returns what it wrote.
+// waitFor waits until n durable writes are done, or fails when the writer
+// stopped first (finish reports its error).
+func (w *fileWriter) waitFor(t *testing.T, n int) {
+	t.Helper()
+	for w.count() < n {
+		select {
+		case <-w.done:
+			w.finish(t)
+			t.Fatalf("the file writer stopped after %d of %d writes", w.count(), n)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 func (w *fileWriter) finish(t *testing.T) map[string][sha256.Size]byte {
 	t.Helper()
-	close(w.stop)
+	w.halt()
 	select {
 	case <-w.done:
 	case <-time.After(2 * time.Minute):
 		t.Fatal("the file writer did not stop: I/O on the mapping is stuck")
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.err != nil {
 		t.Fatalf("writing through the mapping failed: %v", w.err)
 	}
-	return w.hashes
+	out := make(map[string][sha256.Size]byte, len(w.hashes))
+	for k, v := range w.hashes {
+		out[k] = v
+	}
+	return out
 }
 
 // checkFiles checks every file in hashes under dir has its sha256.
@@ -252,7 +309,33 @@ func newOnlineVolume(t *testing.T, base string) (string, string, string) {
 	if err := harness.Mount(harness.MountOptions{Device: name, MountPoint: dir, FSType: "ext4"}); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
+	// Registered after releaseVolume, so it runs first (cleanups are LIFO):
+	// on a failure path the filesystem is unmounted before the mapping is
+	// deactivated and before the TempDir is removed. On the success path
+	// closeOnline has already unmounted it, and EINVAL means "not mounted".
+	t.Cleanup(func() { unmountAtCleanup(t, dir) })
 	return loopDev, name, dir
+}
+
+// unmountAtCleanup unmounts dir if it is still mounted, retrying while it is
+// busy and detaching it lazily as a last resort, so the mapping under it can
+// be deactivated.
+func unmountAtCleanup(t *testing.T, dir string) {
+	t.Helper()
+	var err error
+	for range 50 {
+		err = unix.Unmount(dir, 0)
+		if err == nil || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOENT) {
+			return
+		}
+		if !errors.Is(err, unix.EBUSY) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if derr := unix.Unmount(dir, unix.MNT_DETACH); derr != nil && !errors.Is(derr, unix.EINVAL) {
+		t.Errorf("unmounting %s at cleanup: %v (lazy detach: %v)", dir, err, derr)
+	}
 }
 
 // closeOnline unmounts dir, checks the filesystem through the mapping and
@@ -281,7 +364,7 @@ func TestOnlineReencryptUnderLoad(t *testing.T) {
 	requireCryptsetupDeclared(t)
 	loopDev, name, dir := newOnlineVolume(t, "online")
 
-	w := startFileWriter(dir)
+	w := startFileWriter(t, dir, "f")
 	v, key := openAndUnlock(t, loopDev, []byte(canonicalPassphrase))
 	pass, err := enclave.NewMemoryCopy([]byte(canonicalPassphrase))
 	if err != nil {
@@ -306,8 +389,8 @@ func TestOnlineReencryptUnderLoad(t *testing.T) {
 	nk.Destroy()
 	_ = v.Close()
 	hashes := w.finish(t)
-	if len(hashes) <= writtenBefore {
-		t.Fatalf("no file was written while the rotation ran (%d files)", len(hashes))
+	if n := w.count(); n <= writtenBefore {
+		t.Fatalf("no file was written while the rotation ran (%d writes)", n)
 	}
 	closeOnline(t, name, dir)
 	verifyUnderNewKey(t, loopDev, hashes)
@@ -322,10 +405,8 @@ func TestOnlineReencryptCrashResume(t *testing.T) {
 	requireCryptsetupDeclared(t)
 	loopDev, name, dir := newOnlineVolume(t, "online-crash")
 
-	w := startFileWriter(dir)
-	for w.count() < 16 {
-		time.Sleep(10 * time.Millisecond)
-	}
+	w := startFileWriter(t, dir, "f")
+	w.waitFor(t, 16)
 	before := w.finish(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
@@ -393,16 +474,13 @@ func TestOnlineReencryptCrashResume(t *testing.T) {
 	nk.Destroy()
 	_ = v.Close()
 
-	// The resumed mapping serves I/O again under the new key.
-	after := startFileWriter(dir)
-	for after.count() < 4 {
-		time.Sleep(10 * time.Millisecond)
-	}
+	// The resumed mapping serves I/O again under the new key. The second
+	// writer uses its own names: reusing f00000.. would overwrite the files
+	// written (and fsynced) before the kill, which are checked below.
+	after := startFileWriter(t, dir, "post-f")
+	after.waitFor(t, 4)
 	for k, h := range after.finish(t) {
-		before["post-"+k] = h
-		if err := os.Rename(filepath.Join(dir, k), filepath.Join(dir, "post-"+k)); err != nil {
-			t.Fatal(err)
-		}
+		before[k] = h
 	}
 	checkFiles(t, dir, before)
 	closeOnline(t, name, dir)
