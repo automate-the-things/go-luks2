@@ -633,6 +633,8 @@ func addKeyOptionsFromKeyslotParams(kp KeyslotParams) *addKeyOptionsForTest {
 		Argon2Memory:    kp.KDF.MemoryKiB,
 		Argon2Parallel:  kp.KDF.Parallel,
 		PBKDFIterations: kp.KDF.Iterations,
+		KeyslotCipher:   kp.KeyslotCipher,
+		KeyslotKeySize:  kp.KeyslotKeySize,
 	}
 	if kp.KDF.IterTime > 0 {
 		opts.PBKDFIterTime = int(kp.KDF.IterTime.Milliseconds())
