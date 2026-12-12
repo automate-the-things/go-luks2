@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash"
 	"math"
@@ -21,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/areacipher"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 )
 
@@ -52,6 +54,10 @@ type reencryptRunOptions struct {
 	maxHotzone uint64
 	// progress, when set, is called after each committed hot zone.
 	progress func(ReencryptProgress)
+	// mapping, when set, names the volume's active dm-crypt mapping: the
+	// run suspends it around each hot zone and reloads it with the zone
+	// under the new key before resuming it (online reencryption).
+	mapping string
 }
 
 func reencryptUnsupported(format string, a ...any) error {
@@ -532,6 +538,11 @@ type reencryptRunner struct {
 	resilience     string
 	areaSize       uint64
 	dataSize       uint64
+	// live is the active mapping of an online run; nil offline.
+	live reencryptlive.Mapping
+	// touched records that a data write was issued since the last
+	// suspend: the mapping's old table no longer maps the zone right.
+	touched bool
 }
 
 // reencryptRun runs, or resumes, the rewrite the header records: it checks
@@ -553,22 +564,43 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 	if prog.Done.Offset != 0 {
 		return &errs.Error{Kind: ErrInvalidHeader, Detail: "a forward reencryption whose done part does not start at 0"}
 	}
-	if prog.InHotzone {
+	if opts.mapping != "" {
+		if r.live, err = r.openLive(ctx, opts.mapping); err != nil {
+			return err
+		}
+	}
+	if prog.InHotzone || r.live != nil {
+		// An online resume also reloads the mapping here: after a crash of
+		// this process it may still be suspended, or carry a table older
+		// than the header's progress.
 		zctx := context.WithoutCancel(ctx)
-		if err := r.recoverZone(zctx, prog.Hotzone); err != nil {
+		end := offset
+		if prog.InHotzone {
+			end = prog.Hotzone.Offset + prog.Hotzone.Length
+		}
+		err := r.suspended(zctx, offset, end, prog.InHotzone, func() error {
+			if !prog.InHotzone {
+				return nil
+			}
+			if err := r.recoverZone(zctx, prog.Hotzone); err != nil {
+				return err
+			}
+			return r.checkpoint(zctx, end, 0, "write the post-zone header")
+		})
+		if err != nil {
 			return err
 		}
-		offset = prog.Hotzone.Offset + prog.Hotzone.Length
-		if err := r.checkpoint(zctx, offset, 0, "write the post-zone header"); err != nil {
-			return err
-		}
+		offset = end
 	}
 	for offset < r.dataSize {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		length := min(r.zone, r.dataSize-offset)
-		if err := r.step(context.WithoutCancel(ctx), offset, length); err != nil {
+		zctx := context.WithoutCancel(ctx)
+		if err := r.suspended(zctx, offset, offset+length, false, func() error {
+			return r.step(zctx, offset, length)
+		}); err != nil {
 			return err
 		}
 		offset += length
@@ -577,6 +609,91 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 		}
 	}
 	return r.finish(context.WithoutCancel(ctx))
+}
+
+// suspended runs fn, which rewrites the data from before to after, with an
+// online run's mapping suspended, and on success reloads the mapping with
+// the first after bytes under the new key and resumes it. Offline it only
+// runs fn.
+//
+// A failure before any data write reloads the table for before, which
+// still maps the volume as it is on the medium. A failure after one leaves
+// the mapping suspended: neither table maps a half-written zone right, so
+// I/O waits until ResumeReencrypt recovers the zone and reloads it. dirty
+// says the zone is half-written from the start (a recovery).
+func (r *reencryptRunner) suspended(ctx context.Context, before, after uint64, dirty bool, fn func() error) error {
+	if r.live == nil {
+		return fn()
+	}
+	if err := r.live.Suspend(ctx); err != nil {
+		return &errs.Error{Kind: errs.KindOf(err, ErrIO), Detail: "suspend the mapping for the hot zone", Err: err}
+	}
+	r.touched = dirty
+	// dm-crypt wrote the zone past this file's page cache while it ran.
+	err := reencryptFromMedium(r.dev)
+	if err == nil {
+		err = fn()
+	}
+	if err != nil {
+		if r.touched {
+			return &errs.Error{Kind: errs.KindOf(err, ErrIO),
+				Detail: "the mapping is left suspended: the hot zone was written in part, and ResumeReencrypt with the mapping recovers it", Err: err}
+		}
+		return errors.Join(err, r.reload(ctx, before))
+	}
+	return r.reload(ctx, after)
+}
+
+// reload loads the mapping's table for done bytes under the new key and
+// resumes it.
+func (r *reencryptRunner) reload(ctx context.Context, done uint64) error {
+	if err := r.live.Reload(ctx, done); err != nil {
+		return &errs.Error{Kind: errs.KindOf(err, ErrIO),
+			Detail: "reload the mapping after the hot zone; it is left suspended, and ResumeReencrypt with the mapping reloads it", Err: err}
+	}
+	return nil
+}
+
+// openLive opens the volume's active mapping name for an online run,
+// describing the data segment under the old and the new key.
+func (r *reencryptRunner) openLive(ctx context.Context, name string) (reencryptlive.Mapping, error) {
+	devNo, err := r.dev.sys.blockDeviceOf(r.dev.file)
+	if err != nil {
+		return nil, &errs.Error{Kind: errs.KindOf(err, ErrInvalidArgument), Detail: "online reencryption needs a block device", Err: err}
+	}
+	major, minor := decodeDevNo(devNo)
+	side := func(id string, key enclave.ByteAccess) (reencryptlive.Side, []string, error) {
+		params, err := header.CryptTableParams(r.m, id, r.m.Segments[id])
+		if err != nil {
+			return reencryptlive.Side{}, nil, err
+		}
+		return reencryptlive.Side{Cipher: params.Encryption, IVTweak: params.IVTweak, SectorSize: params.SectorSize, Key: key}, params.Flags, nil
+	}
+	oldSide, flags, err := side(r.state.BackupPrevious, r.oldKey)
+	if err != nil {
+		return nil, err
+	}
+	newSide, _, err := side(r.state.BackupFinal, r.newKey)
+	if err != nil {
+		return nil, err
+	}
+	align := max(r.old.sectorBytes, r.new.sectorBytes)
+	layout := reencryptlive.Layout{
+		Major: major, Minor: minor,
+		Offset: r.new.offset,
+		Length: r.dataSize - r.dataSize%align,
+		Flags:  flags,
+		Old:    oldSide,
+		New:    newSide,
+	}
+	m, err := reencryptlive.Open(ctx, name, trimmedField(r.hdr.UUID[:]), layout)
+	if errors.Is(err, reencryptlive.ErrNoDriver) {
+		return nil, reencryptUnsupported("online reencryption without pkg/dmcrypt linked in")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, opts reencryptRunOptions) (*reencryptRunner, error) {
@@ -715,6 +832,7 @@ func (r *reencryptRunner) writeData(ctx context.Context, offset uint64, buf []by
 	if err != nil {
 		return err
 	}
+	r.touched = true
 	if _, err := r.dev.file.WriteAt(buf, pos); err != nil {
 		return &errs.Error{Kind: ErrIO, Detail: "failed to write the hot zone", Err: err}
 	}

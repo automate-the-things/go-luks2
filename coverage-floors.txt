@@ -52,6 +52,7 @@ github.com/jeremyhahn/go-luks2/pkg/dmcrypt                       combined  90
 github.com/jeremyhahn/go-luks2/internal/keyring                  unit      87.50
 github.com/jeremyhahn/go-luks2/internal/keyring                  combined  90
 github.com/jeremyhahn/go-luks2/internal/recoverykey              unit      90
+github.com/jeremyhahn/go-luks2/internal/reencryptlive            unit      90
 github.com/jeremyhahn/go-luks2/internal/secret                   unit      90
 github.com/jeremyhahn/go-luks2/test/internal/harness              unit      87.00
 github.com/jeremyhahn/go-luks2/test/internal/harness              combined  90
