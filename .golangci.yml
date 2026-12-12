@@ -46,6 +46,9 @@ linters:
         internal-fips:
           files: [internal/fips/**, "!**/*_test.go"]
           allow: [$gostd, golang.org/x/sys, golang.org/x/crypto, golang.org/x/term, github.com/jeremyhahn/go-enclave, github.com/google/uuid, github.com/jeremyhahn/go-luks2/internal/errs]
+        internal-integrity:
+          files: [internal/integrity/**, "!**/*_test.go"]
+          allow: [$gostd, github.com/jeremyhahn/go-luks2/internal/errs, github.com/jeremyhahn/go-luks2/internal/fips]
         internal-secret:
           files: [internal/secret/**, "!**/*_test.go"]
           allow: [$gostd, golang.org/x/sys, golang.org/x/crypto, golang.org/x/term, github.com/jeremyhahn/go-enclave, github.com/google/uuid, github.com/jeremyhahn/go-luks2/internal/errs]
