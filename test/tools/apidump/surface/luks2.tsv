@@ -48,7 +48,7 @@ fields	Migration{Keyslot,KeyslotAdded,MigratedDigests,RemovedKeyslots,RetainedNo
 fields	NonApprovedKDF{ID,Type,Hash,Reason}	errors.go
 fields	OrphanedKeyslotError{Keyslot,Err,Cause}	keyprovider.go
 fields	ReencryptKeyslot{Slot,Pass}	reencrypt_v2.go
-fields	ReencryptParams{Cipher,KeySize,Resilience,Keyslots,Progress}	reencrypt_v2.go
+fields	ReencryptParams{Cipher,KeySize,Resilience,Keyslots,Progress,Mapping}	reencrypt_v2.go
 fields	ReencryptProgress{Done,Total}	reencrypt_v2.go
 fields	Segment{ID,Type,Offset,Size,Encryption,SectorSize,IVTweak}	header_v2.go
 fields	TargetIntegrity{TagBytes,Cipher,Arg}	key_v2.go

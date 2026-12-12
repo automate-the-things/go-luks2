@@ -46,6 +46,13 @@ type ReencryptParams struct {
 	// runs on the caller's goroutine with the volume lock held, so it must
 	// not call any Volume method: such a call deadlocks.
 	Progress func(ReencryptProgress)
+	// Mapping names the volume's active dm-crypt mapping (see
+	// pkg/dmcrypt.Activate) to rotate online: the volume stays open and
+	// mounted, each hot zone's I/O waits while the zone is rewritten, and
+	// the mapping is reloaded with the zone under the new key. Empty
+	// rotates an inactive volume, which must not be mapped. pkg/dmcrypt
+	// must be linked into the program for an online rotation.
+	Mapping string
 }
 
 // ReencryptKeyslot is one keyslot to rebind and the credential that opens
@@ -160,13 +167,16 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	// An open (mapped or mounted) volume is refused in this release: the
-	// claim fails with ErrDeviceInUse while dm-crypt holds the device.
-	claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
-	if err != nil {
-		return nil, errAt(op, v.path, err)
+	// An offline run claims the device exclusively, so a mapped or mounted
+	// volume fails with ErrDeviceInUse; an online run shares the device
+	// with the mapping it names.
+	if p.Mapping == "" {
+		claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
+		if err != nil {
+			return nil, errAt(op, v.path, err)
+		}
+		defer func() { _ = claimed.Close() }()
 	}
-	defer func() { _ = claimed.Close() }()
 	if err := reencryptFromMedium(dev); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
@@ -237,7 +247,7 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}
-	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone}); err != nil {
+	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone, mapping: p.Mapping}); err != nil {
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}
@@ -317,7 +327,7 @@ func borrowPasses(op string, slots []ReencryptKeyslot, acc []reencryptRebind, fn
 func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p ReencryptParams) (*Key, error) {
 	const op = "Volume.ResumeReencrypt"
 	if p.Cipher != "" || p.KeySize != 0 || p.Resilience != "" || len(p.Keyslots) != 0 {
-		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "a resumed rotation takes its parameters from the header; only Progress may be set"})
+		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "a resumed rotation takes its parameters from the header; only Progress and Mapping may be set"})
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -339,13 +349,16 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	// An open (mapped or mounted) volume is refused in this release: the
-	// claim fails with ErrDeviceInUse while dm-crypt holds the device.
-	claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
-	if err != nil {
-		return nil, errAt(op, v.path, err)
+	// An offline run claims the device exclusively, so a mapped or mounted
+	// volume fails with ErrDeviceInUse; an online run shares the device
+	// with the mapping it names.
+	if p.Mapping == "" {
+		claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
+		if err != nil {
+			return nil, errAt(op, v.path, err)
+		}
+		defer func() { _ = claimed.Close() }()
 	}
-	defer func() { _ = claimed.Close() }()
 	if err := reencryptFromMedium(dev); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
@@ -385,7 +398,7 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 		}
 		return nil, errAt(op, v.path, err)
 	}
-	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone}); err != nil {
+	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone, mapping: p.Mapping}); err != nil {
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}
