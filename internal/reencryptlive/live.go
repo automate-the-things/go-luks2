@@ -6,15 +6,10 @@ package reencryptlive
 
 import (
 	"context"
-	"errors"
 	"sync"
 
 	"github.com/jeremyhahn/go-enclave"
 )
-
-// ErrNoDriver is returned by Open when no driver is registered: pkg/dmcrypt,
-// which drives the live mapping, is not linked into the program.
-var ErrNoDriver = errors.New("online reencryption needs pkg/dmcrypt, which drives the live mapping")
 
 // Side is one key's view of the data segment.
 type Side struct {
@@ -56,27 +51,29 @@ type Mapping interface {
 // the volume whose header UUID is headerUUID, for an online rotation.
 type Driver func(ctx context.Context, name, headerUUID string, l Layout) (Mapping, error)
 
-var (
+// sys holds the registered driver behind its lock; it is the package's one
+// piece of state, so the driver is not a package-level seam var.
+var sys struct {
 	mu     sync.RWMutex
 	driver Driver
-)
+}
 
 // SetDriver registers the driver; pkg/dmcrypt calls it from init. It
 // returns the driver it replaced, so a test can restore it.
 func SetDriver(d Driver) Driver {
-	mu.Lock()
-	defer mu.Unlock()
-	prev := driver
-	driver = d
+	sys.mu.Lock()
+	defer sys.mu.Unlock()
+	prev := sys.driver
+	sys.driver = d
 	return prev
 }
 
 // Open opens the mapping through the registered driver. With no driver
 // (pkg/dmcrypt not linked in) it fails with ErrNoDriver.
 func Open(ctx context.Context, name, headerUUID string, l Layout) (Mapping, error) {
-	mu.RLock()
-	d := driver
-	mu.RUnlock()
+	sys.mu.RLock()
+	d := sys.driver
+	sys.mu.RUnlock()
 	if d == nil {
 		return nil, ErrNoDriver
 	}
