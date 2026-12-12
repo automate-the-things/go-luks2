@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,10 +28,10 @@ type replyTarget struct {
 func tableReply(t *testing.T, flags uint32, targets ...replyTarget) []byte {
 	t.Helper()
 	var data bytes.Buffer
-	for _, tg := range targets {
+	for i, tg := range targets {
 		start := data.Len()
 		paramLen := (len(tg.params) + 1 + 7) &^ 7
-		spec := unix.DmTargetSpec{Length: 8, Next: uint32(start + unix.SizeofDmTargetSpec + paramLen)}
+		spec := unix.DmTargetSpec{Sector_start: uint64(i) * 8, Length: 8, Next: uint32(start + unix.SizeofDmTargetSpec + paramLen)}
 		copy(spec.Target_type[:], tg.typ)
 		if err := binary.Write(&data, binary.NativeEndian, &spec); err != nil {
 			t.Fatal(err)
@@ -56,10 +58,14 @@ func TestParseTableDevicesReturnsOnlyEachBackingDevice(t *testing.T) {
 		replyTarget{"crypt", "aes-xts-plain64 " + tableCipherField + " 0 7:3 32768 1 allow_discards"},
 		replyTarget{"crypt", "aes-xts-plain64 :64:logon:cryptsetup:x 0 259:12 40960"},
 	)
-	devs, full, err := parseTableDevices(reply)
+	table, full, err := parseLiveTable(reply)
 	if err != nil || full {
-		t.Fatalf("parseTableDevices = %v, %v, %v", devs, full, err)
+		t.Fatalf("parseLiveTable = %v, %v, %v", table, full, err)
 	}
+	if table.Sectors != 16 {
+		t.Fatalf("sectors = %d, want 16 (two 8-sector targets)", table.Sectors)
+	}
+	devs := table.Devices
 	if len(devs) != 2 || devs[0] != "7:3" || devs[1] != "259:12" {
 		t.Fatalf("devices = %q, want [7:3 259:12]", devs)
 	}
@@ -71,16 +77,16 @@ func TestParseTableDevicesReturnsOnlyEachBackingDevice(t *testing.T) {
 }
 
 func TestParseTableDevicesReportsATruncatedReply(t *testing.T) {
-	devs, full, err := parseTableDevices(tableReply(t, unix.DM_BUFFER_FULL_FLAG))
-	if err != nil || !full || devs != nil {
-		t.Fatalf("parseTableDevices of a full buffer = %v, %v, %v; want full", devs, full, err)
+	devs, full, err := parseLiveTable(tableReply(t, unix.DM_BUFFER_FULL_FLAG))
+	if err != nil || !full || devs.Devices != nil || devs.Sectors != 0 {
+		t.Fatalf("parseLiveTable of a full buffer = %v, %v, %v; want full", devs, full, err)
 	}
 }
 
 func TestParseTableDevicesEmptyTable(t *testing.T) {
-	devs, full, err := parseTableDevices(tableReply(t, 0))
-	if err != nil || full || len(devs) != 0 {
-		t.Fatalf("parseTableDevices of an empty table = %v, %v, %v", devs, full, err)
+	devs, full, err := parseLiveTable(tableReply(t, 0))
+	if err != nil || full || len(devs.Devices) != 0 || devs.Sectors != 0 {
+		t.Fatalf("parseLiveTable of an empty table = %v, %v, %v", devs, full, err)
 	}
 }
 
@@ -107,8 +113,8 @@ func TestParseTableDevicesRefusals(t *testing.T) {
 	}
 	for name, reply := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, _, err := parseTableDevices(reply); !errors.Is(err, errs.ErrInvalidArgument) {
-				t.Fatalf("parseTableDevices = %v, want ErrInvalidArgument", err)
+			if _, _, err := parseLiveTable(reply); !errors.Is(err, errs.ErrInvalidArgument) {
+				t.Fatalf("parseLiveTable = %v, want ErrInvalidArgument", err)
 			}
 		})
 	}
@@ -120,8 +126,44 @@ func TestParseTableDevicesRefusesOffsetsThatDoNotAdvance(t *testing.T) {
 		replyTarget{"crypt", "c k 0 7:3 0"},
 	)
 	binary.NativeEndian.PutUint32(reply[unix.SizeofDmIoctl+20:], 0) // first next = 0
-	if _, _, err := parseTableDevices(reply); !errors.Is(err, errs.ErrInvalidArgument) {
-		t.Fatalf("parseTableDevices = %v, want ErrInvalidArgument", err)
+	if _, _, err := parseLiveTable(reply); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("parseLiveTable = %v, want ErrInvalidArgument", err)
+	}
+}
+
+// TestParseLiveTableRefusesAGapOrOverlap: the total length is the mapped
+// device's size only when the targets are contiguous from sector 0.
+func TestParseLiveTableRefusesAGapOrOverlap(t *testing.T) {
+	for name, start := range map[string]uint64{"a gap": 9, "an overlap": 4, "first not at 0": 1} {
+		t.Run(name, func(t *testing.T) {
+			reply := tableReply(t, 0,
+				replyTarget{"crypt", "c k 0 7:3 0"},
+				replyTarget{"crypt", "c k 0 7:3 8"},
+			)
+			at := unix.SizeofDmIoctl // first target's sector_start
+			if name != "first not at 0" {
+				at += int(binary.NativeEndian.Uint32(reply[unix.SizeofDmIoctl+20:])) // second target
+			}
+			binary.NativeEndian.PutUint64(reply[at:], start)
+			if _, _, err := parseLiveTable(reply); !errors.Is(err, errs.ErrInvalidArgument) {
+				t.Fatalf("parseLiveTable = %v, want ErrInvalidArgument", err)
+			}
+		})
+	}
+}
+
+func TestHoldersListsTheStackedDevices(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "7:3", "holders")
+	if err := os.MkdirAll(filepath.Join(dir, "dm-4"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	got, err := holdersIn(root, 7, 3)
+	if err != nil || len(got) != 1 || got[0] != "dm-4" {
+		t.Fatalf("holdersIn = %q, %v; want [dm-4]", got, err)
+	}
+	if _, err := holdersIn(root, 7, 9); !errors.Is(err, errs.ErrIO) {
+		t.Fatalf("holdersIn of an absent device = %v, want ErrIO", err)
 	}
 }
 
@@ -152,7 +194,7 @@ func TestTableStatusRequestLayout(t *testing.T) {
 }
 
 func TestTableDevicesRefusesABadName(t *testing.T) {
-	if _, err := TableDevices(strings.Repeat("n", 128)); !errors.Is(err, ErrNameTooLong) {
-		t.Fatalf("TableDevices with an oversized name = %v, want ErrNameTooLong", err)
+	if _, err := ReadLiveTable(strings.Repeat("n", 128)); !errors.Is(err, ErrNameTooLong) {
+		t.Fatalf("ReadLiveTable with an oversized name = %v, want ErrNameTooLong", err)
 	}
 }

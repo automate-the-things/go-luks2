@@ -32,11 +32,14 @@ type seams struct {
 	infoByName func(name string) (*devmapper.DeviceInfo, error)
 	remove     func(name string) error
 
-	// tableDevices returns the backing device ("major:minor") of each target
-	// in the live table of a mapping, and nothing else of the table.
-	tableDevices func(name string) ([]string, error)
-	ensureNode   func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
-	waitReady    func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
+	// liveTable returns the backing device ("major:minor") of each target in
+	// the live table of a mapping and the table's length in sectors, and
+	// nothing else of the table; holders lists the devices stacked on a
+	// block device (sysfs holders, "dm-<minor>" for a mapping).
+	liveTable  func(name string) (dmpkg.LiveTable, error)
+	holders    func(major, minor uint32) ([]string, error)
+	ensureNode func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
+	waitReady  func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
 
 	// loadIntegrity loads a dm-integrity table (the devmapper package has
 	// none); readIntegritySuperblock reads the dm-integrity superblock
@@ -84,7 +87,8 @@ func liveSeams() seams {
 		waitReady:  waitForDeviceReady,
 
 		loadIntegrity:           dmpkg.LoadIntegrityTable,
-		tableDevices:            dmpkg.TableDevices,
+		liveTable:               dmpkg.ReadLiveTable,
+		holders:                 dmpkg.Holders,
 		readIntegritySuperblock: readIntegritySuperblock,
 		dropCachedSuperblock:    dropCachedSuperblock,
 		zeroIntegritySuperblock: zeroIntegritySuperblock,

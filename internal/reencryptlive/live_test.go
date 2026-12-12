@@ -92,6 +92,33 @@ func TestSetDriverReturnsThePreviousDriver(t *testing.T) {
 	}
 }
 
+func TestCheckRunsTheRegisteredChecker(t *testing.T) {
+	prev := SetChecker(nil)
+	t.Cleanup(func() { SetChecker(prev) })
+	if err := Check(context.Background(), "vol", "uuid", Target{}); !errors.Is(err, ErrNoDriver) {
+		t.Fatalf("Check with no checker = %v, want ErrNoDriver", err)
+	}
+	refused := errors.New("refused")
+	var got Target
+	var gotName, gotUUID string
+	if p := SetChecker(func(_ context.Context, name, uuid string, tg Target) error {
+		gotName, gotUUID, got = name, uuid, tg
+		return refused
+	}); p != nil {
+		t.Fatal("SetChecker over no checker returned a non-nil checker")
+	}
+	want := Target{Major: 7, Minor: 3, Length: 4096}
+	if err := Check(context.Background(), "vol", "uuid", want); !errors.Is(err, refused) {
+		t.Fatalf("Check = %v, want the checker's error", err)
+	}
+	if gotName != "vol" || gotUUID != "uuid" || got != want {
+		t.Fatalf("the checker saw %q %q %+v", gotName, gotUUID, got)
+	}
+	if p := SetChecker(nil); p == nil {
+		t.Fatal("SetChecker did not return the checker it replaced")
+	}
+}
+
 func TestSetDriverAndOpenAreSafeConcurrently(t *testing.T) {
 	withDriver(t, nil)
 	d := Driver(func(context.Context, string, string, Layout) (Mapping, error) {
