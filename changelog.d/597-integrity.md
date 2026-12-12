@@ -22,3 +22,9 @@
   written through the stacked mapping so every sector carries a valid tag.
   Unknown combinations are refused with `ErrUnsupported`, and non-approved
   ones in FIPS mode with `ErrFIPSNotApproved`, before the device is opened.
+- **What an authenticated segment detects, per mode (#597).** In every
+  supported integrity mode a modified sector fails to read with `EIO`; a
+  sector or device written back to an older authentic copy of itself is not
+  detected and the older data reads back. Authenticated volumes protect
+  against modification, not rollback. The table is in the dm-crypt
+  activation architecture document and linked from `luks2 create`.

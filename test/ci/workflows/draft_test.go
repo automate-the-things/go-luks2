@@ -31,8 +31,13 @@ const (
 	pullJobIf = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && " + guardRun + " }}"
 	// diffJobIf is a diff job's (ci-template v1.80 gitleaks): pull_request
 	// and merge_group only, never on a draft.
-	diffJobIf   = "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && " + guardRun + " }}"
-	codeJobIf   = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}"
+	diffJobIf = "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && " + guardRun + " }}"
+	codeJobIf = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}"
+	// goCodeJobIf is the image job's (ci-template v1.86.0): codeJobIf, and a
+	// pull request under the merge queue whose files are all docs or
+	// CI_COMPONENTS files skips it (preflight's go_paths).
+	goCodeJobIf = "${{ " + guardRun + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && " + goPathsTerm + " }}"
+	goPathsTerm = "needs.preflight.outputs.go_paths != 'false'"
 	scopedJobIf = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.lint_gates != 'false' }}"
 	fullJobIf   = "${{ " + fullJobCond + " }}"
 	fullJobCond = fullTierCond + " && !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true'"
@@ -41,7 +46,9 @@ const (
 	// INTEGRATION_PATTERN skips it (preflight's integration_paths); v1.84.0:
 	// so does a pull request under the merge queue that misses CODE_PATTERN
 	// (preflight's code_paths).
-	integrationJobIf = "${{ " + fullJobCond + " && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.integration_paths != 'false' }}"
+	// v1.86.0: and integration-image selected at least one shard
+	// (it_shards, `[]` only when a scoped pull request selected none).
+	integrationJobIf = "${{ " + fullJobCond + " && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_shards != '[]' }}"
 	nightlyJobIf     = "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && " + guardRun + " }}"
 	// fullTierCond is CI_FULL_TIER's condition (v1.67: a pull_request only
 	// when it carries ci:full); fullJobIf adds no draft, the guard and no
@@ -75,7 +82,7 @@ const (
 	// integrationImageJobIf is the integration-image job's, its handover and
 	// merge queue terms removed: wherever the image job runs, and never on a
 	// draft. CI Gate reads it `code`.
-	integrationImageJobIf = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}"
+	integrationImageJobIf = "${{ !github.event.pull_request.draft && " + guardRun + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && " + goPathsTerm + " }}"
 	// integrationImageMQSkip skips integration-image on a merge_group run
 	// only when a pull_request run proved both it and integration.
 	integrationImageMQSkip = " && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,'))"
@@ -88,7 +95,7 @@ const (
 	coverageNeedsTerms = " && needs.test-race.result == 'success' && needs.integration.result == 'success'"
 	// publishIntegrationImageIf is the integration image's one writer's: a
 	// push or dispatch on main whose integration-image job built the image.
-	publishIntegrationImageIf = "${{ !" + cancelFunc + " && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.integration-image.result == 'success' && needs.integration-image.outputs.artifact != '' }}"
+	publishIntegrationImageIf = "${{ !" + cancelFunc + " && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && contains(fromJSON('[\"success\",\"skipped\"]'), needs.toolchain.result) && needs.integration-image.result == 'success' && needs.integration-image.outputs.artifact != '' }}"
 )
 
 // tierCondOf returns a ci.yml job's `if:` with the terms its tier does not
@@ -158,6 +165,8 @@ func TestDraftPullRequestSkipsEveryJobButTheGate(t *testing.T) {
 			want = toolchainJobIf
 		case id == "integration-image":
 			want = integrationImageJobIf
+		case id == "image":
+			want = goCodeJobIf // v1.86.0: preflight's go_paths
 		case contains(diffTier, id):
 			want = diffJobIf
 		case contains(nightlyTier, id):
@@ -286,14 +295,14 @@ func TestLintGatesJob(t *testing.T) {
 	}
 }
 
-// ciHeader is line 1 of ci.yml: ci-template v1.85.1's header, verbatim.
-const ciHeader = "# ci-template: v1.85.1 — canonical CI for all first-party Go repos."
+// ciHeader is line 1 of ci.yml: ci-template v1.86.0's header, verbatim.
+const ciHeader = "# ci-template: v1.86.0 — canonical CI for all first-party Go repos."
 
 // TestCIHeaderNamesTheTemplateVersion: line 1 names the template revision the
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	if first, _, _ := strings.Cut(ci, "\n"); first != ciHeader {
-		t.Errorf("ci.yml's first line is %q, want the v1.85.1 header %q", first, ciHeader)
+		t.Errorf("ci.yml's first line is %q, want the v1.86.0 header %q", first, ciHeader)
 	}
 }

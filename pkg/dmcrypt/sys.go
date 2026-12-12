@@ -39,6 +39,13 @@ type seams struct {
 	loadIntegrity           func(name string, table dmpkg.IntegrityTable) error
 	readIntegritySuperblock func(path string, devNo, offset uint64) ([]byte, error)
 
+	// dropCachedSuperblock evicts the host page cache over the superblock
+	// sectors at offset of the block device at path (devNo). The kernel
+	// writes the superblock through dm-integrity, under the device's page
+	// cache; a page cached before (the zeros Format wrote, or a readahead)
+	// would otherwise be what readIntegritySuperblock returns.
+	dropCachedSuperblock func(path string, devNo, offset uint64) error
+
 	// zeroIntegritySuperblock zeroes the superblock sectors at offset of the
 	// block device at path (devNo), so a dm-integrity table loaded next
 	// formats a fresh superblock; wipeDevice writes zeros over the whole
@@ -72,6 +79,7 @@ func liveSeams() seams {
 
 		loadIntegrity:           dmpkg.LoadIntegrityTable,
 		readIntegritySuperblock: readIntegritySuperblock,
+		dropCachedSuperblock:    dropCachedSuperblock,
 		zeroIntegritySuperblock: zeroIntegritySuperblock,
 		wipeDevice:              wipeDevice,
 
@@ -130,6 +138,22 @@ func readIntegritySuperblock(path string, devNo, offset uint64) ([]byte, error) 
 		return nil, err
 	}
 	return b, nil
+}
+
+// dropCachedSuperblock evicts the page cache of the dm-integrity superblock
+// sectors at offset of the block device at path, which must be devNo. The
+// pages are clean (zeroIntegritySuperblock synced them), so eviction loses
+// nothing; the next read goes to the device and sees what the kernel wrote.
+func dropCachedSuperblock(path string, devNo, offset uint64) error {
+	f, err := openVerifiedBlock(path, os.O_RDONLY, devNo)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if offset > math.MaxInt64-integrityFormatSectors*dmSectorSize {
+		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "segment offset past the largest file offset"}
+	}
+	return unix.Fadvise(int(f.Fd()), int64(offset), integrityFormatSectors*dmSectorSize, unix.FADV_DONTNEED)
 }
 
 // openVerifiedBlock opens the volume's path and checks, on the opened file,

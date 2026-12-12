@@ -118,6 +118,9 @@ func integrityUUID(headerUUID, name string) string {
 // and the data it provides must fit the segment.
 func integritySuperblock(path string, target *luks2.Target) (dmpkg.IntegritySuperblock, error) {
 	devNo := unix.Mkdev(target.Major, target.Minor)
+	if err := sys.dropCachedSuperblock(path, devNo, target.Offset); err != nil {
+		return dmpkg.IntegritySuperblock{}, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "drop the cached dm-integrity superblock of " + path, Err: err}
+	}
 	b, err := sys.readIntegritySuperblock(path, devNo, target.Offset)
 	if err != nil {
 		return dmpkg.IntegritySuperblock{}, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "read the dm-integrity superblock of " + path, Err: err}

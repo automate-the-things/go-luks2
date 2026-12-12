@@ -344,6 +344,9 @@ type Segment struct {
 	SectorSize int    `json:"sector_size"`
 
 	unknown unknownFields
+	// absent records which of iv_tweak, encryption and sector_size a
+	// non-crypt segment was read without, so it re-encodes as read.
+	absent segmentMembers
 }
 
 // HasIntegrity reports whether the segment carries an "integrity" member this

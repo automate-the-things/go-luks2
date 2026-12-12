@@ -124,6 +124,7 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 		f.superblockRead = append(f.superblockRead, devNo, offset)
 		return f.superblock, f.superblockErr
 	}
+	sys.dropCachedSuperblock = func(string, uint64, uint64) error { return nil }
 	sys.resume = func(string) error { return f.resumeErr }
 	sys.infoByName = func(name string) (*devmapper.DeviceInfo, error) {
 		f.inspects++

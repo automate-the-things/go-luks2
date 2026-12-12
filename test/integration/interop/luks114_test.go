@@ -6,6 +6,7 @@
 package interop_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -66,12 +67,31 @@ func TestCompatIntegrityKeySizeSurvivesBothTools(t *testing.T) {
 		t.Fatalf("the segment changed across cryptsetup's rewrite\n ours: %s\ntheirs: %s", ours, theirs)
 	}
 
+	// The integrity row activates authenticated segments, so the volume with
+	// the rewritten integrity.key_size must unlock in go-luks2 and read what
+	// cryptsetup wrote, and cryptsetup must read back what go-luks2 wrote.
+	written := randomPattern(t)
+	cs := csMapping(t, loop, []byte(matrixPassphrase))
+	mappingRegions(t, cs, written)
+	csClose(t, cs)
+
 	name := runVolume(t, matrixName("matrix-intkeysize"))
 	t.Cleanup(func() { releaseVolume(t, name) })
-	if err := Unlock(loop, []byte(matrixPassphrase), name); !errors.Is(err, luks2.ErrUnsupported) {
-		t.Fatalf("Unlock of an integrity volume = %v, want ErrUnsupported", err)
+	if err := Unlock(loop, []byte(matrixPassphrase), name); err != nil {
+		t.Fatalf("Unlock of an integrity volume with integrity.key_size 32: %v", err)
 	}
-	csClose(t, csMapping(t, loop, []byte(matrixPassphrase)))
+	if !bytes.Equal(mappingRegions(t, name, nil), written) {
+		t.Fatal("go-luks2's mapping reads other bytes than cryptsetup's mapping wrote")
+	}
+	mine := randomPattern(t)
+	mappingRegions(t, name, mine)
+	releaseVolume(t, name)
+
+	cs = csMapping(t, loop, []byte(matrixPassphrase))
+	if !bytes.Equal(mappingRegions(t, cs, nil), mine) {
+		t.Fatal("cryptsetup's mapping reads other bytes than go-luks2's mapping wrote")
+	}
+	csClose(t, cs)
 }
 
 // TestCompatInlineHWTagsIsKeptAndRefusedByBothTools: the requirement is kept; both tools refuse unlock and writes.
