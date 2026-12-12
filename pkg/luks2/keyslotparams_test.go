@@ -10,6 +10,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,45 @@ const unknownAreaSpec = "serpent-xts-plain64"
 
 // formatWithKeyslotArea formats a fresh image with the given keyslot-area
 // parameters, then reopens it and unlocks it with the passphrase.
+// cbcRefusedInThisProcess reports whether spec is an AES-CBC keyslot area
+// this process refuses: under GODEBUG=fips140=only the volume runs in FIPS
+// 140-3 mode, where only AES-XTS wraps keyslots.
+func cbcRefusedInThisProcess(spec string) bool {
+	return fips140.Enabled() && strings.HasPrefix(spec, "aes-cbc")
+}
+
+// assertFIPSRefusal fails t unless err is the FIPS-mode keyslot-area refusal.
+func assertFIPSRefusal(t *testing.T, what string, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrUnsupported) || !errors.Is(err, ErrFIPSNotApproved) {
+		t.Fatalf("%s in FIPS mode = %v, want ErrUnsupported and ErrFIPSNotApproved", what, err)
+	}
+}
+
+// assertFormatRefusedInFIPS pins that, in a FIPS-mode process, Format
+// refuses the keyslot area spec/bits before writing the device.
+func assertFormatRefusedInFIPS(t *testing.T, name, spec string, bits int) {
+	t.Helper()
+	path := newImage(t, name)
+	before := readAreaBytes(t, path, 0, goldenPrefixBytes)
+	v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = v.Close() }()
+	pass := newTestPassphrase(t)
+	defer func() { _ = pass.Destroy() }()
+	err = v.Format(context.Background(), pass, FormatParams{
+		KeyslotCipher:  spec,
+		KeyslotKeySize: bits,
+		KDF:            KDFParams{Type: KDFPBKDF2, IterTime: time.Millisecond},
+	})
+	assertFIPSRefusal(t, "Format("+spec+")", err)
+	if !bytes.Equal(before, readAreaBytes(t, path, 0, goldenPrefixBytes)) {
+		t.Fatal("the refused Format wrote to the device")
+	}
+}
+
 func formatWithKeyslotArea(t *testing.T, name, spec string, bits int) string {
 	t.Helper()
 	path := newImage(t, name)
@@ -81,6 +121,10 @@ func TestFormatWritesTheChosenKeyslotArea(t *testing.T) {
 		{"defaults", "", 0, 64, "aes-xts-plain64"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if cbcRefusedInThisProcess(tc.spec) {
+				assertFormatRefusedInFIPS(t, "keyslot-area-"+tc.name+".img", tc.spec, tc.bits)
+				return
+			}
 			path := formatWithKeyslotArea(t, "keyslot-area-"+tc.name+".img", tc.spec, tc.bits)
 			assertKeyslotArea(t, path, "0", tc.wantSpec, tc.want)
 		})
@@ -105,20 +149,28 @@ func TestAddKeyslotWritesTheChosenKeyslotArea(t *testing.T) {
 
 	added := newPassphraseEnclave(t, "a cbc keyslot credential")
 	defer func() { _ = added.Destroy() }()
+	before := fileDigest(t, path)
 	info, err := v.AddKeyslot(context.Background(), key, added, KeyslotParams{
 		KeyslotCipher:  "aes-cbc-essiv:sha256",
 		KeyslotKeySize: 128,
 		KDF:            KDFParams{Type: KDFPBKDF2, IterTime: time.Millisecond},
 	})
-	if err != nil {
-		t.Fatalf("AddKeyslot failed: %v", err)
+	if cbcRefusedInThisProcess("aes-cbc-essiv:sha256") {
+		assertFIPSRefusal(t, "AddKeyslot(aes-cbc-essiv:sha256)", err)
+		if fileDigest(t, path) != before {
+			t.Fatal("the refused AddKeyslot wrote to the device")
+		}
+	} else {
+		if err != nil {
+			t.Fatalf("AddKeyslot failed: %v", err)
+		}
+		recovered, err := v.UnlockKeyslot(context.Background(), info.ID, added)
+		if err != nil {
+			t.Fatalf("UnlockKeyslot on the added slot failed: %v", err)
+		}
+		recovered.Destroy()
+		assertKeyslotArea(t, path, "1", "aes-cbc-essiv:sha256", 16)
 	}
-	recovered, err := v.UnlockKeyslot(context.Background(), info.ID, added)
-	if err != nil {
-		t.Fatalf("UnlockKeyslot on the added slot failed: %v", err)
-	}
-	recovered.Destroy()
-	assertKeyslotArea(t, path, "1", "aes-cbc-essiv:sha256", 16)
 	assertKeyslotArea(t, path, "0", "aes-xts-plain64", 64)
 
 	if _, err := v.AddKeyslot(context.Background(), key, added, KeyslotParams{
@@ -140,9 +192,9 @@ func TestEveryKeyslotWriterTakesTheKeyslotCipher(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		add  func(t *testing.T, v *Volume, key *Key) int
+		add  func(t *testing.T, v *Volume, key *Key) (int, error)
 	}{
-		{"AddRecoveryKey", func(t *testing.T, v *Volume, key *Key) int {
+		{"AddRecoveryKey", func(t *testing.T, v *Volume, key *Key) (int, error) {
 			rk, err := NewRecoveryKey()
 			if err != nil {
 				t.Fatalf("NewRecoveryKey failed: %v", err)
@@ -150,16 +202,16 @@ func TestEveryKeyslotWriterTakesTheKeyslotCipher(t *testing.T) {
 			defer rk.Destroy()
 			e, err := v.AddRecoveryKey(context.Background(), key, rk, params)
 			if err != nil {
-				t.Fatalf("AddRecoveryKey failed: %v", err)
+				return 0, err
 			}
-			return e.Keyslot.ID
+			return e.Keyslot.ID, nil
 		}},
-		{"Enroll", func(t *testing.T, v *Volume, key *Key) int {
+		{"Enroll", func(t *testing.T, v *Volume, key *Key) (int, error) {
 			e, err := v.Enroll(context.Background(), key, &fakeKeyProvider{credential: []byte("a cbc enrolled credential")}, params)
 			if err != nil {
-				t.Fatalf("Enroll failed: %v", err)
+				return 0, err
 			}
-			return e.Keyslot.ID
+			return e.Keyslot.ID, nil
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -177,7 +229,18 @@ func TestEveryKeyslotWriterTakesTheKeyslotCipher(t *testing.T) {
 			}
 			defer key.Destroy()
 
-			slot := tc.add(t, v, key)
+			before := fileDigest(t, path)
+			slot, err := tc.add(t, v, key)
+			if cbcRefusedInThisProcess(params.KeyslotCipher) {
+				assertFIPSRefusal(t, tc.name+"("+params.KeyslotCipher+")", err)
+				if fileDigest(t, path) != before {
+					t.Fatalf("the refused %s wrote to the device", tc.name)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("%s failed: %v", tc.name, err)
+			}
 			assertKeyslotArea(t, path, strconv.Itoa(slot), "aes-cbc-essiv:sha256", 16)
 			assertKeyslotArea(t, path, "0", "aes-xts-plain64", 64)
 		})
@@ -334,6 +397,11 @@ func TestFormatRefusesABadKeyslotArea(t *testing.T) {
 			if tc.fips {
 				sys.fipsMode = func() fips.Mode { return true }
 			}
+			want, fipsRefusal := tc.want, tc.fips
+			if cbcRefusedInThisProcess(tc.spec) {
+				// A FIPS-mode process refuses the CBC spec before its size.
+				want, fipsRefusal = ErrUnsupported, true
+			}
 			path := newImage(t, "keyslot-area-refused.img")
 			before := readAreaBytes(t, path, 0, goldenPrefixBytes)
 			v, err := Open(context.Background(), path, withTestSys(sys))
@@ -348,10 +416,10 @@ func TestFormatRefusesABadKeyslotArea(t *testing.T) {
 				KeyslotKeySize: tc.bits,
 				KDF:            KDFParams{Type: KDFPBKDF2, IterTime: time.Millisecond},
 			})
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("Format(%s/%d) = %v, want %v", tc.spec, tc.bits, err, tc.want)
+			if !errors.Is(err, want) {
+				t.Fatalf("Format(%s/%d) = %v, want %v", tc.spec, tc.bits, err, want)
 			}
-			if tc.fips && !errors.Is(err, ErrFIPSNotApproved) {
+			if fipsRefusal && !errors.Is(err, ErrFIPSNotApproved) {
 				t.Fatalf("Format(%s) in FIPS mode = %v, want ErrFIPSNotApproved too", tc.spec, err)
 			}
 			if !bytes.Equal(before, readAreaBytes(t, path, 0, goldenPrefixBytes)) {
