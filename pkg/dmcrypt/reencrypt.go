@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	devmapper "github.com/anatol/devmapper.go"
+	"golang.org/x/sys/unix"
 
 	dmpkg "github.com/jeremyhahn/go-luks2/internal/dm"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
@@ -16,17 +18,30 @@ import (
 
 // The online rotation of pkg/luks2 (ReencryptParams.Mapping) drives the
 // mapping through this driver: linking pkg/dmcrypt in registers it.
-func init() { reencryptlive.SetDriver(openLive) }
+func init() {
+	reencryptlive.SetDriver(openLive)
+	reencryptlive.SetChecker(checkLive)
+}
 
-// liveMapping is an active mapping an online rotation suspends and reloads.
+// liveMapping is the active mapping of an online rotation. devNo is the
+// mapping's device number when it was opened: every suspend and reload
+// checks that the name still resolves to that device and UUID.
 type liveMapping struct {
 	name, uuid string
+	devNo      uint64
 	layout     reencryptlive.Layout
 }
 
-// openLive checks that name is an active mapping of the volume whose header
-// UUID is headerUUID (Activate's device-mapper UUID) before a rotation
-// touches it.
+// checkLive is the reencryptlive checker: it runs every check openLive runs
+// on the mapping, without a key, so a caller can refuse before it changes
+// the header.
+func checkLive(_ context.Context, name, headerUUID string, t reencryptlive.Target) error {
+	_, err := inspectLive(name, headerUUID, t)
+	return err
+}
+
+// openLive is the reencryptlive driver: it checks the mapping as checkLive
+// does and returns it for the run to suspend and reload.
 func openLive(_ context.Context, name, headerUUID string, l reencryptlive.Layout) (reencryptlive.Mapping, error) {
 	const op = "Reencrypt"
 	if err := ValidateName(name); err != nil {
@@ -37,6 +52,25 @@ func openLive(_ context.Context, name, headerUUID string, l reencryptlive.Layout
 		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrInvalidArgument,
 			Detail: fmt.Sprintf("a mapped length of %d bytes that is not a whole number of sectors", l.Length)})
 	}
+	info, err := inspectLive(name, headerUUID, reencryptlive.Target{Major: l.Major, Minor: l.Minor, Length: l.Length})
+	if err != nil {
+		return nil, err
+	}
+	return &liveMapping{name: name, uuid: info.UUID, devNo: info.DevNo, layout: l}, nil
+}
+
+// inspectLive checks that name is the volume's active mapping (its UUID is
+// the one Activate gives the header's UUID), that its live table maps only
+// t's device over exactly t.Length bytes, so no reload resizes the device
+// under a mounted filesystem, and that it is the device's only holder: no
+// other mapping, of this tool or another, is stacked on the device and
+// keeps using the old key over re-encrypted zones. A mount or an exclusive
+// open of the device itself is already refused by the mapping's claim.
+func inspectLive(name, headerUUID string, t reencryptlive.Target) (*devmapper.DeviceInfo, error) {
+	const op = "Reencrypt"
+	if err := ValidateName(name); err != nil {
+		return nil, errs.At(pkgName, op, "", err)
+	}
 	info, err := sys.infoByName(name)
 	if err != nil {
 		if dmpkg.IsNoSuchDevice(err) {
@@ -45,43 +79,88 @@ func openLive(_ context.Context, name, headerUUID string, l reencryptlive.Layout
 		}
 		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "inspect the mapping", Err: err})
 	}
-	uuid := mappingUUID(headerUUID, name)
-	if info.UUID != uuid {
+	if uuid := mappingUUID(headerUUID, name); info.UUID != uuid {
 		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrInvalidArgument,
 			Detail: fmt.Sprintf("the mapping %q is not this volume's: its device-mapper UUID is %q", name, info.UUID)})
 	}
-	if err := checkLiveDevice(name, l); err != nil {
+	if err := checkLiveDevice(name, t); err != nil {
 		return nil, errs.At(pkgName, op, "", err)
 	}
-	return &liveMapping{name: name, uuid: uuid, layout: l}, nil
+	if err := checkSoleHolder(name, info, t); err != nil {
+		return nil, errs.At(pkgName, op, "", err)
+	}
+	return info, nil
+}
+
+// checkSoleHolder requires the mapping to be the only device stacked on
+// t's device.
+func checkSoleHolder(name string, info *devmapper.DeviceInfo, t reencryptlive.Target) error {
+	holders, err := sys.holders(t.Major, t.Minor)
+	if err != nil {
+		return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "list the device's holders", Err: err}
+	}
+	want := fmt.Sprintf("dm-%d", unix.Minor(info.DevNo))
+	if len(holders) != 1 || holders[0] != want {
+		return &errs.Error{Kind: ErrBusy,
+			Detail: fmt.Sprintf("device %d:%d is held by %q, not by the mapping %q (%s) alone", t.Major, t.Minor, holders, name, want)}
+	}
+	return nil
 }
 
 // checkLiveDevice refuses a mapping whose live table is not, in every
 // target, a mapping of the device being re-encrypted: a mapping carrying
 // this volume's UUID over another device (a stale table, a copy of the
-// volume) must not be suspended and reloaded onto this one.
-func checkLiveDevice(name string, l reencryptlive.Layout) error {
-	devices, err := sys.tableDevices(name)
+// volume) must not be suspended and reloaded onto this one. It also refuses
+// a table whose length is not t.Length: a reload of another length would
+// resize the device under whatever uses it.
+func checkLiveDevice(name string, t reencryptlive.Target) error {
+	table, err := sys.liveTable(name)
 	if err != nil {
 		return &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "read the mapping's live table", Err: err}
 	}
-	want := fmt.Sprintf("%d:%d", l.Major, l.Minor)
-	if len(devices) == 0 {
+	want := fmt.Sprintf("%d:%d", t.Major, t.Minor)
+	if len(table.Devices) == 0 {
 		return &errs.Error{Kind: errs.ErrInvalidArgument,
 			Detail: fmt.Sprintf("the mapping %q has an empty live table, not a mapping of device %s", name, want)}
 	}
-	for _, d := range devices {
+	for _, d := range table.Devices {
 		if d != want {
 			return &errs.Error{Kind: errs.ErrInvalidArgument,
 				Detail: fmt.Sprintf("the mapping %q maps device %s, not device %s being re-encrypted", name, d, want)}
 		}
 	}
+	if table.Sectors > math.MaxUint64/512 || table.Sectors*512 != t.Length {
+		return &errs.Error{Kind: errs.ErrInvalidArgument,
+			Detail: fmt.Sprintf("the mapping %q maps %d sectors of 512 bytes, not the %d bytes the rotation rewrites", name, table.Sectors, t.Length)}
+	}
 	return nil
 }
 
-// Suspend suspends the mapping; the kernel flushes the I/O in flight first.
+// verify checks that the mapping's name still resolves to the device and
+// UUID it had when it was opened, so a mapping removed and re-created under
+// the same name during the run is never suspended or reloaded.
+func (m *liveMapping) verify() error {
+	info, err := sys.infoByName(m.name)
+	if err != nil {
+		if dmpkg.IsNoSuchDevice(err) {
+			return &errs.Error{Kind: ErrNotActive, Detail: fmt.Sprintf("the mapping %q went away during the rotation", m.name), Err: err}
+		}
+		return &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "inspect the mapping", Err: err}
+	}
+	if info.UUID != m.uuid || info.DevNo != m.devNo {
+		return &errs.Error{Kind: ErrDeviceChanged,
+			Detail: fmt.Sprintf("the mapping %q is no longer the device the rotation opened", m.name)}
+	}
+	return nil
+}
+
+// Suspend suspends the mapping, after checking it is still the device the
+// rotation opened; the kernel flushes the I/O in flight first.
 func (m *liveMapping) Suspend(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
+		return errs.At(pkgName, "Reencrypt", "", err)
+	}
+	if err := m.verify(); err != nil {
 		return errs.At(pkgName, "Reencrypt", "", err)
 	}
 	if err := sys.suspend(m.name); err != nil {
@@ -97,6 +176,9 @@ func (m *liveMapping) Suspend(ctx context.Context) error {
 // offset continues the segment's sector numbering.
 func (m *liveMapping) Reload(ctx context.Context, done uint64) error {
 	const op = "Reencrypt"
+	if err := m.verify(); err != nil {
+		return errs.At(pkgName, op, "", err)
+	}
 	tables, err := m.load(ctx, min(done, m.layout.Length))
 	if err != nil {
 		return errs.At(pkgName, op, "", err)

@@ -54,8 +54,9 @@ type Driver func(ctx context.Context, name, headerUUID string, l Layout) (Mappin
 // sys holds the registered driver behind its lock; it is the package's one
 // piece of state, so the driver is not a package-level seam var.
 var sys struct {
-	mu     sync.RWMutex
-	driver Driver
+	mu      sync.RWMutex
+	driver  Driver
+	checker Checker
 }
 
 // SetDriver registers the driver; pkg/dmcrypt calls it from init. It
@@ -78,4 +79,39 @@ func Open(ctx context.Context, name, headerUUID string, l Layout) (Mapping, erro
 		return nil, ErrNoDriver
 	}
 	return d(ctx, name, headerUUID, l)
+}
+
+// Target is what an online run requires of the mapping before it changes
+// the header: the block device it must map, and the mapped length.
+type Target struct {
+	// Major and Minor name the block device that holds the data.
+	Major, Minor uint32
+	// Length is the mapped length in bytes the run will reload.
+	Length uint64
+}
+
+// Checker checks, without changing anything, that the mapping name is the
+// volume's active mapping, maps only t's device over exactly t.Length bytes,
+// and is the device's only holder.
+type Checker func(ctx context.Context, name, headerUUID string, t Target) error
+
+// SetChecker registers the checker; pkg/dmcrypt calls it from init, next to
+// SetDriver. It returns the checker it replaces.
+func SetChecker(c Checker) Checker {
+	sys.mu.Lock()
+	defer sys.mu.Unlock()
+	prev := sys.checker
+	sys.checker = c
+	return prev
+}
+
+// Check runs the registered checker; with none it returns ErrNoDriver.
+func Check(ctx context.Context, name, headerUUID string, t Target) error {
+	sys.mu.RLock()
+	c := sys.checker
+	sys.mu.RUnlock()
+	if c == nil {
+		return ErrNoDriver
+	}
+	return c(ctx, name, headerUUID, t)
 }

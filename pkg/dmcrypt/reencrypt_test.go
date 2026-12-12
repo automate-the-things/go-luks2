@@ -5,11 +5,13 @@ package dmcrypt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	devmapper "github.com/anatol/devmapper.go"
 	"github.com/jeremyhahn/go-enclave"
+	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
@@ -41,7 +43,11 @@ func liveFakes(t *testing.T, name string) (*fakeDeviceMapper, *fakeKeyring) {
 	t.Helper()
 	f := newFakeDeviceMapper()
 	f.targets[name] = mappingUUID(liveHeaderUUID, name)
-	f.tableDevs = map[string][]string{name: {"7:3"}} // liveLayout's device
+	// liveLayout's device, mapped over liveLayout's length, held by the
+	// mapping alone.
+	f.tableDevs = map[string][]string{name: {"7:3"}}
+	f.tableSectors = map[string]uint64{name: liveLayout(t).Length / 512}
+	f.holderOf = map[string][]string{"7:3": {fmt.Sprintf("dm-%d", unix.Minor(fakeDefaultDevNo))}}
 	f.install(t)
 	k := &fakeKeyring{}
 	k.install(t)
