@@ -10,7 +10,7 @@ import (
 // keyslotCipherFlagsHelp is the help text for the keyslot-area options,
 // shared by every command that writes a new keyslot.
 const keyslotCipherFlagsHelp = `  --keyslot-cipher <spec>         Cipher of the keyslot area, as cryptsetup's
-                                  --keyslot-cipher. Default: aes-xts-plain64
+                                  --keyslot-cipher. Default: ` + areacipher.WriteSpec + `
   --keyslot-key-size <bits>       Key size of the keyslot area. Default: the
                                   volume key's for XTS (512), 256 for CBC
 `
