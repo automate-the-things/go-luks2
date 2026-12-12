@@ -26,7 +26,8 @@ import (
 // seams is this package's substitutable state: dm and keyring mechanism, device directory, node stat and clock.
 type seams struct {
 	create     func(ctx context.Context, name, uuid string) (uint64, error)
-	load       func(name string, table devmapper.Table) error
+	load       func(name string, tables ...devmapper.Table) error
+	suspend    func(name string) error
 	resume     func(name string) error
 	infoByName func(name string) (*devmapper.DeviceInfo, error)
 	remove     func(name string) error
@@ -70,7 +71,8 @@ func init() {
 func liveSeams() seams {
 	return seams{
 		create:     createTarget,
-		load:       func(name string, table devmapper.Table) error { return devmapper.Load(name, 0, table) },
+		load:       func(name string, tables ...devmapper.Table) error { return devmapper.Load(name, 0, tables...) },
+		suspend:    devmapper.Suspend,
 		resume:     devmapper.Resume,
 		infoByName: devmapper.InfoByName,
 		remove:     devmapper.Remove,

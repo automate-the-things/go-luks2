@@ -28,8 +28,11 @@ type fakeDeviceMapper struct {
 	devNos  map[string]uint64
 	nextDev uint64
 
-	createErr error
-	loadErr   error
+	createErr  error
+	loadErr    error
+	suspendErr error
+	// suspended records each name handed to suspend.
+	suspended []string
 	resumeErr error
 	nodeErr   error
 	readyErr  error
@@ -106,12 +109,18 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 		f.created = append(f.created, name)
 		return f.devNos[name], nil
 	}
-	sys.load = func(name string, table devmapper.Table) error {
-		f.loaded = append(f.loaded, snapshotTable(table))
+	sys.load = func(name string, tables ...devmapper.Table) error {
+		for _, table := range tables {
+			f.loaded = append(f.loaded, snapshotTable(table))
+		}
 		if f.onLoad != nil {
-			f.onLoad(name, f.targets[name], []devmapper.Table{table})
+			f.onLoad(name, f.targets[name], tables)
 		}
 		return f.loadErr
+	}
+	sys.suspend = func(name string) error {
+		f.suspended = append(f.suspended, name)
+		return f.suspendErr
 	}
 	sys.loadIntegrity = func(name string, table dmpkg.IntegrityTable) error {
 		if f.integrityLoaded == nil {
