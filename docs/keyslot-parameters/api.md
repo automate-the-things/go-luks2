@@ -24,6 +24,8 @@ keyslot, as cryptsetup's `--keyslot-cipher` and `--keyslot-key-size`.
 - `ChangeKeyslot` ignores both: the rewritten keyslot keeps its own area
   cipher (a CBC area is rewritten as `aes-xts-plain64`, as before).
 - Refusals happen before the device is written.
+- The CLI takes them as `--keyslot-cipher` and `--keyslot-key-size` on
+  `create` and `addkey` ([volumes/cli.md](../volumes/cli.md#keyslot-cipher-options)).
 
 ## Migration digest
 
