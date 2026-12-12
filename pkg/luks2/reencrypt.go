@@ -696,6 +696,39 @@ func (r *reencryptRunner) openLive(ctx context.Context, name string) (reencryptl
 	return m, nil
 }
 
+// checkLiveTarget runs the online rotation's mapping checks (the mapping
+// is the volume's, maps only this device over the rotated length and is its
+// sole holder) before Reencrypt or ResumeReencrypt writes the header. An
+// online run claims no device exclusively, so a mistyped mapping name,
+// another volume's mapping or a missing driver must be refused while the
+// header is still as it was. prevID and finalID are the segments under the
+// old and the new key; the target length is the one openLive maps.
+func checkLiveTarget(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, m *header.Metadata, prevID, finalID, name string) error {
+	prev, err := reencryptSideOf(m, prevID, dev.sys)
+	if err != nil {
+		return err
+	}
+	final, err := reencryptSideOf(m, finalID, dev.sys)
+	if err != nil {
+		return err
+	}
+	size, err := reencryptDataSize(dev.file, m.Segments[finalID], final.offset)
+	if err != nil {
+		return err
+	}
+	devNo, err := dev.sys.blockDeviceOf(dev.file)
+	if err != nil {
+		return &errs.Error{Kind: errs.KindOf(err, ErrInvalidArgument), Detail: "online reencryption needs a block device", Err: err}
+	}
+	major, minor := decodeDevNo(devNo)
+	align := max(prev.sectorBytes, final.sectorBytes)
+	err = reencryptlive.Check(ctx, name, trimmedField(hdr.UUID[:]), reencryptlive.Target{Major: major, Minor: minor, Length: size - size%align})
+	if errors.Is(err, reencryptlive.ErrNoDriver) {
+		return reencryptUnsupported("online reencryption without pkg/dmcrypt linked in")
+	}
+	return err
+}
+
 func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, opts reencryptRunOptions) (*reencryptRunner, error) {
 	hdr, m, err := dev.readHeader()
 	if err != nil {

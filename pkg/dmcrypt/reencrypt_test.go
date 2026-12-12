@@ -191,3 +191,119 @@ func TestOnlineRotationRefusesALiveTableOnAnotherDevice(t *testing.T) {
 		t.Fatalf("openLive itself suspended %d / loaded %d", len(f.suspended), len(f.loaded))
 	}
 }
+
+func TestOnlineRotationCheckerRegistered(t *testing.T) {
+	prev := reencryptlive.SetChecker(nil)
+	reencryptlive.SetChecker(prev)
+	if prev == nil {
+		t.Fatal("pkg/dmcrypt did not register the online rotation checker")
+	}
+	f, _ := liveFakes(t, "vol")
+	l := liveLayout(t)
+	target := reencryptlive.Target{Major: l.Major, Minor: l.Minor, Length: l.Length}
+	if err := reencryptlive.Check(context.Background(), "vol", liveHeaderUUID, target); err != nil {
+		t.Fatalf("Check of the volume's own mapping: %v", err)
+	}
+	f.tableSectors["vol"]--
+	if err := reencryptlive.Check(context.Background(), "vol", liveHeaderUUID, target); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("Check of a shorter mapping: %v, want ErrInvalidArgument", err)
+	}
+	if len(f.suspended) != 0 || len(f.loaded) != 0 {
+		t.Fatalf("Check suspended %d / loaded %d", len(f.suspended), len(f.loaded))
+	}
+}
+
+// TestOnlineRotationRefusesAnotherLength refuses a live table that maps
+// more or less than the rotated length: a reload would resize the device.
+func TestOnlineRotationRefusesAnotherLength(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	l := liveLayout(t)
+	sectors := l.Length / 512
+	for name, n := range map[string]uint64{"shorter": sectors - 8, "longer": sectors + 8, "empty": 0} {
+		t.Run(name, func(t *testing.T) {
+			f.tableSectors["vol"] = n
+			if m, err := openLive(ctx, "vol", liveHeaderUUID, l); !errors.Is(err, errs.ErrInvalidArgument) || m != nil {
+				t.Fatalf("openLive over %d sectors = %v, %v; want ErrInvalidArgument", n, m, err)
+			}
+		})
+	}
+	f.tableSectors["vol"] = sectors
+	if _, err := openLive(ctx, "vol", liveHeaderUUID, l); err != nil {
+		t.Fatalf("openLive over the rotated length: %v", err)
+	}
+}
+
+// TestOnlineRotationRefusesAnotherHolder requires the mapping to be the
+// backing device's only holder.
+func TestOnlineRotationRefusesAnotherHolder(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	l := liveLayout(t)
+	own := fmt.Sprintf("dm-%d", unix.Minor(fakeDefaultDevNo))
+	for name, holders := range map[string][]string{
+		"another mapping too": {own, "dm-99"},
+		"another mapping":     {"dm-99"},
+		"no holder":           nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.holderOf["7:3"] = holders
+			if m, err := openLive(ctx, "vol", liveHeaderUUID, l); !errors.Is(err, ErrBusy) || m != nil {
+				t.Fatalf("openLive held by %v = %v, %v; want ErrBusy", holders, m, err)
+			}
+		})
+	}
+	f.holderOf["7:3"] = []string{own}
+	f.holdersErr = errors.New("sysfs unreadable")
+	if _, err := openLive(ctx, "vol", liveHeaderUUID, l); !errors.Is(err, f.holdersErr) {
+		t.Fatalf("openLive hid a holders failure: %v", err)
+	}
+	f.holdersErr = nil
+	if _, err := openLive(ctx, "vol", liveHeaderUUID, l); err != nil {
+		t.Fatalf("openLive held by the mapping alone: %v", err)
+	}
+}
+
+// TestOnlineRotationRechecksTheMappingBeforeEachStep refuses to suspend or
+// reload a name that now resolves to another device or UUID.
+func TestOnlineRotationRechecksTheMappingBeforeEachStep(t *testing.T) {
+	ctx := context.Background()
+	for _, step := range []string{"suspend", "reload"} {
+		for _, change := range []string{"devno", "uuid", "gone"} {
+			t.Run(step+"/"+change, func(t *testing.T) {
+				f, _ := liveFakes(t, "vol")
+				m, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t))
+				if err != nil {
+					t.Fatalf("openLive: %v", err)
+				}
+				if step == "reload" {
+					if err := m.Suspend(ctx); err != nil {
+						t.Fatalf("Suspend: %v", err)
+					}
+				}
+				want := ErrDeviceChanged
+				switch change {
+				case "devno":
+					f.devNos["vol"] = fakeDefaultDevNo + 1
+				case "uuid":
+					f.targets["vol"] = mappingUUID("another-volume", "vol")
+				case "gone":
+					delete(f.targets, "vol")
+					want = ErrNotActive
+				}
+				suspends, loads := len(f.suspended), len(f.loaded)
+				if step == "suspend" {
+					err = m.Suspend(ctx)
+				} else {
+					err = m.Reload(ctx, 0)
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("%s after a %s change: %v, want %v", step, change, err, want)
+				}
+				if len(f.suspended) != suspends || len(f.loaded) != loads {
+					t.Fatalf("%s acted on a changed mapping", step)
+				}
+			})
+		}
+	}
+}
