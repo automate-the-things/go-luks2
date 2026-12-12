@@ -33,12 +33,13 @@ COVERAGE_COMBINED_COVERPKG=./pkg/luks2,./pkg/dmcrypt,./pkg/loop,./pkg/filesystem
 COVERAGE_INTEGRATION=coverage-integration.out
 # The integration packages, in three shards CI runs as parallel jobs (SHARD=1, 2 or 3);
 # every package is in exactly one shard, and no SHARD runs all of them (soak, local runs).
+# Split by time, not count (#613): the old shard 2 (cli, interop, device, filesystem) took 8.4 min
+# against 2.8 and 3.9, so interop moved to shard 1 and filesystem to shard 3 (about 5 min each).
 COVERAGE_INTEGRATION_SHARD1=./test/internal/harness ./test/integration/luks2/... ./test/integration/keyring/... \
-	./test/integration/header/... ./test/integration/kdf/...
-COVERAGE_INTEGRATION_SHARD2=./test/integration/cli/... ./test/integration/interop/... \
-	./test/integration/device/... ./test/integration/filesystem/...
+	./test/integration/header/... ./test/integration/kdf/... ./test/integration/interop/...
+COVERAGE_INTEGRATION_SHARD2=./test/integration/cli/... ./test/integration/device/...
 COVERAGE_INTEGRATION_SHARD3=./pkg/luks2 ./test/integration/wipe/... ./test/integration/loop/... \
-	./test/integration/dmcrypt/...
+	./test/integration/dmcrypt/... ./test/integration/filesystem/...
 COVERAGE_INTEGRATION_PKGS=$(if $(SHARD),$(COVERAGE_INTEGRATION_SHARD$(SHARD)),$(COVERAGE_INTEGRATION_SHARD1) $(COVERAGE_INTEGRATION_SHARD2) $(COVERAGE_INTEGRATION_SHARD3))
 # The profiles coverage-combined-gate merges: test-unit's merged profile (it covers every package of
 # COVERAGE_COMBINED_PKGS) plus the integration profile, or CI's three shard profiles.
@@ -195,6 +196,61 @@ test-unit: ## Run only unit tests with coverage and the race detector (fast, no 
 # The PR tier's unit run: test-unit without the race detector.
 test-unit-norace: ## Run the unit tests with coverage but without -race (CI's PR tier)
 	@$(MAKE) --no-print-directory test-unit UNIT_TEST_RACE=
+
+# The unit tier in three race shards, CI's Race matrix (RACE_SHARD=1, 2 or 3), split by measured -race
+# time (#613): shard 1 is ./pkg/luks2 alone (the long pole), shard 2 the build and CI plumbing tests,
+# shard 3 every other package of `go list ./...`, so a new package always lands in a shard.
+# unit-race-shards-check fails when a package is in no shard or in two. test-unit-shard gates each
+# shard's packages against their own lines of COVERAGE_FLOORS (unchanged floors; covergate refuses a
+# floor for a package it is not handed) and fails when a floor names a package go list ./... lacks.
+UNIT_RACE_SHARD1=./pkg/luks2
+UNIT_RACE_SHARD2=./test/ci/... ./test/makefile/... ./test/tools/...
+UNIT_RACE_SHARDS=1 2 3
+
+unit-race-shard-pkgs: ## Print the import paths of unit race shard RACE_SHARD (1, 2 or 3)
+	@set -u; \
+	all=$$($(GO) list ./...) || exit 1; \
+	one=$$($(GO) list $(UNIT_RACE_SHARD1)) || exit 1; \
+	two=$$($(GO) list $(UNIT_RACE_SHARD2)) || exit 1; \
+	case "$(RACE_SHARD)" in \
+	1) printf '%s\n' "$$one" ;; \
+	2) printf '%s\n' "$$two" ;; \
+	3) printf '%s\n' "$$all" | grep -vxF "$$(printf '%s\n%s\n' "$$one" "$$two")" || true ;; \
+	*) echo "RACE_SHARD=$(RACE_SHARD) names no unit race shard ($(UNIT_RACE_SHARDS))" >&2; exit 1 ;; \
+	esac
+
+unit-race-shards-check: ## Fail unless every package of go list ./... is in exactly one unit race shard
+	@set -u; \
+	all=$$($(GO) list ./... | sort) || exit 1; \
+	got=$$(for s in $(UNIT_RACE_SHARDS); do $(MAKE) -s --no-print-directory unit-race-shard-pkgs RACE_SHARD=$$s || exit 1; done | sort) || exit 1; \
+	dup=$$(printf '%s\n' "$$got" | uniq -d); \
+	if [ -n "$$dup" ]; then echo "$(COLOR_RED)in two unit race shards: $$dup$(COLOR_RESET)"; exit 1; fi; \
+	if [ "$$got" != "$$all" ]; then \
+		echo "$(COLOR_RED)the unit race shards do not cover go list ./... exactly$(COLOR_RESET)"; \
+		echo "in no shard: $$(printf '%s\n' "$$all" | grep -vxF "$$got" || true)"; \
+		echo "not in go list ./...: $$(printf '%s\n' "$$got" | grep -vxF "$$all" || true)"; \
+		exit 1; \
+	fi; \
+	echo "$(COLOR_GREEN)✓ every package is in exactly one unit race shard$(COLOR_RESET)"
+
+test-unit-shard: ## Run unit race shard RACE_SHARD (1, 2 or 3): test-unit and coverage-gate over its packages
+	@$(MAKE) --no-print-directory unit-race-shards-check
+	@pkgs=$$($(MAKE) -s --no-print-directory unit-race-shard-pkgs RACE_SHARD=$(RACE_SHARD)) || exit 1; \
+	test -n "$$pkgs" || { echo "$(COLOR_RED)unit race shard $(RACE_SHARD) names no package$(COLOR_RESET)"; exit 1; }; \
+	pkgs=$$(printf '%s ' $$pkgs); \
+	echo "$(COLOR_BOLD)Unit race shard $(RACE_SHARD): $$pkgs$(COLOR_RESET)"; \
+	$(MAKE) --no-print-directory test-unit GO_TEST_PKGS="$$pkgs" || exit 1; \
+	all=$$($(GO) list ./...) || exit 1; \
+	stale=$$(awk '!/^#/ && NF {print $$1}' $(COVERAGE_FLOORS) | sort -u | grep -vxF "$$all" || true); \
+	test -z "$$stale" || { echo "$(COLOR_RED)$(COVERAGE_FLOORS) names a package go list ./... does not: $$stale$(COLOR_RESET)"; exit 1; }; \
+	floors=$$(mktemp) && sel=$$(mktemp) || exit 1; trap 'rm -f "$$floors" "$$sel"' EXIT; \
+	printf '%s\n' $$pkgs > "$$sel"; \
+	awk 'NR==FNR {want[$$1]=1; next} /^#/ || !NF || ($$1 in want)' "$$sel" $(COVERAGE_FLOORS) > "$$floors" || exit 1; \
+	legs=; for leg in $(COVERAGE_UNIT_LEGS); do \
+		if [ "$$(wc -l < "$$leg")" -gt 1 ]; then legs="$$legs $$leg"; fi; \
+	done; \
+	test -n "$$legs" || { echo "$(COLOR_RED)unit race shard $(RACE_SHARD) wrote no coverage$(COLOR_RESET)"; exit 1; }; \
+	$(MAKE) --no-print-directory coverage-gate GO_TEST_PKGS="$$pkgs" COVERAGE_FLOORS="$$floors" COVERAGE_UNIT_LEGS="$$legs"
 
 # Releasability gate over the git index: no internal address, hostname or owner path in a tracked file.
 releasability: ## Run the public-releasability gate over the tracked tree (needs a git checkout)

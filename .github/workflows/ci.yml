@@ -132,11 +132,12 @@
 # takes the content hash from `make -s ci-image-cache-hash
 # IMAGE_FAMILY=toolchain` (ci-image-cache.sh v7's `hash toolchain`).
 # Selection scope: lint only (`make lint GO_LINT_PKGS=...`; unset, lint
-# follows GO_TEST_PKGS, #603). The unit tier (Race: make test-unit and its
+# follows GO_TEST_PKGS, #603). The unit tier (Race: make test-unit-shard,
+# three disjoint race shards whose union is every package, #613, and its
 # coverage legs, read by Integration coverage) is handed no selection in
 # this port, so it runs every package on every event (data unit_selection
 # false). No component, core tag set or integration shard map (the three
-# shards split by count). ci.yml has no schedule trigger (nightly.yml is
+# shards split by measured time, #613). ci.yml has no schedule trigger (nightly.yml is
 # the repository's nightly), so it carries no affected-audit job: the
 # audit could never run here (data schedule false).
 # v1.84.1 (Tenant Agent rollout order): SHELLCHECK 0.10.0 CLEAN. The hold
@@ -4290,12 +4291,12 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
 
-      - name: Download the unit profile
+      - name: Download the unit profiles
         if: github.server_url == 'https://github.com'   # CUSTOMIZE: artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: coverage-unit
-          path: profiles/unit
+          pattern: coverage-unit-*   # CUSTOMIZE (go-luks2, #613): one profile per race shard
+          path: profiles
 
       - name: Download the shard profiles
         if: github.server_url == 'https://github.com'   # CUSTOMIZE: artifacts
@@ -4343,7 +4344,7 @@ jobs:
 
       - name: Combined coverage gate, unit and three shards (toolchain image)
         if: github.server_url == 'https://github.com'   # CUSTOMIZE: the shards' gate
-        run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/unit/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"
+        run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/coverage-unit-1/coverage.out profiles/coverage-unit-2/coverage.out profiles/coverage-unit-3/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"
 
       # CUSTOMIZE: no artifacts on the forge; its one unsharded integration
       # leg ran coverage-combined without SHARD, which gates unit plus
@@ -4727,9 +4728,17 @@ jobs:
   # `if:`); v1.24: on a docs-only PR its steps skip, as the image job's unit
   # runs do.
   test-race:
-    name: Race
+    name: Race   # CUSTOMIZE (go-luks2, #613): the matrix names each leg "Race (1)" to "Race (3)"
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0: the run's one toolchain image
+    # CUSTOMIZE (go-luks2, #613): the unit tier in three disjoint race shards
+    # (Makefile UNIT_RACE_SHARD1/2, shard 3 the rest; unit-race-shards-check
+    # proves every package is in exactly one). CI Gate and integration-coverage
+    # read the matrix's one result: any failed or skipped shard fails it.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     # v1.26: never on a draft. v1.30: only on the guard's `run`.
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) }}
     timeout-minutes: 60
@@ -4859,13 +4868,15 @@ jobs:
             ${{ steps.gocache.outputs.class }}
 
       # CUSTOMIZE (go-luks2, CI speed): the unit tier runs ONCE, here, under
-      # -race. Its legs write the per-package profiles and the coverage gate
-      # (COVERAGE_THRESHOLD plus coverage-floors.txt) reads them in the same
-      # container; coverage.out, the merged copy, is the coverage-unit
-      # artifact integration-coverage merges with the shards.
+      # -race, one shard per leg (#613). Its legs write the per-package
+      # profiles and the coverage gate (COVERAGE_THRESHOLD plus
+      # coverage-floors.txt) reads them in the same container over the
+      # shard's packages; coverage.out, the merged copy, is the
+      # coverage-unit-<shard> artifact integration-coverage merges with the
+      # integration shards.
       - name: Unit tests and coverage gate, -race (toolchain image)
         if: needs.preflight.outputs.docs_only != 'true'
-        run: make ci-toolchain-run CMD="make test-unit UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out
+        run: make ci-toolchain-run CMD="make test-unit-shard RACE_SHARD=${{ matrix.shard }} UNIT_TEST_FLAGS=-v" CI_OUT=coverage.out
 
       # CUSTOMIZE (go-luks2): upload-artifact v4+ refuses any server that is
       # not github.com; the gate above has already run.
@@ -4873,7 +4884,7 @@ jobs:
         if: github.server_url == 'https://github.com' && needs.preflight.outputs.docs_only != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: coverage-unit
+          name: coverage-unit-${{ matrix.shard }}   # CUSTOMIZE (go-luks2, #613): one artifact per race shard
           path: coverage.out
 
       # v1.85.0: the save, on main only (a push or a schedule; a pull request
@@ -4882,9 +4893,13 @@ jobs:
       # hours) are dropped from this private copy, and an entry still over
       # CI_GO_CACHE_MAX_MB is not saved, so the classes stay within the
       # repository's 10 GB limit.
+      # CUSTOMIZE (go-luks2, #613): the race shards share the race class's
+      # entry; only shard 3 (every package but pkg/luks2 and the plumbing
+      # tests, so most of the build) saves it, so three legs never race to
+      # write one key and the class stays one entry under CI_GO_CACHE_MAX_MB.
       - name: Bound the hosted Go cache (v1.85.0)
         id: gobound
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        if: ${{ matrix.shard == 3 && steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         env:
           CI_GO_CACHE_MAX_MB: 1000   # CUSTOMIZE (go-luks2): five classes (lint, unit, race, fips, cover) x 2 toolchain generations x 1000 MB stay under 10 GB
         run: |
@@ -4899,7 +4914,7 @@ jobs:
           echo "Go cache: $mb MB"
 
       - name: Save the hosted Go cache (v1.85.0)
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.gobound.outputs.save == 'true' }}
+        if: ${{ matrix.shard == 3 && steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.gobound.outputs.save == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-cache
