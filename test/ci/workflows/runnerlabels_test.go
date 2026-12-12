@@ -117,9 +117,13 @@ func TestRunnerLabelsManifest(t *testing.T) {
 			t.Errorf("%s: its name does not start with its result %q", c.fixture, c.result+"-")
 		}
 		// Any case of .yml or .yaml, dotfiles too; another name only for a
-		// reject-workflow- case (the check refuses any other file there).
+		// reject-workflow- case (the check refuses any other file there), or
+		// the accept-workflow- case of the code-review template's changelog,
+		// the one other file the check accepts there.
 		ext := strings.ToLower(filepath.Ext(c.file))
-		if c.file != filepath.Base(c.file) || (ext != ".yml" && ext != ".yaml" && !strings.HasPrefix(c.fixture, "reject-workflow-")) {
+		otherFile := strings.HasPrefix(c.fixture, "reject-workflow-") ||
+			(strings.HasPrefix(c.fixture, "accept-workflow-") && c.file == "CHANGELOG-code-review.md")
+		if c.file != filepath.Base(c.file) || (ext != ".yml" && ext != ".yaml" && !otherFile) {
 			t.Errorf("%s: workflow file %q is not a bare .yml or .yaml name", c.fixture, c.file)
 		}
 		if _, dup := byFixture[c.fixture]; dup {
@@ -196,6 +200,8 @@ func TestRunnerLabelsManifest(t *testing.T) {
 		{"reject-release-hidden-file.yml", ".hidden.yml", "lint", releaseRunsOn},
 		{"reject-release-upper-extension.yml", "x.YML", "lint", releaseRunsOn},
 		{"reject-workflow-other-file.yml", "notes.txt", "lint", releaseRunsOn},
+		// The same release job as the changelog: skipped, never read as a workflow.
+		{"accept-workflow-code-review-changelog.yml", "CHANGELOG-code-review.md", "lint", releaseRunsOn},
 		{"reject-release-hosted-ref-routing.yml", "", "lint", "${{ (github.ref == 'refs/heads/topic' || github.head_ref == 'topic') && 'ubuntu-22.04' || 'ubuntu-latest' }}"},
 		{"accept-server-url-routing.yml", "", "lint", templateRoutingExpression},
 		// ci-template v1.49 part F.
