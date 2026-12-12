@@ -77,6 +77,11 @@ type formatOptionsForTest struct {
 	// key size; zero values resolve as resolveKeyslotArea states.
 	KeyslotCipher  string
 	KeyslotKeySize int
+
+	// Integrity is the authenticated segment's integrity type as the header
+	// records it ("hmac(sha256)"); empty for a plain crypt segment. KeySize
+	// is then the cipher key alone.
+	Integrity string
 }
 
 // volumeInfoForTest contains information about a LUKS volume

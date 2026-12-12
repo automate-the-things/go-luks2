@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/integrity"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 )
 
@@ -175,6 +177,16 @@ func formatWithSys(opts formatOptionsForTest, sys volumeSys) error {
 func formatCore(ctx context.Context, f *os.File, device string, opts, kdfOpts formatOptionsForTest, sys volumeSys,
 	deriveAreaKey func(kdf *header.KDF, keySize int) (enclave.ByteAccess, error)) error {
 	masterKeySize := opts.KeySize / 8 // Convert bits to bytes
+	var mode integrity.Mode
+	if opts.Integrity != "" {
+		// An authenticated segment's volume key is the cipher key followed
+		// by the integrity key.
+		var err error
+		if mode, err = integrity.Lookup(opts.Cipher+"-"+opts.CipherMode, opts.Integrity); err != nil {
+			return err
+		}
+		masterKeySize = mode.KeySize(masterKeySize)
+	}
 
 	// The keyslot-area cipher and key size, refused before anything is written.
 	area, err := resolveKeyslotArea(opts.KeyslotCipher, opts.KeyslotKeySize, masterKeySize, sys.fipsMode())
@@ -269,6 +281,14 @@ func formatCore(ctx context.Context, f *os.File, device string, opts, kdfOpts fo
 	if err := writeRandom(ctx, f, dataOffset-(keyslotAreaStart+int64(keyMaterialSize)), sys.cryptoRand); err != nil {
 		return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "fill the keyslots area " + device, Err: err}
 	}
+	// An authenticated segment starts with the dm-integrity superblock. It
+	// is zeroed, so the kernel formats a fresh one at the first load and an
+	// older volume's superblock is never taken for this one's.
+	if opts.Integrity != "" {
+		if _, err := f.WriteAt(make([]byte, integrity.SuperblockSize), dataOffset); err != nil {
+			return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "zero the dm-integrity superblock " + device, Err: err}
+		}
+	}
 	if err := sys.syncKeyslotArea(f); err != nil {
 		return &errs.Error{Kind: errs.ErrIO, Detail: "sync the keyslots area " + device, Err: err}
 	}
@@ -314,9 +334,52 @@ type FormatParams struct {
 	// 512 bits.
 	KeyslotKeySize int
 
+	// Integrity makes the data segment authenticated, as cryptsetup's
+	// --integrity: dm-crypt authenticated encryption over dm-integrity, with
+	// a per-sector tag of the named type ("hmac-sha256" or "hmac(sha256)",
+	// "hmac-sha512"). Zero: no integrity. Cipher must then be
+	// aes-xts-plain64 (the default); KeySize stays the cipher key, and the
+	// volume key is the cipher key followed by the integrity key, as
+	// cryptsetup lays it out. In FIPS mode only AES-128-XTS and AES-256-XTS
+	// keys are admitted. The dm-integrity layer is initialized by
+	// dmcrypt.FormatIntegrity once the header is written.
+	Integrity string
+
 	Label, Subsystem string
 
 	KDF KDFParams
+}
+
+// integrityMode resolves the authenticated-segment mode the parameters
+// select; ok is false when Integrity is unset.
+func (p FormatParams) integrityMode() (m integrity.Mode, ok bool, err error) {
+	if p.Integrity == "" {
+		return integrity.Mode{}, false, nil
+	}
+	m, err = integrity.Lookup(cipherSpecOrDefault(p.Cipher), integrity.ParseIntegrity(p.Integrity))
+	return m, true, err
+}
+
+// validateIntegrity checks the cipher key size (bits; zero: the mode's
+// default) against the mode and FIPS mode.
+func validateIntegrity(m integrity.Mode, keyBits int, fipsMode fips.Mode) error {
+	keyBytes := m.DefaultCipherKeySize
+	if keyBits != 0 {
+		if keyBits%8 != 0 || !slices.Contains(m.CipherKeySizes, keyBits/8) {
+			return &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf(
+				"%s with %s takes a %s-byte cipher key, not %d bits", m.Encryption, m.Integrity, joinSizes(m.CipherKeySizes), keyBits)}
+		}
+		keyBytes = keyBits / 8
+	}
+	return m.RequireFIPS(fipsMode, keyBytes)
+}
+
+func joinSizes(v []int) string {
+	s := make([]string, len(v))
+	for i, n := range v {
+		s[i] = strconv.Itoa(n)
+	}
+	return strings.Join(s, ", ")
 }
 
 // Validate refuses a FormatParams Format cannot write: a cipher, mode and
@@ -337,9 +400,35 @@ func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
 	}
 
 	keySize := p.KeySize
+	mode, authenticated, err := p.integrityMode()
+	if err != nil {
+		return err
+	}
+	if authenticated {
+		if err := validateIntegrity(mode, keySize, fipsMode()); err != nil {
+			return err
+		}
+		// The cipher key was checked against the mode; the volume key is
+		// the cipher key and the integrity key together.
+		if keySize == 0 {
+			keySize = mode.DefaultCipherKeySize * 8
+		}
+		return p.validateRest(fipsMode, 0, mode.KeySize(keySize/8))
+	}
 	if keySize != 0 && keySize != minKeySize && keySize != maxKeySize {
 		return ErrInvalidArgument
 	}
+	volumeKeyBits := keySize
+	if volumeKeyBits == 0 {
+		volumeKeyBits = DefaultKeySize
+	}
+	return p.validateRest(fipsMode, keySize, volumeKeyBits/8)
+}
+
+// validateRest checks what validateWith leaves after the key size: the
+// sector and metadata sizes, the cipher and labels, and the keyslot area for
+// a volume key of volumeKeyBytes.
+func (p FormatParams) validateRest(fipsMode func() fips.Mode, keySize, volumeKeyBytes int) error {
 	if p.SectorSize != 0 && p.SectorSize != minSectorSize && p.SectorSize != maxSectorSize {
 		return ErrInvalidArgument
 	}
@@ -363,11 +452,7 @@ func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
 		}
 	}
 
-	volumeKeyBits := keySize
-	if volumeKeyBits == 0 {
-		volumeKeyBits = DefaultKeySize
-	}
-	if _, err := resolveKeyslotArea(p.KeyslotCipher, p.KeyslotKeySize, volumeKeyBits/8, fipsMode()); err != nil {
+	if _, err := resolveKeyslotArea(p.KeyslotCipher, p.KeyslotKeySize, volumeKeyBytes, fipsMode()); err != nil {
 		return err
 	}
 	return nil
@@ -409,7 +494,13 @@ func hashAlgoName(h crypto.Hash) string {
 func (p FormatParams) toFormatOptions(device string, fipsMode fips.Mode) (opts, kdfOpts formatOptionsForTest) {
 	cipher, mode := splitCipherSpec(cipherSpecOrDefault(p.Cipher))
 	keySize := p.KeySize
-	if keySize == 0 {
+	// Validated before: a mode that does not resolve never reaches here.
+	authMode, authenticated, _ := p.integrityMode()
+	switch {
+	case keySize != 0:
+	case authenticated:
+		keySize = authMode.DefaultCipherKeySize * 8
+	default:
 		keySize = DefaultKeySize
 	}
 	sectorSize := p.SectorSize
@@ -433,6 +524,9 @@ func (p FormatParams) toFormatOptions(device string, fipsMode fips.Mode) (opts, 
 		MetadataSize:   p.MetadataSize,
 		KeyslotCipher:  p.KeyslotCipher,
 		KeyslotKeySize: p.KeyslotKeySize,
+	}
+	if authenticated {
+		opts.Integrity = authMode.Integrity
 	}
 
 	kdfType, kdfHash := p.KDF.resolved(fipsMode)
@@ -562,6 +656,11 @@ func createMetadataWithArea(kdf, digestKDF *header.KDF, digestValue string, opts
 		IVTweak:    "0",
 		Encryption: opts.Cipher + "-" + opts.CipherMode,
 		SectorSize: opts.SectorSize,
+	}
+	if opts.Integrity != "" {
+		if mode, err := integrity.Lookup(segments["0"].Encryption, opts.Integrity); err == nil {
+			mode.Record(segments["0"])
+		}
 	}
 
 	// Create digests

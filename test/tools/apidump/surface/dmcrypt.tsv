@@ -1,10 +1,12 @@
 alias	Error	errors.go
 const	MaxNameLength	mapping.go
+fields	FormatIntegrityOptions{NoWipe}	integrity.go
 fields	KeyringError{Op,Kind,Err}	errors.go
 fields	Mapping{Name,UUID,Major,Minor}	mapping.go
 func	Activate	activate.go
 func	CheckKeyring	keyring.go
 func	Deactivate	activate.go
+func	FormatIntegrity	integrity.go
 func	Lookup	mapping.go
 func	ValidateName	mapping.go
 method	KeyringError.Error	errors.go
@@ -12,6 +14,7 @@ method	KeyringError.Remedy	errors.go
 method	KeyringError.Unwrap	errors.go
 method	Mapping.Path	mapping.go
 type	Error	errors.go
+type	FormatIntegrityOptions	integrity.go
 type	KeyringError	errors.go
 type	Mapping	mapping.go
 var	ErrActive	errors.go

@@ -90,7 +90,7 @@ func TestAuthenticatedTargetRefusals(t *testing.T) {
 	}{
 		"AES-192 in FIPS mode":  {cryptsetupIntegrity, 80, authenticatedDevice(32, 2048, 0, 3), true, nil},
 		"journal encryption":    {`{"type":"hmac(sha256)","journal_encryption":"cbc(aes)","journal_integrity":"none"}`, 96, authenticatedDevice(32, 2048, 0, 3), false, ErrUnsupported},
-		"no superblock":         {cryptsetupIntegrity, 96, bytes.NewReader(make([]byte, authSegmentOffset+4096)), false, errs.ErrInvalidHeader},
+		"no superblock":         {cryptsetupIntegrity, 96, bytes.NewReader(append(make([]byte, authSegmentOffset), bytes.Repeat([]byte{1}, 4096)...)), false, errs.ErrInvalidHeader},
 		"device too short":      {cryptsetupIntegrity, 96, bytes.NewReader(make([]byte, 100)), false, errs.ErrIO},
 		"wrong tag size":        {cryptsetupIntegrity, 96, authenticatedDevice(64, 2048, 0, 3), false, errs.ErrInvalidHeader},
 		"wrong block size":      {cryptsetupIntegrity, 96, authenticatedDevice(32, 2048, 0, 0), false, errs.ErrInvalidHeader},

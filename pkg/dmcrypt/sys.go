@@ -30,6 +30,8 @@ type seams struct {
 	remove     func(name string) error
 	ensureNode func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
 	waitReady  func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
+	// zeroDevice writes zeros over the whole block device at path.
+	zeroDevice func(ctx context.Context, path string) error
 
 	keyring       keyringpkg.Syscalls
 	devDir        string
@@ -54,6 +56,7 @@ func liveSeams() seams {
 		remove:        devmapper.Remove,
 		ensureNode:    ensureDeviceNode,
 		waitReady:     waitForDeviceReady,
+		zeroDevice:    zeroDevice,
 		keyring:       keyringpkg.Live(),
 		devDir:        "/dev",
 		blockNodeRdev: statBlockRdev,

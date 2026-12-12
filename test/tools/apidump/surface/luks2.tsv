@@ -35,8 +35,8 @@ const	TokenTypeRecovery	token.go
 fields	Enrollment{Keyslot,Token}	provider.go
 fields	FIPSImportRequiredError{Device,Keyslots,Digests}	errors.go
 fields	FIPSMigrationError{Device,Stage,State,Err}	errors.go
-fields	FormatParams{Cipher,KeySize,Hash,SectorSize,MetadataSize,KeyslotCipher,KeyslotKeySize,Label,Subsystem,KDF}	format.go
-fields	IntegrityTarget{Type,TagSize,Features}	key_v2.go
+fields	FormatParams{Cipher,KeySize,Hash,SectorSize,MetadataSize,KeyslotCipher,KeyslotKeySize,Integrity,Label,Subsystem,KDF}	format.go
+fields	IntegrityTarget{Type,TagSize,Features,Unformatted}	key_v2.go
 fields	KDFCostError{Param,Value,Min,Max}	errors.go
 fields	KDFParams{Type,Hash,IterTime,Iterations,Time,MemoryKiB,Parallel}	kdf.go
 fields	KeyslotInfo{ID,Type,KeySize,Priority,Encryption,KDF}	keyslot.go

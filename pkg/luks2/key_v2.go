@@ -63,6 +63,11 @@ type IntegrityTarget struct {
 	TagSize int
 	// Features are the dm-integrity optional parameters.
 	Features []string
+	// Unformatted reports a zeroed superblock: the header is written but the
+	// dm-integrity layer is not initialized yet (dmcrypt.FormatIntegrity).
+	// Features are then the parameters that format it, and Length is the
+	// whole segment, not what dm-integrity will provide.
+	Unformatted bool
 }
 
 // unlockHeader takes the shared lock, reads the primary header, checks requirements and selects the crypt segment; the caller unlocks the result.
@@ -320,6 +325,13 @@ func authenticatedTarget(target *Target, f io.ReaderAt, segment *header.Segment,
 	raw := make([]byte, integrity.SuperblockSize)
 	if _, err := f.ReadAt(raw, int64(target.Offset)); err != nil {
 		return &errs.Error{Kind: errs.ErrIO, Detail: "read the dm-integrity superblock at the segment offset", Err: err}
+	}
+	if !slices.ContainsFunc(raw, func(b byte) bool { return b != 0 }) {
+		target.Cipher = mode.KernelCipher
+		target.Flags = append(slices.Clone(target.Flags), mode.CryptFlag())
+		target.Integrity = &IntegrityTarget{Type: mode.Integrity, TagSize: mode.TagSize,
+			Features: integrity.FormatFeatures(target.SectorSize), Unformatted: true}
+		return nil
 	}
 	sb, err := integrity.ParseSuperblock(raw)
 	if err == nil {
