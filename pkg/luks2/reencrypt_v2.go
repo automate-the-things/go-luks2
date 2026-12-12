@@ -283,7 +283,7 @@ func checkRebindCoverage(ctx context.Context, dev *keyslotDevice, m *header.Meta
 	for _, k := range slots {
 		id := strconv.Itoa(k.Slot)
 		err := secret.Borrow("Volume.Reencrypt", k.Pass, func(b []byte) error {
-			got, err := unlockKeyslotFrom(ctx, dev.reader(), id, b, m.Keyslots[id], m.Digests, dev.sys)
+			got, err := unlockKeyslotFrom(ctx, dev.reader(), id, b, m.Keyslots[id], m.Digests, m.Segments, dev.sys)
 			if err != nil {
 				return err
 			}
@@ -418,7 +418,7 @@ func unlockDigestWith(ctx context.Context, dev *keyslotDevice, m *header.Metadat
 		if ks == nil || ks.Type != "luks2" {
 			continue
 		}
-		key, err := unlockKeyslotFrom(ctx, dev.reader(), id, pass, ks, m.Digests, dev.sys)
+		key, err := unlockKeyslotFrom(ctx, dev.reader(), id, pass, ks, m.Digests, m.Segments, dev.sys)
 		if err == nil {
 			slot, _ := strconv.Atoi(id)
 			return key, slot, nil
