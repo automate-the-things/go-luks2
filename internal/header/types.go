@@ -374,6 +374,35 @@ func (x *Segment) IntegrityKeySize() (size int64, present bool) {
 	return size, true
 }
 
+// SegmentIntegrity is a segment's integrity object as cryptsetup records it.
+type SegmentIntegrity struct {
+	Type              string `json:"type"`
+	JournalEncryption string `json:"journal_encryption"`
+	JournalIntegrity  string `json:"journal_integrity"`
+}
+
+// Integrity returns the segment's integrity object; ok is false when the
+// segment declares none or the member is not an object. The raw member is
+// left in place, so the segment re-encodes exactly as read.
+func (x *Segment) Integrity() (integrity SegmentIntegrity, ok bool) {
+	raw, present := x.unknown["integrity"]
+	if !present || json.Unmarshal(raw, &integrity) != nil {
+		return SegmentIntegrity{}, false
+	}
+	return integrity, true
+}
+
+// SetIntegrity records an integrity object on the segment, as cryptsetup
+// writes it for an authenticated segment.
+func (x *Segment) SetIntegrity(integrity SegmentIntegrity) {
+	raw, err := json.Marshal(integrity)
+	if err != nil {
+		// A struct of three strings always marshals.
+		panic(err)
+	}
+	x.SetUnknownMember("integrity", raw)
+}
+
 // SetUnknownMember sets a member this package does not model, as though the
 // decoder had carried it in. It exists for callers -- chiefly tests -- that
 // build a Segment synthetically rather than through ParseJSONMetadata.
