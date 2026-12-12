@@ -1556,11 +1556,17 @@ func writeRawMetadata(t *testing.T, path string, hdr *header.BinaryHeader, metad
 	}
 }
 
-func cryptsetupWithStdin(t *testing.T, stdin string, args ...string) (string, bool) {
-	t.Helper()
+// cryptsetupCommand is cryptsetup with args, reading stdin; the caller runs
+// it.
+func cryptsetupCommand(stdin string, args ...string) *exec.Cmd {
 	cmd := exec.Command("cryptsetup", args...) // #nosec G204 -- test constants and devices this test made
 	cmd.Stdin = strings.NewReader(stdin)
-	out, err := cmd.CombinedOutput()
+	return cmd
+}
+
+func cryptsetupWithStdin(t *testing.T, stdin string, args ...string) (string, bool) {
+	t.Helper()
+	out, err := cryptsetupCommand(stdin, args...).CombinedOutput()
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) {
 		t.Fatalf("running cryptsetup: %v", err)
