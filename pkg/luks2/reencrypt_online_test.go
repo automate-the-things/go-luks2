@@ -7,6 +7,7 @@
 package luks2
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +40,11 @@ type fakeLive struct {
 	calls      []liveCall
 	suspendErr error
 	reloadErr  error
+	// checked records each target the checker was asked about, checkUUID
+	// the header UUID of the last; checkErr is what the checker returns.
+	checked   []reencryptlive.Target
+	checkUUID string
+	checkErr  error
 }
 
 func (f *fakeLive) Suspend(context.Context) error {
@@ -59,7 +65,15 @@ func (f *fakeLive) install(t *testing.T) {
 		f.name, f.layout = name, l
 		return f, nil
 	})
-	t.Cleanup(func() { reencryptlive.SetDriver(prev) })
+	prevCheck := reencryptlive.SetChecker(func(_ context.Context, name, uuid string, tg reencryptlive.Target) error {
+		f.checked = append(f.checked, tg)
+		f.checkUUID = uuid
+		return f.checkErr
+	})
+	t.Cleanup(func() {
+		reencryptlive.SetDriver(prev)
+		reencryptlive.SetChecker(prevCheck)
+	})
 }
 
 // onlineSys is sys with blockDeviceOf passing the file image as a block
@@ -247,18 +261,104 @@ func TestResumeReencryptOnlineReloadsTheRecordedProgressFirst(t *testing.T) {
 }
 
 // With no online driver linked in, an online rotation is unsupported.
+// readFileBytes returns the whole volume image at path.
+func readFileBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return b
+}
+
 func TestReencryptOnlineWithoutADriver(t *testing.T) {
 	prev := reencryptlive.SetDriver(nil)
-	t.Cleanup(func() { reencryptlive.SetDriver(prev) })
+	prevCheck := reencryptlive.SetChecker(nil)
+	t.Cleanup(func() {
+		reencryptlive.SetDriver(prev)
+		reencryptlive.SetChecker(prevCheck)
+	})
 	f := rotFixture(t, 512)
+	before := readFileBytes(t, f.path)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
 	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
 	if !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("Reencrypt online without a driver: %v, want ErrUnsupported", err)
 	}
+	if !bytes.Equal(readFileBytes(t, f.path), before) {
+		t.Fatal("a refused online Reencrypt changed the volume")
+	}
+}
+
+// TestReencryptOnlineRefusedMappingLeavesTheHeader runs the mapping checks
+// before any header write: a refused mapping (another volume's, a wrong
+// length, another holder) leaves the volume byte for byte as it was, and the
+// checker is asked about the run's own target.
+func TestReencryptOnlineRefusedMappingLeavesTheHeader(t *testing.T) {
+	f := rotFixture(t, 512)
+	before := readFileBytes(t, f.path)
+	live := &fakeLive{checkErr: errors.New("the mapping is not the device's sole holder")}
+	live.install(t)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	if !errors.Is(err, live.checkErr) {
+		t.Fatalf("Reencrypt with a refused mapping: %v, want the checker's error", err)
+	}
+	if live.opened != 0 {
+		t.Fatalf("the driver was opened %d times after the checker refused", live.opened)
+	}
+	if !bytes.Equal(readFileBytes(t, f.path), before) {
+		t.Fatal("a refused online Reencrypt changed the volume")
+	}
+	if len(live.checked) != 1 || live.checked[0].Major != 7 || live.checked[0].Minor != 3 || live.checked[0].Length == 0 || live.checkUUID == "" {
+		t.Fatalf("checker targets %+v, uuid %q", live.checked, live.checkUUID)
+	}
+}
+
+// TestReencryptOnlineChecksTheRunsTarget checks that the target the
+// preflight checks is the layout the run then maps.
+func TestReencryptOnlineChecksTheRunsTarget(t *testing.T) {
+	f := rotFixture(t, 512)
+	live := &fakeLive{}
+	live.install(t)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	nk, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	if err != nil {
+		t.Fatalf("Reencrypt online: %v", err)
+	}
+	defer nk.Destroy()
+	want := reencryptlive.Target{Major: live.layout.Major, Minor: live.layout.Minor, Length: live.layout.Length}
+	if len(live.checked) != 1 || live.checked[0] != want {
+		t.Fatalf("checker targets %+v, want one %+v", live.checked, want)
+	}
+}
+
+// TestResumeReencryptOnlineRefusedMappingLeavesTheHeader checks the mapping
+// before a resume writes anything: the interrupted header stays as it was.
+func TestResumeReencryptOnlineRefusedMappingLeavesTheHeader(t *testing.T) {
+	f := rotFixture(t, 512)
+	live := &fakeLive{}
+	live.install(t)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	// Interrupt the rotation after its init header: the first suspend fails.
+	live.suspendErr = errors.New("suspend refused")
+	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); err == nil {
+		t.Fatal("Reencrypt with a failing suspend succeeded")
+	}
+	before := readFileBytes(t, f.path)
+	live.suspendErr = nil
+	live.checkErr = errors.New("another volume's mapping")
+	opened := live.opened
 	v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"}); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("ResumeReencrypt online without a driver: %v, want ErrUnsupported", err)
+	_, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"})
+	if !errors.Is(err, live.checkErr) {
+		t.Fatalf("ResumeReencrypt with a refused mapping: %v, want the checker's error", err)
+	}
+	if live.opened != opened {
+		t.Fatal("the driver was opened after the checker refused the resume")
+	}
+	if !bytes.Equal(readFileBytes(t, f.path), before) {
+		t.Fatal("a refused online ResumeReencrypt changed the volume")
 	}
 }
 

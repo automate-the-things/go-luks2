@@ -51,7 +51,17 @@ type ReencryptParams struct {
 	// mounted, each hot zone's I/O waits while the zone is rewritten, and
 	// the mapping is reloaded with the zone under the new key. Empty
 	// rotates an inactive volume, which must not be mapped. pkg/dmcrypt
-	// must be linked into the program for an online rotation.
+	// must be linked into the program for an online rotation. The mapping
+	// is checked before the header changes: it must carry this volume's
+	// UUID, map only this device over the whole data segment, and be the
+	// device's only holder.
+	//
+	// A failure, or a crash, after a hot zone's data write leaves the
+	// mapping suspended: neither the old nor the new table maps a
+	// half-written zone right, so I/O to the volume waits, without a bound,
+	// until ResumeReencrypt with the same Mapping recovers the zone and
+	// reloads and resumes the mapping. It is never resumed by a timer,
+	// which would expose the half-written zone.
 	Mapping string
 }
 
@@ -180,7 +190,7 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if err := reencryptFromMedium(dev); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	_, m, err := dev.readHeader()
+	hdr, m, err := dev.readHeader()
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
@@ -194,6 +204,13 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	var segID string
 	for id, s := range m.Segments {
 		seg, segID = s, id
+	}
+	if p.Mapping != "" {
+		// The rotation keeps the sector size, so the one segment is both
+		// sides of the run's target.
+		if err := checkLiveTarget(ctx, dev, hdr, m, segID, segID, p.Mapping); err != nil {
+			return nil, errAt(op, v.path, err)
+		}
 	}
 
 	oldKey, err := cloneKeyEnclave(op, v, key)
@@ -362,7 +379,7 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	if err := reencryptFromMedium(dev); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	_, m, err := dev.readHeader()
+	hdr, m, err := dev.readHeader()
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
@@ -375,6 +392,11 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	}
 	if err := checkReencryptSupported(state.Keyslot, segmentEncryption(m, state.BackupFinal)); err != nil {
 		return nil, errAt(op, v.path, err)
+	}
+	if p.Mapping != "" {
+		if err := checkLiveTarget(ctx, dev, hdr, m, state.BackupPrevious, state.BackupFinal, p.Mapping); err != nil {
+			return nil, errAt(op, v.path, err)
+		}
 	}
 
 	// As cryptsetup reencrypt --resume-only: one passphrase opens a keyslot
