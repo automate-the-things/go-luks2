@@ -308,7 +308,10 @@ type FormatParams struct {
 	// --keyslot-cipher; zero: aes-xts-plain64.
 	KeyslotCipher string
 	// KeyslotKeySize is the keyslot-area key size in bits, as cryptsetup's
-	// --keyslot-key-size; zero: 512 for XTS, else the spec's size.
+	// --keyslot-key-size; zero: the volume key's length when it keys AES-XTS
+	// (else 512; in FIPS mode 512 also for a 384-bit volume key) for an XTS
+	// area, 256 for an AES-CBC area. FIPS mode takes only AES-XTS at 256 or
+	// 512 bits.
 	KeyslotKeySize int
 
 	Label, Subsystem string
