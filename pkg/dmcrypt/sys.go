@@ -26,10 +26,18 @@ import (
 // seams is this package's substitutable state: dm and keyring mechanism, device directory, node stat and clock.
 type seams struct {
 	create     func(ctx context.Context, name, uuid string) (uint64, error)
-	load       func(name string, table devmapper.Table) error
+	load       func(name string, tables ...devmapper.Table) error
+	suspend    func(name string) error
 	resume     func(name string) error
 	infoByName func(name string) (*devmapper.DeviceInfo, error)
 	remove     func(name string) error
+
+	// liveTable returns the backing device ("major:minor") of each target in
+	// the live table of a mapping and the table's length in sectors, and
+	// nothing else of the table; holders lists the devices stacked on a
+	// block device (sysfs holders, "dm-<minor>" for a mapping).
+	liveTable  func(name string) (dmpkg.LiveTable, error)
+	holders    func(major, minor uint32) ([]string, error)
 	ensureNode func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
 	waitReady  func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
 
@@ -70,7 +78,8 @@ func init() {
 func liveSeams() seams {
 	return seams{
 		create:     createTarget,
-		load:       func(name string, table devmapper.Table) error { return devmapper.Load(name, 0, table) },
+		load:       func(name string, tables ...devmapper.Table) error { return devmapper.Load(name, 0, tables...) },
+		suspend:    devmapper.Suspend,
 		resume:     devmapper.Resume,
 		infoByName: devmapper.InfoByName,
 		remove:     devmapper.Remove,
@@ -78,6 +87,8 @@ func liveSeams() seams {
 		waitReady:  waitForDeviceReady,
 
 		loadIntegrity:           dmpkg.LoadIntegrityTable,
+		liveTable:               dmpkg.ReadLiveTable,
+		holders:                 dmpkg.Holders,
 		readIntegritySuperblock: readIntegritySuperblock,
 		dropCachedSuperblock:    dropCachedSuperblock,
 		zeroIntegritySuperblock: zeroIntegritySuperblock,

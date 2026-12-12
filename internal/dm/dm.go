@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -498,4 +499,181 @@ func LoadIntegrityTable(name string, t IntegrityTable) error {
 		return err
 	}
 	return controlIoctl(unix.DM_TABLE_LOAD, "DM_TABLE_LOAD", buf)
+}
+
+// tableStatusInitialSize is the first reply buffer TableDevices offers the
+// kernel; a table that does not fit doubles it, up to maxDmIoctlData.
+const tableStatusInitialSize = 16 << 10
+
+// LiveTable is what ReadLiveTable keeps of a mapping's live table: no
+// parameter string, only each target's backing device and the mapped length.
+type LiveTable struct {
+	// Devices is the backing device ("major:minor") of every target, in
+	// table order.
+	Devices []string
+	// Sectors is the table's total length in 512-byte sectors. The targets
+	// are contiguous from sector 0, so it is also the mapped device's size.
+	Sectors uint64
+}
+
+// ReadLiveTable returns the backing device ("major:minor") of every target in
+// the live table of the mapping name, in table order, and the table's total
+// length. It issues DM_TABLE_STATUS with DM_STATUS_TABLE_FLAG; the reply
+// carries each target's full parameter string, which for dm-crypt may hold
+// the volume key, so the reply buffer is zeroed before return and only the
+// device field is kept. Every target must be a dm-crypt target.
+func ReadLiveTable(name string) (LiveTable, error) {
+	for size := tableStatusInitialSize; size <= maxDmIoctlData; size *= 2 {
+		table, full, err := liveTableOnce(name, size)
+		if err != nil || !full {
+			return table, err
+		}
+	}
+	return LiveTable{}, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm table status: table too large"}
+}
+
+// Holders returns the kernel names of the devices stacked on the block
+// device major:minor (the entries of /sys/dev/block/<major>:<minor>/holders),
+// for example "dm-3" for a device-mapper device built on it.
+func Holders(major, minor uint32) ([]string, error) {
+	return holdersIn("/sys/dev/block", major, minor)
+}
+
+// holdersIn is Holders under the sysfs block directory root.
+func holdersIn(root string, major, minor uint32) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(root, fmt.Sprintf("%d:%d", major, minor), "holders"))
+	if err != nil {
+		return nil, &errs.Error{Kind: errs.ErrIO, Detail: fmt.Sprintf("list the holders of device %d:%d", major, minor), Err: err}
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names, nil
+}
+
+// liveTableOnce issues one DM_TABLE_STATUS with a reply buffer of size
+// bytes; full reports a reply the kernel truncated.
+func liveTableOnce(name string, size int) (table LiveTable, full bool, err error) {
+	buf, err := tableStatusRequest(name, size)
+	if err != nil {
+		return LiveTable{}, false, err
+	}
+	defer clear(buf)
+	if err := controlIoctl(unix.DM_TABLE_STATUS, "DM_TABLE_STATUS", buf); err != nil {
+		return LiveTable{}, false, err
+	}
+	return parseLiveTable(buf)
+}
+
+// tableStatusRequest builds a DM_TABLE_STATUS request for the table (not the
+// status) of name, with a reply area making the buffer size bytes long.
+func tableStatusRequest(name string, size int) ([]byte, error) {
+	var req unix.DmIoctl
+	if len(name) >= len(req.Name) || strings.IndexByte(name, 0) >= 0 {
+		return nil, ErrNameTooLong
+	}
+	if size < unix.SizeofDmIoctl || size > maxDmIoctlData {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm table status: bad reply size"}
+	}
+	req.Version = [3]uint32{4, 0, 0}
+	req.Data_size = uint32(size)
+	req.Data_start = unix.SizeofDmIoctl
+	req.Flags = unix.DM_STATUS_TABLE_FLAG
+	copy(req.Name[:len(req.Name)-1], name)
+	var hdr bytes.Buffer
+	if err := binary.Write(&hdr, binary.NativeEndian, &req); err != nil {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm table status: marshal dm_ioctl", Err: err}
+	}
+	out := make([]byte, size)
+	copy(out, hdr.Bytes())
+	return out, nil
+}
+
+// parseLiveTable reads a DM_TABLE_STATUS reply and returns the backing
+// device field of each target and the table's total length. It never copies a parameter string out of
+// reply: only the fourth field of a dm-crypt table line ("cipher key
+// iv_offset device offset ...") is returned, after it is checked to be a
+// "major:minor" pair. full reports a reply the kernel marked truncated. Targets that are not
+// contiguous from sector 0 are refused.
+func parseLiveTable(reply []byte) (table LiveTable, full bool, err error) {
+	bad := func(detail string) (LiveTable, bool, error) {
+		return LiveTable{}, false, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm table status: " + detail}
+	}
+	var hdr unix.DmIoctl
+	if len(reply) < unix.SizeofDmIoctl {
+		return bad("short reply")
+	}
+	if err := binary.Read(bytes.NewReader(reply[:unix.SizeofDmIoctl]), binary.NativeEndian, &hdr); err != nil {
+		return bad("unmarshal dm_ioctl")
+	}
+	if hdr.Flags&unix.DM_BUFFER_FULL_FLAG != 0 {
+		return LiveTable{}, true, nil
+	}
+	start, end := int(hdr.Data_start), int(hdr.Data_size)
+	if start < unix.SizeofDmIoctl || end > len(reply) || start > end {
+		return bad("reply bounds out of range")
+	}
+	data := reply[start:end]
+	off := 0
+	for i := uint32(0); i < hdr.Target_count; i++ {
+		if off < 0 || off+unix.SizeofDmTargetSpec > len(data) {
+			return bad("target past the reply")
+		}
+		var spec unix.DmTargetSpec
+		if err := binary.Read(bytes.NewReader(data[off:off+unix.SizeofDmTargetSpec]), binary.NativeEndian, &spec); err != nil {
+			return bad("unmarshal dm_target_spec")
+		}
+		params := data[off+unix.SizeofDmTargetSpec:]
+		if n := bytes.IndexByte(params, 0); n >= 0 {
+			params = params[:n]
+		} else {
+			return bad("unterminated target parameters")
+		}
+		typ := spec.Target_type[:]
+		if n := bytes.IndexByte(typ, 0); n >= 0 {
+			typ = typ[:n]
+		}
+		if string(typ) != "crypt" {
+			return bad(fmt.Sprintf("target %d is a %q target, not dm-crypt", i, typ))
+		}
+		dev, ok := cryptTableDevice(params)
+		if !ok {
+			return bad(fmt.Sprintf("target %d has no major:minor backing device", i))
+		}
+		if spec.Sector_start != table.Sectors {
+			return bad(fmt.Sprintf("target %d starts at sector %d, not where the table so far ends (%d)", i, spec.Sector_start, table.Sectors))
+		}
+		if spec.Length > math.MaxUint64-table.Sectors {
+			return bad("table length overflows")
+		}
+		table.Sectors += spec.Length
+		table.Devices = append(table.Devices, dev)
+		next := int(spec.Next)
+		if i+1 < hdr.Target_count && next <= off {
+			return bad("target offsets do not advance")
+		}
+		off = next
+	}
+	return table, false, nil
+}
+
+// cryptTableDevice returns the device field (the fourth) of a dm-crypt table
+// line when it is a "major:minor" pair. It copies nothing but that field.
+func cryptTableDevice(params []byte) (string, bool) {
+	fields := bytes.Fields(params)
+	if len(fields) < 5 {
+		return "", false
+	}
+	dev := fields[3]
+	colon := bytes.IndexByte(dev, ':')
+	if colon <= 0 || colon == len(dev)-1 {
+		return "", false
+	}
+	for j, c := range dev {
+		if j != colon && (c < '0' || c > '9') {
+			return "", false
+		}
+	}
+	return string(dev), true
 }

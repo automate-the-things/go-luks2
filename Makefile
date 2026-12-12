@@ -629,6 +629,7 @@ PKG_integrity   := ./internal/integrity
 PKG_kdf         := ./internal/kdf
 PKG_keyring     := ./internal/keyring
 PKG_recoverykey := ./internal/recoverykey
+PKG_reencryptlive := ./internal/reencryptlive
 PKG_secret      := ./internal/secret
 PKG_volkey      := ./internal/volkey
 PKG_dmcrypt     := ./pkg/dmcrypt
@@ -637,7 +638,7 @@ PKG_keyprovider := ./pkg/keyprovider
 PKG_loop        := ./pkg/loop
 PKG_wipe        := ./pkg/wipe
 PKG_luks2       := ./pkg/luks2
-PKG_NAMES := af areacipher cli clock command device dm errs fips header integrity kdf keyring recoverykey secret volkey dmcrypt filesystem keyprovider loop wipe luks2
+PKG_NAMES := af areacipher cli clock command device dm errs fips header integrity kdf keyring recoverykey reencryptlive secret volkey dmcrypt filesystem keyprovider loop wipe luks2
 
 test-%: ## Unit tests for one package by name, e.g. `make test-kdf` (see PKG_NAMES)
 	@pkg="$(PKG_$*)"; test -n "$$pkg" || { echo "$(COLOR_RED)✗ no package mapped to '$*'; add PKG_$* to the Makefile$(COLOR_RESET)"; exit 1; }; \
