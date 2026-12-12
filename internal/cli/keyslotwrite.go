@@ -27,6 +27,7 @@ func addkeyCommand() *command {
 			"Options:\n" + keyFileHelp +
 			"  --new-key-file <path>   Read the NEW passphrase from a file\n" +
 			"  --slot <n>              Use this keyslot instead of the first free one\n" +
+			keyslotCipherFlagsHelp +
 			slotKDFHelp,
 		run: runAddKey,
 	}
@@ -38,12 +39,17 @@ func runAddKey(ctx context.Context, e *env, args []string) error {
 	newKey := keyFileFlag(f, "new-key-file")
 	slot := f.Int("slot", -1)
 	kdfOpts := declareKDFFlags(f)
+	slotFlags := declareKeyslotCipherFlags(f)
 	positional, err := f.parse(args)
 	if err != nil {
 		return err
 	}
 	if len(positional) < 1 {
 		return &UsageError{Command: "addkey", Detail: "want <device>"}
+	}
+	slotCipher, slotKeySize, err := slotFlags.resolve()
+	if err != nil {
+		return err
 	}
 
 	// Judged before either passphrase is asked for: an operator should not
@@ -87,7 +93,7 @@ func runAddKey(ctx context.Context, e *env, args []string) error {
 	}
 	defer volumeKey.Destroy()
 
-	params := luks2.KeyslotParams{Priority: luks2.PriorityNormal, KDF: kdf}
+	params := luks2.KeyslotParams{Priority: luks2.PriorityNormal, KDF: kdf, KeyslotCipher: slotCipher, KeyslotKeySize: slotKeySize}
 	if *slot >= 0 {
 		requested := *slot
 		params.Slot = &requested
