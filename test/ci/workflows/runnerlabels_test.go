@@ -326,8 +326,15 @@ const balancedPoolStep = "Balanced runner pool (ruling 1137)"
 // as v1.68 has it); v1.79 adds the two-way overflow (OW, HW) ahead of every
 // other choice; v1.80 to v1.81 leave the step as v1.79 has it; v1.82 appends
 // the queue label beside the pool label instead (v1.83 leaves the step as
-// v1.82 has it). A change to the step is a template bump, made with this pin.
-const balancedPoolSHA256 = "e48c983d5f78d2a97a15d747c6d5247cccea39c0bbf5a7046f7e8ca30085832f"
+// v1.82 has it); v1.85.2 puts hosted first (ruling 1914) and drops the
+// unreachable WAIT_LIMIT branch (v1.85.3 leaves the step as v1.85.2 has it;
+// RUN_D is this repository's count); v1.86.0 keeps a run hosted on a hosted
+// backlog and reads an unset CI_HOSTED_SHARE as 150; v1.86.1 (owner order
+// 12-11, ruling 1959) makes CI_RUNNER_POOL hosted, self-hosted or balanced,
+// fails preflight on any other value or an unset cap, and overflows a
+// hosted backlog self-hosted. A change to the step is
+// a template bump, made with this pin.
+const balancedPoolSHA256 = "06b5472fbf323b30f3f44c640f104a3943fc3944e83a534193b779c29e25d60c"
 
 // runnerSelectTests is ci-template v1.80's testdata/runner-select-tests.py
 // (byte for byte v1.79's) with the W1 clock-skew fix (W1 accepts
@@ -335,12 +342,14 @@ const balancedPoolSHA256 = "e48c983d5f78d2a97a15d747c6d5247cccea39c0bbf5a7046f7e
 // the template file verbatim (shipped with no #! line since v1.66); its parts
 // cover the balance, the main-only runners, the public-repository wait
 // overflow, the v1.66 merge_group placement, the v1.68 queue runner label
-// (part Q) and the v1.79 two-way overflow (part W). runnerSelectTestsSHA256
+// (part Q), the v1.79 two-way overflow (part W; v1.86.0: a hosted backlog
+// stays hosted; v1.86.1: it overflows self-hosted) and, since v1.85.2, hosted
+// first (part A), and v1.86.1's pool switch (parts T and V). runnerSelectTestsSHA256
 // pins the whole file. It reads the step out of the ci.yml in its parent
 // directory and runs it against a fake Actions API.
 const (
 	runnerSelectTests       = "test/ci/workflows/testdata/runner-select-tests.py"
-	runnerSelectTestsSHA256 = "b58d176e79b109a3bf75e461eb2f5798bdbc8ce199d28a9bcdeb0e009209cd6b"
+	runnerSelectTestsSHA256 = "5408a5669d466104e248397424a72ba3b2f50557911e67ce9e45a806df1f5d8c"
 )
 
 func sha256Hex(s string) string {
@@ -360,7 +369,7 @@ func TestBalancedRunnerPoolStepIsTheTemplates(t *testing.T) {
 	}
 	body := stepBody(t, balancedPoolStep)
 	if got := sha256Hex(body); got != balancedPoolSHA256 {
-		t.Errorf("the %q step body drifted from ci-template v1.82: sha256 %s, want %s", balancedPoolStep, got, balancedPoolSHA256)
+		t.Errorf("the %q step body drifted from ci-template v1.86.1: sha256 %s, want %s", balancedPoolStep, got, balancedPoolSHA256)
 	}
 	if !strings.HasPrefix(body, "        id: runner\n") {
 		t.Errorf("the %q step's id is not `runner`", balancedPoolStep)
@@ -387,7 +396,7 @@ func TestRunnerSelectTestsPassOnTheStep(t *testing.T) {
 	// it verbatim and runnerSelectTestsSHA256 pins it.
 	data := readFile(t, runnerSelectTests)
 	if got := sha256Hex(data); got != runnerSelectTestsSHA256 {
-		t.Fatalf("%s is not ci-template v1.83's runner-select-tests.py: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
+		t.Fatalf("%s is not ci-template v1.86.1's runner-select-tests.py: sha256 %s, want %s", runnerSelectTests, got, runnerSelectTestsSHA256)
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {

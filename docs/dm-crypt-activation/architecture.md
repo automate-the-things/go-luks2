@@ -120,6 +120,57 @@ The backing device is addressed by major:minor taken from the descriptor
 `Target` pinned, never by a path, so a path swapped between unlock and
 activation cannot redirect the mapping.
 
+## Authenticated segments: dm-crypt over dm-integrity
+
+A segment with an `integrity` member (`Target.Integrity` set) is mapped as
+two devices, the stack cryptsetup builds for the same header:
+
+1. `<name>_dif`, an `integrity` target over the segment. Its table is
+   `<major>:<minor> <offset-sectors> <tag-bytes> J <n> block_size:<sector>
+   [allow_discards] [fix_padding] [fix_hmac]`, the form of cryptsetup's
+   `get_dm_integrity_params` in `lib/libdevmapper.c`. The length is the
+   `provided_data_sectors` of the dm-integrity superblock at the segment
+   offset, read through the pinned device; a superblock with a bad magic, a
+   size past the segment, or a tag or block size other than the header's is
+   refused before any device-mapper call.
+2. `<name>`, a crypt target over `<name>_dif` at offset 0, with the
+   authenticated cipher (`capi:authenc(hmac(sha256),xts(aes))-plain64`) and
+   the `integrity:<tag>:aead` argument. The whole volume key, cipher key
+   then integrity key, goes through the keyring handoff below.
+
+`<name>_dif` carries the UUID `CRYPT-SUBDEV-<uuid>-<name>_dif`. A failure at
+either layer removes both. `Deactivate` removes the crypt mapping first, then
+`<name>_dif` when its UUID names the same volume; a `_dif` device of another
+volume is left alone.
+
+### What an authenticated segment detects
+
+Each sector carries a tag computed under the volume key over the sector's
+ciphertext and its sector number. A read whose tag does not verify fails with
+an I/O error (`EIO`) instead of returning data. The tag proves that this
+sector was written at this position under this volume's key; it does not
+prove that it is the latest write there.
+
+| Integrity type (header) | Cipher | Modified sector (any bit of data or tag changed, or a sector moved to another position) | Replayed sector (an older authentic copy of the same sector written back) | Supported here |
+|---|---|---|---|---|
+| `hmac(sha256)` | `aes-xts-plain64` | Detected: the read fails with `EIO` | Not detected: the older data reads back | Format and open; the default |
+| `hmac(sha512)` | `aes-xts-plain64` | Detected: the read fails with `EIO` | Not detected: the older data reads back | Format and open |
+| `aead` | `aes-gcm-random` | Detected: the read fails with `EIO` | Not detected: the older data reads back | Format (`FormatParams`, not the CLI) and open; refused in FIPS mode |
+
+No mode detects replay: a sector, or a whole device, rolled back to an
+earlier state of itself is indistinguishable from the current state, because
+nothing outside the sector records which write is the latest. An
+authenticated segment is therefore protection against modification, not
+against rollback. A caller that needs freshness keeps it outside the volume,
+for example a counter or a hash of the device held in a TPM or by a remote
+party. Without an `integrity` member a segment detects neither: a modified
+sector decrypts to different data and the read succeeds.
+
+The integration suite pins both columns: a flipped byte reads back as `EIO`
+(`TestCompatOurIntegrityVolumeOpensInCryptsetup`), and a device written back
+to an earlier copy opens and reads that copy with no error
+(`TestCompatIntegrityReplayIsNotDetected`).
+
 ## Trust boundary: the kernel-keyring handoff
 
 The volume key lives in go-enclave protected memory for its whole lifetime
@@ -159,7 +210,8 @@ that thread's credentials.
 - No inline-key fallback, and no activation without root.
 - No multi-segment layouts: `Target` maps the one segment the header
   describes.
-- No dm-integrity, and no online reencryption.
+- No standalone dm-integrity (integritysetup), no integrity journal
+  options, and no online reencryption.
 - No logging. Failures are typed errors returned to the caller.
 
 The same kernel-keyring behaviour is described from the volume side in

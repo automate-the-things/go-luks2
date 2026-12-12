@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish
+.PHONY: api-dump api-diff api-baseline coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish ci-image-cache-hash ci-free-disk ci-go-list ci-go-list-cmd
 
 # Default target
 .DEFAULT_GOAL := help
@@ -33,12 +33,13 @@ COVERAGE_COMBINED_COVERPKG=./pkg/luks2,./pkg/dmcrypt,./pkg/loop,./pkg/filesystem
 COVERAGE_INTEGRATION=coverage-integration.out
 # The integration packages, in three shards CI runs as parallel jobs (SHARD=1, 2 or 3);
 # every package is in exactly one shard, and no SHARD runs all of them (soak, local runs).
+# Split by time, not count (#613): the old shard 2 (cli, interop, device, filesystem) took 8.4 min
+# against 2.8 and 3.9, so interop moved to shard 1 and filesystem to shard 3 (about 5 min each).
 COVERAGE_INTEGRATION_SHARD1=./test/internal/harness ./test/integration/luks2/... ./test/integration/keyring/... \
-	./test/integration/header/... ./test/integration/kdf/...
-COVERAGE_INTEGRATION_SHARD2=./test/integration/cli/... ./test/integration/interop/... \
-	./test/integration/device/... ./test/integration/filesystem/...
+	./test/integration/header/... ./test/integration/kdf/... ./test/integration/interop/...
+COVERAGE_INTEGRATION_SHARD2=./test/integration/cli/... ./test/integration/device/...
 COVERAGE_INTEGRATION_SHARD3=./pkg/luks2 ./test/integration/wipe/... ./test/integration/loop/... \
-	./test/integration/dmcrypt/...
+	./test/integration/dmcrypt/... ./test/integration/filesystem/...
 COVERAGE_INTEGRATION_PKGS=$(if $(SHARD),$(COVERAGE_INTEGRATION_SHARD$(SHARD)),$(COVERAGE_INTEGRATION_SHARD1) $(COVERAGE_INTEGRATION_SHARD2) $(COVERAGE_INTEGRATION_SHARD3))
 # The profiles coverage-combined-gate merges: test-unit's merged profile (it covers every package of
 # COVERAGE_COMBINED_PKGS) plus the integration profile, or CI's three shard profiles.
@@ -57,6 +58,9 @@ UNIT_TEST_FLAGS ?=
 # Race detector for the unit legs; test-unit-norace empties it.
 UNIT_TEST_RACE ?= -race
 UNIT_TEST_MODE = $(if $(strip $(UNIT_TEST_RACE)),under -race,without -race)
+# Packages of the unit, race, coverage and lint targets (the CI template passes its affected-package selection); empty means every package.
+GO_TEST_PKGS ?=
+GO_TEST_PKG_ARGS := $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),./...)
 
 # Simple expansion keeps GOPATH from re-expanding an empty GO; GOPATH is asked only of a go that exists.
 GO := $(shell which go 2>/dev/null || echo /usr/local/go/bin/go)
@@ -141,7 +145,7 @@ install: ## Install the CLI binary to $GOPATH/bin
 # Never suppress a failure that is the result (go test, guards); || true is only for absent-is-fine cases like docker rm -f.
 test: ## Run unit tests only (no I/O, no root required)
 	@echo "$(COLOR_BOLD)Running unit tests only...$(COLOR_RESET)"
-	@$(GO) test -v ./...
+	@$(GO) test -v $(GO_TEST_PKG_ARGS)
 	@echo "$(COLOR_GREEN)✓ Unit tests complete$(COLOR_RESET)"
 
 # Unit tier, raced, in two legs: ./pkg/luks2 timed alone, then every other package; -count=1 so nothing is cached.
@@ -149,6 +153,14 @@ test-unit: ## Run only unit tests with coverage and the race detector (fast, no 
 	@echo "$(COLOR_BOLD)Running unit tests with coverage $(UNIT_TEST_MODE)...$(COLOR_RESET)"
 	@rm -f $(COVERAGE_UNIT_LEGS) $(COVERAGE_FILE)
 	@set -u; \
+	if [ -n "$(strip $(GO_TEST_PKGS))" ]; then \
+		sel=$$($(GO) list $(GO_TEST_PKG_ARGS)) || exit 1; \
+		if ! printf '%s\n' "$$sel" | grep -qx 'github.com/jeremyhahn/go-luks2/pkg/luks2'; then \
+			echo "GO_TEST_PKGS does not name pkg/luks2: its leg is skipped"; \
+			echo "mode: atomic" > $(COVERAGE_LEG_PKG); \
+			exit 0; \
+		fi; \
+	fi; \
 	start=$$(date +%s); rc=0; \
 	$(GO) test $(UNIT_TEST_FLAGS) -count=1 $(UNIT_TEST_RACE) -timeout $(UNIT_TEST_TIMEOUT) -covermode=atomic \
 		-coverprofile=$(COVERAGE_LEG_PKG) ./pkg/luks2 || rc=$$?; \
@@ -158,7 +170,14 @@ test-unit: ## Run only unit tests with coverage and the race detector (fast, no 
 		echo "::warning::pkg/luks2 $(UNIT_TEST_MODE) took $${elapsed}s, over its $(UNIT_TEST_TARGET)s budget (#92). Profile it with go test -json -race and move the slowest setup onto shared fixtures; do not raise the budget."; \
 	fi; \
 	exit $$rc
-	@pkgs=$$($(GO) list ./... | grep -vx 'github.com/jeremyhahn/go-luks2/pkg/luks2') && test -n "$$pkgs" || \
+	@all=$$($(GO) list $(GO_TEST_PKG_ARGS)) || exit 1; \
+	pkgs=$$(printf '%s\n' "$$all" | grep -vx 'github.com/jeremyhahn/go-luks2/pkg/luks2' || true); \
+	if [ -z "$$pkgs" ] && [ -n "$(strip $(GO_TEST_PKGS))" ]; then \
+		echo "GO_TEST_PKGS names no package besides pkg/luks2: the rest leg is skipped"; \
+		echo "mode: atomic" > $(COVERAGE_LEG_REST); \
+		exit 0; \
+	fi; \
+	test -n "$$pkgs" || \
 		{ echo "$(COLOR_RED)go list named no package besides pkg/luks2$(COLOR_RESET)"; exit 1; }; \
 	$(GO) test $(UNIT_TEST_FLAGS) -count=1 $(UNIT_TEST_RACE) -timeout $(UNIT_TEST_TIMEOUT) -covermode=atomic \
 		-coverprofile=$(COVERAGE_LEG_REST) $$pkgs
@@ -177,6 +196,61 @@ test-unit: ## Run only unit tests with coverage and the race detector (fast, no 
 # The PR tier's unit run: test-unit without the race detector.
 test-unit-norace: ## Run the unit tests with coverage but without -race (CI's PR tier)
 	@$(MAKE) --no-print-directory test-unit UNIT_TEST_RACE=
+
+# The unit tier in three race shards, CI's Race matrix (RACE_SHARD=1, 2 or 3), split by measured -race
+# time (#613): shard 1 is ./pkg/luks2 alone (the long pole), shard 2 the build and CI plumbing tests,
+# shard 3 every other package of `go list ./...`, so a new package always lands in a shard.
+# unit-race-shards-check fails when a package is in no shard or in two. test-unit-shard gates each
+# shard's packages against their own lines of COVERAGE_FLOORS (unchanged floors; covergate refuses a
+# floor for a package it is not handed) and fails when a floor names a package go list ./... lacks.
+UNIT_RACE_SHARD1=./pkg/luks2
+UNIT_RACE_SHARD2=./test/ci/... ./test/makefile/... ./test/tools/...
+UNIT_RACE_SHARDS=1 2 3
+
+unit-race-shard-pkgs: ## Print the import paths of unit race shard RACE_SHARD (1, 2 or 3)
+	@set -u; \
+	all=$$($(GO) list ./...) || exit 1; \
+	one=$$($(GO) list $(UNIT_RACE_SHARD1)) || exit 1; \
+	two=$$($(GO) list $(UNIT_RACE_SHARD2)) || exit 1; \
+	case "$(RACE_SHARD)" in \
+	1) printf '%s\n' "$$one" ;; \
+	2) printf '%s\n' "$$two" ;; \
+	3) printf '%s\n' "$$all" | grep -vxF "$$(printf '%s\n%s\n' "$$one" "$$two")" || true ;; \
+	*) echo "RACE_SHARD=$(RACE_SHARD) names no unit race shard ($(UNIT_RACE_SHARDS))" >&2; exit 1 ;; \
+	esac
+
+unit-race-shards-check: ## Fail unless every package of go list ./... is in exactly one unit race shard
+	@set -u; \
+	all=$$($(GO) list ./... | sort) || exit 1; \
+	got=$$(for s in $(UNIT_RACE_SHARDS); do $(MAKE) -s --no-print-directory unit-race-shard-pkgs RACE_SHARD=$$s || exit 1; done | sort) || exit 1; \
+	dup=$$(printf '%s\n' "$$got" | uniq -d); \
+	if [ -n "$$dup" ]; then echo "$(COLOR_RED)in two unit race shards: $$dup$(COLOR_RESET)"; exit 1; fi; \
+	if [ "$$got" != "$$all" ]; then \
+		echo "$(COLOR_RED)the unit race shards do not cover go list ./... exactly$(COLOR_RESET)"; \
+		echo "in no shard: $$(printf '%s\n' "$$all" | grep -vxF "$$got" || true)"; \
+		echo "not in go list ./...: $$(printf '%s\n' "$$got" | grep -vxF "$$all" || true)"; \
+		exit 1; \
+	fi; \
+	echo "$(COLOR_GREEN)✓ every package is in exactly one unit race shard$(COLOR_RESET)"
+
+test-unit-shard: ## Run unit race shard RACE_SHARD (1, 2 or 3): test-unit and coverage-gate over its packages
+	@$(MAKE) --no-print-directory unit-race-shards-check
+	@pkgs=$$($(MAKE) -s --no-print-directory unit-race-shard-pkgs RACE_SHARD=$(RACE_SHARD)) || exit 1; \
+	test -n "$$pkgs" || { echo "$(COLOR_RED)unit race shard $(RACE_SHARD) names no package$(COLOR_RESET)"; exit 1; }; \
+	pkgs=$$(printf '%s ' $$pkgs); \
+	echo "$(COLOR_BOLD)Unit race shard $(RACE_SHARD): $$pkgs$(COLOR_RESET)"; \
+	$(MAKE) --no-print-directory test-unit GO_TEST_PKGS="$$pkgs" || exit 1; \
+	all=$$($(GO) list ./...) || exit 1; \
+	stale=$$(awk '!/^#/ && NF {print $$1}' $(COVERAGE_FLOORS) | sort -u | grep -vxF "$$all" || true); \
+	test -z "$$stale" || { echo "$(COLOR_RED)$(COVERAGE_FLOORS) names a package go list ./... does not: $$stale$(COLOR_RESET)"; exit 1; }; \
+	floors=$$(mktemp) && sel=$$(mktemp) || exit 1; trap 'rm -f "$$floors" "$$sel"' EXIT; \
+	printf '%s\n' $$pkgs > "$$sel"; \
+	awk 'NR==FNR {want[$$1]=1; next} /^#/ || !NF || ($$1 in want)' "$$sel" $(COVERAGE_FLOORS) > "$$floors" || exit 1; \
+	legs=; for leg in $(COVERAGE_UNIT_LEGS); do \
+		if [ "$$(wc -l < "$$leg")" -gt 1 ]; then legs="$$legs $$leg"; fi; \
+	done; \
+	test -n "$$legs" || { echo "$(COLOR_RED)unit race shard $(RACE_SHARD) wrote no coverage$(COLOR_RESET)"; exit 1; }; \
+	$(MAKE) --no-print-directory coverage-gate GO_TEST_PKGS="$$pkgs" COVERAGE_FLOORS="$$floors" COVERAGE_UNIT_LEGS="$$legs"
 
 # Releasability gate over the git index: no internal address, hostname or owner path in a tracked file.
 releasability: ## Run the public-releasability gate over the tracked tree (needs a git checkout)
@@ -241,17 +315,17 @@ test-cli: ## Run CLI unit tests only
 test-verbose: ## Run tests with verbose output
 	@echo "$(COLOR_BOLD)Running tests (verbose)...$(COLOR_RESET)"
 	@if [ "$$(id -u)" -eq 0 ]; then \
-		$(GO) test -v -race ./...; \
+		$(GO) test -v -race $(GO_TEST_PKG_ARGS); \
 	else \
-		sudo -E PATH="$(PATH)" $(GO) test -v -race ./...; \
+		sudo -E PATH="$(PATH)" $(GO) test -v -race $(GO_TEST_PKG_ARGS); \
 	fi
 
 test-coverage: ## Run tests with coverage report
 	@echo "$(COLOR_BOLD)Running tests with coverage...$(COLOR_RESET)"
 	@if [ "$$(id -u)" -eq 0 ]; then \
-		$(GO) test -v -coverprofile=$(COVERAGE_FILE) -covermode=atomic ./...; \
+		$(GO) test -v -coverprofile=$(COVERAGE_FILE) -covermode=atomic $(GO_TEST_PKG_ARGS); \
 	else \
-		sudo -E PATH="$(PATH)" $(GO) test -v -coverprofile=$(COVERAGE_FILE) -covermode=atomic ./...; \
+		sudo -E PATH="$(PATH)" $(GO) test -v -coverprofile=$(COVERAGE_FILE) -covermode=atomic $(GO_TEST_PKG_ARGS); \
 	fi
 	@echo "$(COLOR_BOLD)Generating coverage report...$(COLOR_RESET)"
 	@$(GO) tool cover -html=$(COVERAGE_FILE) -o $(COVERAGE_HTML)
@@ -424,7 +498,7 @@ integration-test-cli: build docker-run-bin ## Run CLI integration tests in Docke
 # Coverage gate: test/tools/covergate, reached through these targets by CI and the devcontainer alike.
 
 coverage-gate: ## Refuse unit coverage below any package's floor (reads test-unit's profiles)
-	@$(COVERAGE_GATE) -tier unit $(foreach leg,$(COVERAGE_UNIT_LEGS),-profile $(leg)) $$($(GO) list ./...)
+	@$(COVERAGE_GATE) -tier unit $(foreach leg,$(COVERAGE_UNIT_LEGS),-profile $(leg)) $$($(GO) list $(GO_TEST_PKG_ARGS))
 
 coverage: test-unit ## Measure unit coverage, gate it per package, and write the HTML report
 	@$(MAKE) --no-print-directory coverage-gate
@@ -551,6 +625,7 @@ PKG_dm          := ./internal/dm
 PKG_errs        := ./internal/errs
 PKG_fips        := ./internal/fips
 PKG_header      := ./internal/header
+PKG_integrity   := ./internal/integrity
 PKG_kdf         := ./internal/kdf
 PKG_keyring     := ./internal/keyring
 PKG_recoverykey := ./internal/recoverykey
@@ -562,7 +637,7 @@ PKG_keyprovider := ./pkg/keyprovider
 PKG_loop        := ./pkg/loop
 PKG_wipe        := ./pkg/wipe
 PKG_luks2       := ./pkg/luks2
-PKG_NAMES := af areacipher cli clock command device dm errs fips header kdf keyring recoverykey secret volkey dmcrypt filesystem keyprovider loop wipe luks2
+PKG_NAMES := af areacipher cli clock command device dm errs fips header integrity kdf keyring recoverykey secret volkey dmcrypt filesystem keyprovider loop wipe luks2
 
 test-%: ## Unit tests for one package by name, e.g. `make test-kdf` (see PKG_NAMES)
 	@pkg="$(PKG_$*)"; test -n "$$pkg" || { echo "$(COLOR_RED)✗ no package mapped to '$*'; add PKG_$* to the Makefile$(COLOR_RESET)"; exit 1; }; \
@@ -665,15 +740,50 @@ host-integration-test: build ## Run integration tests on host (requires sudo, NO
 
 test-integration: integration-test ## Alias for integration-test
 
-# api-diff checks every disposition in test/tools/apidump/baseline is honoured by the current API.
+# api-diff gates the exported API of every pkg/ package: pkg/luks2 honors every
+# redesign disposition in test/tools/apidump/baseline, and every pkg/ package
+# matches its listing in test/tools/apidump/surface exactly (a removed export
+# is an incompatible change; an addition is recorded with make api-baseline).
+# It also gates the luks2 command (verbs, flags, exit statuses and the
+# machine-readable output in internal/cli/testdata/surface) and the JSON of the
+# tokens this library writes (pkg/*/testdata/tokens), byte for byte.
 API_BASELINE=test/tools/apidump/baseline
+API_SURFACE=test/tools/apidump/surface
+API_PKGS=$(sort $(notdir $(patsubst %/,%,$(wildcard pkg/*/))))
+API_GOLDEN_TESTS='^(TestCLISurface|TestTokenGolden|TestReleaseImage|TestUpgradeFromPreviousRelease)'
+RELEASE_IMAGES=pkg/luks2/testdata/releases
+API_GOLDEN_PKGS=./internal/cli ./pkg/luks2 ./pkg/keyprovider
 
-api-dump: ## Print the exported API of pkg/luks2 and cmd/luks2
-	@$(GO) run ./test/tools/apidump dump ./pkg/luks2
+api-dump: ## Print the exported API of every pkg/ package and cmd/luks2
+	@for p in $(API_PKGS); do $(GO) run ./test/tools/apidump dump ./pkg/$$p || exit 1; done
 	@$(GO) run ./test/tools/apidump dump ./cmd/luks2
 
-api-diff: ## Gate: the current pkg/luks2 API honors every disposition in baseline/disposition-luks2.tsv
+api-diff: ## Gate: every pkg/ package matches its listing in test/tools/apidump/surface; pkg/luks2 honors baseline/disposition-luks2.tsv; the luks2 CLI surface and token JSON match their goldens
 	@$(GO) run ./test/tools/apidump honor $(API_BASELINE)/luks2.tsv $(API_BASELINE)/disposition-luks2.tsv ./pkg/luks2
+	@$(GO) run ./test/tools/apidump surface $(API_SURFACE) ./pkg
+	@$(GO) test -count=1 -run $(API_GOLDEN_TESTS) $(API_GOLDEN_PKGS)
+
+api-baseline: ## Record a deliberate API change: rewrite every test/tools/apidump/surface listing, the luks2 CLI listing and output goldens, and the token goldens from the tree
+	@rm -f $(API_SURFACE)/*.tsv
+	@for p in $(API_PKGS); do $(GO) run ./test/tools/apidump dump ./pkg/$$p > $(API_SURFACE)/$$p.tsv || exit 1; done
+	@LUKS2_SURFACE_UPDATE=1 $(GO) test -count=1 -run $(API_GOLDEN_TESTS) $(API_GOLDEN_PKGS)
+	@echo "recorded $(API_PKGS) in $(API_SURFACE), the CLI in internal/cli/testdata/surface and the tokens in pkg/*/testdata/tokens; review git diff"
+
+release-images: ## Write the golden volume of release TAG (REV=<commit> when the tag is not local) with that release's own code into pkg/luks2/testdata/releases
+	@test -n "$(TAG)" || { echo "usage: make release-images TAG=<tag> [REV=<commit>]" >&2; exit 2; }
+	@set -e; rev="$(if $(REV),$(REV),$(TAG))"; top=$$(pwd); wt=$$(mktemp -d); \
+	reqs=$$($(GO) list -m -f '{{if and (not .Main) (not .Indirect)}}-require={{.Path}}@{{.Version}}{{end}}' all); \
+	trap 'git worktree remove --force "$$wt" >/dev/null 2>&1 || true' EXIT; \
+	git worktree add -q --detach "$$wt" "$$rev"; \
+	mkdir -p "$$wt/test/tools/releaseimage"; cp test/tools/releaseimage/main.go "$$wt/test/tools/releaseimage/"; \
+	cd "$$wt"; \
+	if ! GOFLAGS=-mod=mod GOPROXY=off $(GO) mod download >/dev/null 2>&1; then \
+		echo "release-images: $$rev needs modules the cache lacks; requiring this tree's direct dependency versions in the worktree" >&2; \
+		$(GO) mod edit $$reqs; GOFLAGS=-mod=mod GOPROXY=off $(GO) mod tidy >/dev/null 2>&1 || true; \
+	fi; \
+	GOFLAGS=-mod=mod GOPROXY=off $(GO) run test/tools/releaseimage/main.go -tag "$(TAG)" -rev "$$(git rev-parse "$$rev")" \
+		-sidecar "$$top/$(RELEASE_IMAGES)/$(TAG).json" > "$$top/$(RELEASE_IMAGES)/$(TAG).img.gz.b64"; \
+	echo "wrote $(RELEASE_IMAGES)/$(TAG).img.gz.b64 and $(TAG).json from $$rev; review git diff"
 
 bench: ## Run benchmarks
 	@echo "$(COLOR_BOLD)Running benchmarks...$(COLOR_RESET)"
@@ -710,7 +820,10 @@ vet: ## Run go vet, including the integration build tag
 ACTIONLINT_CONFIG   = .github/actionlint.yaml
 
 # With GO_BUILD_TAGS set, golangci-lint runs untagged with every linter, then tagged without unused.
-LINT_TAGGED_PASS = $$LINTER run --output.text.print-issued-lines=false --build-tags=$(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS))) --disable=unused ./... || exit 1;
+# GO_LINT_PKGS: the packages golangci-lint reads (ci-template v1.86.0: a scoped pull request passes its affected-package selection); empty means GO_TEST_PKGS's packages.
+GO_LINT_PKGS ?=
+GO_LINT_PKG_ARGS := $(if $(strip $(GO_LINT_PKGS)),$(GO_LINT_PKGS),$(GO_TEST_PKG_ARGS))
+LINT_TAGGED_PASS = $$LINTER run --output.text.print-issued-lines=false --build-tags=$(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS))) --disable=unused $(GO_LINT_PKG_ARGS) || exit 1;
 
 lint: export AL_CONFIG := $(ACTIONLINT_CONFIG)
 lint: ## Run gofmt, golangci-lint and actionlint over .github/workflows (all required)
@@ -728,7 +841,7 @@ lint: ## Run gofmt, golangci-lint and actionlint over .github/workflows (all req
 		echo "  Install: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)"; \
 		exit 1; \
 	fi; \
-	$$LINTER run --output.text.print-issued-lines=false ./... || exit 1; \
+	$$LINTER run --output.text.print-issued-lines=false $(GO_LINT_PKG_ARGS) || exit 1; \
 	$(if $(strip $(GO_BUILD_TAGS)),$(LINT_TAGGED_PASS)) \
 	echo "$(COLOR_GREEN)✓ Lint passed$(COLOR_RESET)"
 	@echo "$(COLOR_BOLD)Running actionlint...$(COLOR_RESET)"
@@ -1233,6 +1346,8 @@ override CI_STACK_PREFIX := go-luks2-ci-
 #
 # v1.78 (pilot): CI_GO_CACHE_DIR, an absolute host directory (a GitHub-hosted job's runner.temp/go-cache, which actions/cache restores and saves), replaces the named cache volumes: its build/, golangci/ and, on bridge, mod/ are bind-mounted as GOCACHE, GOLANGCI_LINT_CACHE and GOMODCACHE, chowned to the container user first; the files stay world-readable for the save.
 # v7 (in-toolchain-image.sh v7, ci-template v1.85): CI_CACHE_CLASS also takes mq (a merge_group run), and a pr or mq cache volume that is still empty is seeded once from main's, mounted read-only; no class but main ever writes main's.
+# v8 (in-toolchain-image.sh v8, ci-template v1.85.3): a nearly empty pr or mq volume is seeded too: each kind (gobuild, golangci, gomod) is copied from main's when the class's holds less than CI_SEED_MIN_KIB and less than a quarter of main's, so a volume a cancelled first run left with a few files no longer runs cold.
+CI_SEED_MIN_KIB := 524288
 IN_IMAGE_NETWORK ?= none
 CI_OUT ?=
 CI_OUT_DIR ?= $(CURDIR)
@@ -1338,7 +1453,7 @@ ci-toolchain-run: ## Run CMD in the toolchain image over a copy of the checkout 
 		mainvols="$(CI_STACK_PREFIX)cache-main"; \
 		seed=; margs=; \
 		if [ "$$class" != main ]; then \
-			seed="for k in gobuild golangci gomod; do [ -n \"\$$(ls -A /c/\$$k 2>/dev/null)\" ] || [ ! -d /m/\$$k ] || cp -a /m/\$$k/. /c/\$$k/ 2>/dev/null || true; done; "; \
+			seed="for k in gobuild golangci gomod; do [ -d /m/\$$k ] || continue; c=\$$(du -sk /c/\$$k 2>/dev/null | cut -f1); m=\$$(du -sk /m/\$$k 2>/dev/null | cut -f1); c=\$${c:-0}; m=\$${m:-0}; if [ -n \"\$$(ls -A /c/\$$k 2>/dev/null)\" ]; then [ \"\$$c\" -lt $(CI_SEED_MIN_KIB) ] && [ \$$((c * 4)) -lt \"\$$m\" ] || continue; fi; cp -a /m/\$$k/. /c/\$$k/ 2>/dev/null || true; done; "; \
 			margs="-v $$mainvols-gobuild:/m/gobuild:ro -v $$mainvols-golangci:/m/golangci:ro -v $$mainvols-gomod:/m/gomod:ro"; \
 		fi; \
 		docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
@@ -1597,19 +1712,25 @@ ci-trim-caches: ## Keep this repository's CI cache volumes under CI_CACHE_MAX_GI
 
 # ci-mask-lan and ci-image-history as Makefile recipes; test/makefile holds them to the template.
 
-# ci-mask-lan prints ::add-mask:: for every private-IPv4 host in the runner's proxy, cache and registry variables.
+# ci-mask-lan prints ::add-mask:: for every internal host in the runner's proxy, cache and registry variables: an RFC 1918
+# address, a name under an internal suffix or a single-label name (ci-mask-lan.sh, ci-template v1.85.3).
 ci-mask-lan: SHELL := /bin/bash
 ci-mask-lan: .SHELLFLAGS := -euo pipefail -c
 ci-mask-lan: ## Mask the LAN addresses the runner's environment names (CI, ruling 887)
 	@private() { \
-		case $$1 in \
+		local h=$${1,,}; \
+		h=$${h%.}; \
+		case $$h in \
 		10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) return 0 ;; \
+		'' | direct | off) return 1 ;; \
+		*.internal | *.lan | *.local | *.localdomain | *.home.arpa | *.corp) return 0 ;; \
+		*.*) return 1 ;; \
 		esac; \
-		return 1; \
+		return 0; \
 	}; \
 	for v in $$(compgen -e); do \
 		case $$v in \
-		DEVCACHE_* | GOPROXY | CI_REGISTRY | CI_IMAGE_REGISTRY | RELEASE_REGISTRY | GITHUB_SERVER_URL) ;; \
+		DEVCACHE_* | GOPROXY | *_REGISTRY | GITHUB_SERVER_URL) ;; \
 		*) continue ;; \
 		esac; \
 		IFS='|, ' read -ra entries <<<"$${!v}"; \
@@ -1624,12 +1745,15 @@ ci-mask-lan: ## Mask the LAN addresses the runner's environment names (CI, rulin
 		done; \
 	done
 
-# ci-image-history fails when an image's history or config carries an RFC 1918 address; it names the entry, never the address.
+# ci-image-history fails when an image's history or config carries an RFC 1918 address, a runner-provided internal
+# address or host name (exactly the values ci-mask-lan masks), or a credential's shape (a GitHub token, an AWS access
+# key id, a PEM private key, a URL with a password); it names the entry and the class, never the value. It runs on
+# every runner kind (ci-image-history.sh v2, ci-template v1.85.3).
 IMAGES ?=
 ci-image-history: export IH_IMAGES := $(IMAGES)
 ci-image-history: SHELL := /bin/bash
 ci-image-history: .SHELLFLAGS := -euo pipefail -c
-ci-image-history: ## Fail when an image's history or config carries a private address (CI, ruling 888)
+ci-image-history: ## Fail when an image's history or config carries a private or runner-provided address or a credential (CI, rulings 888, 901)
 	@set -f; set -- $$IH_IMAGES; set +f; \
 	if [ $$# -eq 0 ]; then \
 		echo "usage: make ci-image-history IMAGES='<image>...'" >&2; \
@@ -1637,6 +1761,12 @@ ci-image-history: ## Fail when an image's history or config carries a private ad
 	fi; \
 	octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'; \
 	private="(^|[^0-9.])(10\.$$octet|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.$$octet\.$$octet([^0-9]|\$$)"; \
+	credential='(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[a-zA-Z][a-zA-Z0-9+.-]*://[^/@[:space:]:]+:[^/@[:space:]]+@)'; \
+	internal=$$($(MAKE) -s --no-print-directory ci-mask-lan | sed -n 's/^::add-mask:://p' | sort -u); \
+	runner_lines() { \
+		[ -n "$$internal" ] || return 0; \
+		{ grep -Fiwn -f <(printf '%s\n' "$$internal") <<<"$$1" || :; } | cut -d: -f1; \
+	}; \
 	status=0; \
 	for image in "$$@"; do \
 		if ! history=$$(docker history --no-trunc --format '{{.CreatedBy}} {{.Comment}}' "$$image") || \
@@ -1648,14 +1778,31 @@ ci-image-history: ## Fail when an image's history or config carries a private ad
 			echo "ci-image-history: $$image: history entry $$entry carries a private address" >&2; \
 			status=1; \
 		done < <(grep -En "$$private" <<<"$$history" || :); \
+		while read -r entry; do \
+			echo "ci-image-history: $$image: history entry $$entry carries a runner-provided address" >&2; \
+			status=1; \
+		done < <(runner_lines "$$history"); \
+		while IFS=: read -r entry _; do \
+			echo "ci-image-history: $$image: history entry $$entry carries a credential" >&2; \
+			status=1; \
+		done < <(grep -En "$$credential" <<<"$$history" || :); \
 		if grep -Eq "$$private" <<<"$$config"; then \
 			echo "ci-image-history: $$image: its config (env, labels, command) carries a private address" >&2; \
+			status=1; \
+		fi; \
+		if [ -n "$$(runner_lines "$$config")" ]; then \
+			echo "ci-image-history: $$image: its config (env, labels, command) carries a runner-provided address" >&2; \
+			status=1; \
+		fi; \
+		if grep -Eq "$$credential" <<<"$$config"; then \
+			echo "ci-image-history: $$image: its config (env, labels, command) carries a credential" >&2; \
 			status=1; \
 		fi; \
 	done; \
 	exit "$$status"
 
-# ci-image-cache-resolve, -pull, -save and -publish: the template's ci-image-cache.sh v6 (ci-template v1.85) as
+# ci-image-cache-resolve, -pull, -save, -publish and -hash: the template's ci-image-cache.sh v8 (ci-template v1.85.3;
+# v7's bounded publish retry and `hash`, and v8's check of the image before `save` writes the hand-off) as
 # Makefile recipes, github.com path only (the other-forge registry path is not adopted here). IMAGE_FAMILY is
 # toolchain (the default) or it; the local tag is `make -s <family>-image`, the ghcr.io name
 # ghcr.io/<owner>/<repo>/toolchain:<hash>-main or .../ci-it:<hash>-main, where <hash> is `make -s <family>-hash`
@@ -1666,6 +1813,7 @@ ci-image-history: ## Fail when an image's history or config carries a private ad
 #            refused unless its id is the builder's; else IMAGE_REF, the digest resolved once; else the lookup
 #            itself. A handover that cannot be taken fails, never builds. Exits 1 on a miss (the job builds).
 #   save     writes the daemon's image to IMAGE_FILE and prints its id
+#   hash     prints the content hash alone, with no Docker daemon and no network (the hosted Go cache key, v1.85.2)
 #   publish  main only: builds (toolchain) or takes the run's build (it), scans it with trivy image and
 #            ci-image-history, and pushes it when ghcr.io lacks its tag (toolchain-image.yml, publish-integration-image)
 # IMAGE_TAR, IMAGE_ID and IMAGE_REF come from the job step's environment; the token (GHCR_TOKEN) reaches curl and
@@ -1677,7 +1825,7 @@ if [ "${GITHUB_SERVER_URL:-}" != https://github.com ]; then
   case $mode in
     pull) echo "ci-image-cache: no image cache on this forge; the job builds the image"; exit 1 ;;
     resolve) echo "ci-image-cache: no image cache on this forge" >&2; exit 1 ;;
-    save) ;;
+    save | hash) ;;
     *) die "publish runs on github.com only" ;;
   esac
 fi
@@ -1693,6 +1841,10 @@ esac
 if [ "$mode" = save ]; then
   [ -n "${CIC_FILE:-}" ] || die "usage: make -s ci-image-cache-save IMAGE_FAMILY=toolchain|it IMAGE_FILE=<file>"
   got=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || die "the daemon holds no $local_tag to save"
+  # v8 (ci-template v1.85.3): a hand-off is a workflow artifact, which anyone who can read a public repository's
+  # runs can download: the image is checked first, as publish checks before every push.
+  make -s ci-image-history IMAGES="$local_tag" \
+    || die "$local_tag carries a private address, a runner-provided address or a credential in its history or config; refusing to save it"
   docker save -o "$CIC_FILE" "$local_tag" || die "docker save of $local_tag failed"
   printf '%s\n' "$got"
   exit 0
@@ -1709,6 +1861,10 @@ else
   hash=${local_tag##*:}
 fi
 [[ $hash =~ ^[A-Za-z0-9_.-]{1,100}$ ]] || die "the $fam content hash '$hash' is not a tag"
+if [ "$mode" = hash ]; then
+  printf '%s\n' "$hash"
+  exit 0
+fi
 # The ONE tag every event class reads, and only main writes.
 tag="$hash-main"
 ref="ghcr.io/$path:$tag"
@@ -1859,7 +2015,7 @@ endef
 
 IMAGE_FAMILY ?= toolchain
 IMAGE_FILE ?=
-CI_IMAGE_CACHE_TARGETS := ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish
+CI_IMAGE_CACHE_TARGETS := ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish ci-image-cache-hash
 $(CI_IMAGE_CACHE_TARGETS): SHELL := /bin/bash
 $(CI_IMAGE_CACHE_TARGETS): .SHELLFLAGS := -euo pipefail -c
 $(CI_IMAGE_CACHE_TARGETS): export CI_IMAGE_CACHE_SH := $(value CI_IMAGE_CACHE_RECIPE)
@@ -1877,6 +2033,104 @@ ci-image-cache-save: ## Write the daemon's IMAGE_FAMILY image to IMAGE_FILE for 
 	@mode=save fam=$$CIC_FAMILY; eval "$$CI_IMAGE_CACHE_SH"
 ci-image-cache-publish: ## Scan and push the IMAGE_FAMILY image to ghcr.io when it lacks this hash, on main only (toolchain-image.yml, ci.yml publish-integration-image)
 	@mode=publish fam=$$CIC_FAMILY; eval "$$CI_IMAGE_CACHE_SH"
+ci-image-cache-hash: ## Print the content hash of the IMAGE_FAMILY image alone, with no daemon or network (CI, ci-template v1.85.2)
+	@mode=hash fam=$$CIC_FAMILY; eval "$$CI_IMAGE_CACHE_SH"
+
+# ci-free-disk: the template's ci-free-disk.sh v1 (ci-template v1.86.0) as a Makefile recipe (#211). It frees a
+# GitHub-hosted runner's disk only when it is short, and in the background, so a job's first steps run while the
+# preinstalled toolsets it never uses are deleted:
+#   start  nothing off a GitHub-hosted runner (RUNNER_ENVIRONMENT) or when the filesystem of DOCKER_ROOT (default
+#          /var/lib/docker, else /) has CI_FREE_DISK_MIN_GB free (default 40); otherwise deletes FREE_DISK_PATHS in
+#          the background and records the pid in $RUNNER_TEMP/ci-free-disk.pid
+#   wait   waits for that deletion, at most CI_FREE_DISK_WAIT_SECONDS (default 600), then prints the free space; it
+#          fails only when the deletion is still running at the bound
+# It never touches Docker's data, the workspace or the tool cache Go uses.
+define CI_FREE_DISK_RECIPE
+: "${CI_FREE_DISK_MIN_GB:=40}"
+: "${CI_FREE_DISK_WAIT_SECONDS:=600}"
+: "${RUNNER_TEMP:?RUNNER_TEMP is not set}"
+DOCKER_ROOT=${DOCKER_ROOT:-/var/lib/docker}
+FREE_DISK_PATHS=${FREE_DISK_PATHS:-/usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift /usr/local/julia* /opt/az /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft}
+pidf="$RUNNER_TEMP/ci-free-disk.pid"
+
+free_gb() {
+  local d=$DOCKER_ROOT
+  [ -d "$d" ] || d=/
+  df -P -B1G "$d" 2>/dev/null | awk 'NR == 2 { print $4 }'
+}
+
+case "${CFD_ACTION:-}" in
+  start)
+    if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+      echo "free disk: not a GitHub-hosted runner; nothing to do"
+      exit 0
+    fi
+    f=$(free_gb)
+    if [ -n "$f" ] && [ "$f" -ge "$CI_FREE_DISK_MIN_GB" ]; then
+      echo "free disk: ${f} GB free, at least ${CI_FREE_DISK_MIN_GB}; nothing to delete"
+      exit 0
+    fi
+    echo "free disk: ${f:-unknown} GB free, under ${CI_FREE_DISK_MIN_GB}; deleting the unused toolsets in the background"
+    nohup sudo rm -rf $FREE_DISK_PATHS >/dev/null 2>&1 &
+    echo $! > "$pidf"
+    ;;
+  wait)
+    if [ ! -f "$pidf" ]; then
+      echo "free disk: no deletion was started"
+      exit 0
+    fi
+    pid=$(cat "$pidf")
+    t=0
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ "$t" -ge "$CI_FREE_DISK_WAIT_SECONDS" ]; then
+        echo "::error::the disk deletion is still running after ${CI_FREE_DISK_WAIT_SECONDS} s"
+        exit 1
+      fi
+      sleep 2
+      t=$((t + 2))
+    done
+    rm -f "$pidf"
+    echo "free disk: ${t} s waited; $(free_gb) GB free"
+    ;;
+  *)
+    echo "usage: make ci-free-disk FREE_DISK=start|wait" >&2
+    exit 2
+    ;;
+esac
+endef
+
+FREE_DISK ?=
+ci-free-disk: SHELL := /bin/bash
+ci-free-disk: .SHELLFLAGS := -uo pipefail -c
+ci-free-disk: export CI_FREE_DISK_SH := $(value CI_FREE_DISK_RECIPE)
+ci-free-disk: export CFD_ACTION := $(FREE_DISK)
+ci-free-disk: ## Free a short GitHub-hosted runner's disk in the background (FREE_DISK=start), or wait for it (FREE_DISK=wait) (CI, ci-template v1.86)
+	@eval "$$CI_FREE_DISK_SH"
+
+# ci-go-list: `go list -e -json -tags <set> ./...` for each `;`-separated TAGSETS entry (an entry may be empty), each
+# after its `@@ci-affected tags=<set>` marker line, in the toolchain image (ci-toolchain-run), for
+# .github/scripts/ci-affected.py (ci-template v1.86.0), whose default runner is the template's
+# scripts/in-toolchain-image.sh. ci-go-list-cmd writes the command ci-affected.py takes as --golist-cmd (it passes
+# the tag sets as arguments) to $RUNNER_TEMP, outside the checkout, and prints its path.
+TAGSETS ?=
+ci-go-list: SHELL := /bin/bash
+ci-go-list: .SHELLFLAGS := -euo pipefail -c
+ci-go-list: export GL_SETS := $(TAGSETS)
+ci-go-list: ## List the module's packages as JSON per build-tag set, in the toolchain image (CI, ci-affected.py)
+	@IFS=';' read -ra sets <<<"$$GL_SETS" || :; \
+	[ "$${#sets[@]}" -gt 0 ] || sets=(''); \
+	loop='set -e'; \
+	for t in "$${sets[@]}"; do \
+		[[ $$t =~ ^[A-Za-z0-9_.,]*$$ ]] || { echo "ci-go-list: build tags with unexpected characters: $$t" >&2; exit 2; }; \
+		loop="$$loop; echo '@@ci-affected tags=$$t' && go list -e -json -tags '$$t' ./..."; \
+	done; \
+	$(MAKE) -s --no-print-directory ci-toolchain-run CMD="$$loop"
+
+ci-go-list-cmd: ## Write ci-affected.py's --golist-cmd (make ci-go-list) to RUNNER_TEMP and print its path (CI)
+	@f="$${RUNNER_TEMP:?RUNNER_TEMP is not set}/ci-go-list"; \
+	printf '%s\n' '#!/bin/sh' 'sets=; for t in "$$@"; do sets="$$sets$$t;"; done' 'exec make -s --no-print-directory -C "$(CURDIR)" ci-go-list TAGSETS="$$sets"' > "$$f"; \
+	chmod 0755 "$$f"; \
+	printf '%s\n' "$$f"
 
 
 # Never build through a go.work workspace.

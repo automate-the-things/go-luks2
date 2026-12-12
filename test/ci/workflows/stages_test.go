@@ -141,11 +141,15 @@ func TestImageJobRunsNoSeparateMakeTest(t *testing.T) {
 		t.Error("the image job lost the no-race PBKDF2 calibration step (#52 is invisible under -race)")
 	}
 	race := job(t, ci, "test-race")
-	if !strings.Contains(race, `CMD="make test-unit UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out`) {
-		t.Error("Race does not run the unit legs and the coverage gate that write coverage-unit")
+	if !strings.Contains(race, `CMD="make test-unit-shard RACE_SHARD=${{ matrix.shard }} UNIT_TEST_FLAGS=-v" CI_OUT=coverage.out`) {
+		t.Error("Race does not run its shard's unit legs and coverage gate that write coverage-unit-<shard>")
 	}
-	if !strings.Contains(race, "          name: coverage-unit\n          path: coverage.out\n") {
-		t.Error("Race does not upload coverage.out as coverage-unit")
+	if !strings.Contains(race, "          name: coverage-unit-${{ matrix.shard }}   # CUSTOMIZE (go-luks2, #613): one artifact per race shard\n          path: coverage.out\n") {
+		t.Error("Race does not upload coverage.out as coverage-unit-<shard>")
+	}
+	// #613: three disjoint race shards; a failing shard never cancels the others.
+	if !strings.Contains(race, "    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1, 2, 3]\n") {
+		t.Error("Race is not the three-shard matrix (fail-fast: false, shard: [1, 2, 3])")
 	}
 }
 
@@ -522,9 +526,9 @@ func TestIntegrationCoverageGatesUnitAndEveryShard(t *testing.T) {
 		t.Error("integration-coverage still waits for the image job, which uploads no unit profile")
 	}
 	for _, want := range []string{
-		"          name: coverage-unit\n",
+		"          pattern: coverage-unit-*   # CUSTOMIZE (go-luks2, #613): one profile per race shard\n",
 		"          pattern: coverage-integration-*\n",
-		`run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/unit/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"` + "\n",
+		`run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/coverage-unit-1/coverage.out profiles/coverage-unit-2/coverage.out profiles/coverage-unit-3/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"` + "\n",
 	} {
 		if !strings.Contains(cov, want) {
 			t.Errorf("integration-coverage lacks %q", want)
@@ -568,8 +572,12 @@ func TestImageAndIntegrationJobsUseNoRunnerToolchain(t *testing.T) {
 		if strings.Contains(j, "apt-get") {
 			t.Errorf("%s installs a tool on the runner; the image carries it", name)
 		}
-		// Forge credentials, then LAN addresses, are masked before any other step; then stale stacks are reaped.
-		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 3)
+		// Forge credentials, then LAN addresses, are masked before any other step; then stale stacks
+		// are reaped. A hosted job frees its disk in the background (v1.86.0) just before the reap.
+		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 4)
+		if len(named) > 2 && named[2][1] == "Free the hosted runner's disk in the background (v1.86.0)" {
+			named = append(named[:2], named[3:]...)
+		}
 		if len(named) < 3 || named[0][1] != "Mask the forge credentials" || named[1][1] != "Mask the LAN addresses" || named[2][1] != "Reap stale CI stacks" {
 			t.Errorf("%s does not start by masking the credentials and the LAN addresses, then reaping: %v", name, named)
 		}
@@ -670,7 +678,9 @@ func TestHostedGoCache(t *testing.T) {
 		for _, want := range []string{
 			"id: gocache", "github.server_url == 'https://github.com'", "runner.environment == 'github-hosted'",
 			"          GO_CACHE_JOB: " + class + "   # ",
-			`echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${TOOLCHAIN_IMAGE##*:}-"`,
+			// v1.85.2: the content hash alone, never the local tag's tag.
+			"hash=$(make -s ci-image-cache-hash IMAGE_FAMILY=toolchain)",
+			`echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-$hash-"`,
 			`echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache"`,
 		} {
 			if !strings.Contains(block, want) {
@@ -807,6 +817,8 @@ var runnerTargets = []string{
 	"docker-build-integration", "toolchain-image", "it-image", "apk-index-sum", "apt-index-sum", "integration-test",
 	"ci-mask-lan", "ci-image-history", "ci-image-cache-pull",
 	"ci-image-cache-resolve", "ci-image-cache-save", "ci-image-cache-publish", // ci-template v1.85.0
+	"ci-free-disk", "ci-go-list-cmd", // ci-template v1.86.0
+	"ci-image-cache-hash", // ci-template v1.85.2: the hosted Go cache key
 }
 
 var (

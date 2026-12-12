@@ -1,0 +1,60 @@
+{
+ "version": 1,
+ "comment": "go-luks2's data for the template tests (ci-template v1.86.0, testdata/ci_data.py): the image cache, free disk and in-toolchain-image scripts are Makefile recipes (#211), ci-affected.py and ci-budget.py live in .github/scripts; no lint-gates job; lint and integration-image run the selector; Race (test-race) runs the unit suite and reads no selection; ci.yml has no schedule trigger (nightly.yml is the nightly), so no audit job.",
+ "script_paths": {
+  "ci-image-cache.sh": null,
+  "in-toolchain-image.sh": null,
+  "ci-free-disk.sh": null,
+  "ci-affected.py": ".github/scripts/ci-affected.py",
+  "ci-budget.py": ".github/scripts/ci-budget.py"
+ },
+ "cache_cmd": "make -s ci-image-cache-{cmd} IMAGE_FAMILY={family}",
+ "build_step_jobs": [
+  "lint",
+  "image"
+ ],
+ "lint_gates": false,
+ "consumers": [
+  "lint",
+  "image",
+  "integration-image",
+  "publish-integration-image",
+  "merge-check",
+  "integration-coverage",
+  "test-race",
+  "fips"
+ ],
+ "go_cache_saves": 5,
+ "class_jobs": [
+  "lint",
+  "image",
+  "integration-image",
+  "merge-check",
+  "integration",
+  "integration-coverage",
+  "soak",
+  "test-race",
+  "fips"
+ ],
+ "pool_jobs": [],
+ "cache_classes": {
+  "lint": "lint",
+  "image": "unit",
+  "merge-check": "unit",
+  "test-race": "race",
+  "fips": "fips",
+  "integration-coverage": "cover"
+ },
+ "it_build_target": "docker-build-integration",
+ "selector_jobs": [
+  "lint",
+  "integration-image"
+ ],
+ "audit_exempt": [
+  "queue-sweep"
+ ],
+ "schedule": false,
+ "once_skip_queue": false,
+ "unit_job": "test-race",
+ "unit_selection": false
+}

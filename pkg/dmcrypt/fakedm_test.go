@@ -14,6 +14,8 @@ import (
 
 	"github.com/anatol/devmapper.go"
 	"golang.org/x/sys/unix"
+
+	dmpkg "github.com/jeremyhahn/go-luks2/internal/dm"
 )
 
 // fakeDeviceMapper records dm operations against the seams in sys and can be told to fail any of them.
@@ -49,6 +51,17 @@ type fakeDeviceMapper struct {
 
 	// readyInfo records the identity waitReady was asked to wait for.
 	readyInfo *devmapper.DeviceInfo
+
+	// integrityLoaded records the dm-integrity tables handed to
+	// loadIntegrity, by device name; integrityLoadErr fails that load.
+	integrityLoaded  map[string]dmpkg.IntegrityTable
+	integrityLoadErr error
+
+	// superblock is what readIntegritySuperblock returns (superblockErr
+	// fails it); superblockRead records the device and offset asked for.
+	superblock     []byte
+	superblockErr  error
+	superblockRead []uint64
 }
 
 // fakeDefaultDevNo is the device number of a target a test placed directly.
@@ -100,6 +113,18 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 		}
 		return f.loadErr
 	}
+	sys.loadIntegrity = func(name string, table dmpkg.IntegrityTable) error {
+		if f.integrityLoaded == nil {
+			f.integrityLoaded = map[string]dmpkg.IntegrityTable{}
+		}
+		f.integrityLoaded[name] = table
+		return f.integrityLoadErr
+	}
+	sys.readIntegritySuperblock = func(_ string, devNo, offset uint64) ([]byte, error) {
+		f.superblockRead = append(f.superblockRead, devNo, offset)
+		return f.superblock, f.superblockErr
+	}
+	sys.dropCachedSuperblock = func(string, uint64, uint64) error { return nil }
 	sys.resume = func(string) error { return f.resumeErr }
 	sys.infoByName = func(name string) (*devmapper.DeviceInfo, error) {
 		f.inspects++

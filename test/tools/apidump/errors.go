@@ -39,4 +39,9 @@ var (
 	// ErrUndocumented indicates an export no feature doc names and no
 	// exception lists, or an exception that no longer applies.
 	ErrUndocumented = errors.New("an export is not named in any feature doc")
+
+	// ErrSurfaceChanged indicates a public package whose exported API differs
+	// from the listing recorded for it, or a package or listing without the
+	// other.
+	ErrSurfaceChanged = errors.New("the exported API differs from its recorded listing")
 )
