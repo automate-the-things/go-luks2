@@ -28,7 +28,7 @@ const createUsage = "Usage: luks2 create [options] <path> [size] [filesystem]\n\
 	"A path that does not exist yet is a new file volume and needs <size>\n" +
 	"(a number with an optional K, M, G or T suffix). filesystem is ext4\n" +
 	"(default), xfs or vfat.\n\n" +
-	"Options:\n" + keyFileHelp + kdfFlagsHelp +
+	"Options:\n" + keyFileHelp + kdfFlagsHelp + keyslotCipherFlagsHelp +
 	"  --batch-mode, --yes  Do not ask for confirmation\n" +
 	"  --force              Format a block device that already holds a LUKS header or a filesystem\n"
 
@@ -45,6 +45,7 @@ func runCreate(ctx context.Context, e *env, args []string) error {
 	f := newFlags("create")
 	key := keyFileFlag(f, "key-file")
 	kdfFlags := declareKDFFlags(f)
+	slotFlags := declareKeyslotCipherFlags(f)
 	batch := batchFlags(f)
 	force := f.Bool("force")
 	positional, err := f.parse(args)
@@ -63,6 +64,11 @@ func runCreate(ctx context.Context, e *env, args []string) error {
 		reportKDFRefusal(e, err)
 		return err
 	}
+	slotCipher, slotKeySize, err := slotFlags.resolve()
+	if err != nil {
+		return err
+	}
+	params := luks2.FormatParams{KDF: kdf, KeyslotCipher: slotCipher, KeyslotKeySize: slotKeySize}
 
 	path, err := absPath("create", positional[0])
 	if err != nil {
@@ -77,9 +83,9 @@ func runCreate(ctx context.Context, e *env, args []string) error {
 	}
 	switch {
 	case kind == pathBlockDevice:
-		return createBlockDevice(ctx, e, path, *key, kdf, kdfLabel, batch(), *force)
+		return createBlockDevice(ctx, e, path, *key, params, kdfLabel, batch(), *force)
 	case kind == pathAbsent && !looksLikeADeviceName(path):
-		return createFile(ctx, e, path, positional[1:], *key, kdf, kdfLabel)
+		return createFile(ctx, e, path, positional[1:], *key, params, kdfLabel)
 	case kind == pathAbsent:
 		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: fmt.Sprintf("no such block device: %s", path)}
 	default:
@@ -87,7 +93,7 @@ func runCreate(ctx context.Context, e *env, args []string) error {
 	}
 }
 
-func createBlockDevice(ctx context.Context, e *env, device string, key keySource, kdf luks2.KDFParams, kdfLabel string, batch, force bool) error {
+func createBlockDevice(ctx context.Context, e *env, device string, key keySource, params luks2.FormatParams, kdfLabel string, batch, force bool) error {
 	_, _ = fmt.Fprintf(e.stdout, "Creating a LUKS2 volume on %s\n", device)
 
 	// Probed before anything is asked: a device that is in use is refused
@@ -140,7 +146,8 @@ func createBlockDevice(ctx context.Context, e *env, device string, key keySource
 	}
 	defer func() { _ = v.Close() }()
 
-	if err := v.Format(ctx, pass, luks2.FormatParams{Label: label, KDF: kdf}); err != nil {
+	params.Label = label
+	if err := v.Format(ctx, pass, params); err != nil {
 		return err
 	}
 
@@ -152,7 +159,7 @@ func createBlockDevice(ctx context.Context, e *env, device string, key keySource
 	return nil
 }
 
-func createFile(ctx context.Context, e *env, path string, rest []string, key keySource, kdf luks2.KDFParams, kdfLabel string) error {
+func createFile(ctx context.Context, e *env, path string, rest []string, key keySource, params luks2.FormatParams, kdfLabel string) error {
 	if len(rest) < 1 {
 		_, _ = fmt.Fprintln(e.stdout, "Error: Size required for file volumes")
 		_, _ = fmt.Fprintln(e.stdout, "Usage: luks2 create <path> <size> [filesystem]")
@@ -201,7 +208,8 @@ func createFile(ctx context.Context, e *env, path string, rest []string, key key
 		cleanup()
 		return err
 	}
-	if err := v.Format(ctx, pass, luks2.FormatParams{Label: label, KDF: kdf}); err != nil {
+	params.Label = label
+	if err := v.Format(ctx, pass, params); err != nil {
 		_ = v.Close()
 		cleanup()
 		return err
