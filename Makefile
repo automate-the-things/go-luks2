@@ -196,6 +196,47 @@ test-unit: ## Run only unit tests with coverage and the race detector (fast, no 
 test-unit-norace: ## Run the unit tests with coverage but without -race (CI's PR tier)
 	@$(MAKE) --no-print-directory test-unit UNIT_TEST_RACE=
 
+# The unit tier in three race shards, CI's Race matrix (RACE_SHARD=1, 2 or 3), split by measured -race
+# time (#613): shard 1 is ./pkg/luks2 alone (the long pole), shard 2 the build and CI plumbing tests,
+# shard 3 every other package of `go list ./...`, so a new package always lands in a shard.
+# unit-race-shards-check fails when a package is in no shard or in two.
+UNIT_RACE_SHARD1=./pkg/luks2
+UNIT_RACE_SHARD2=./test/ci/... ./test/makefile/... ./test/tools/...
+UNIT_RACE_SHARDS=1 2 3
+
+unit-race-shard-pkgs: ## Print the import paths of unit race shard RACE_SHARD (1, 2 or 3)
+	@set -u; \
+	all=$$($(GO) list ./...) || exit 1; \
+	one=$$($(GO) list $(UNIT_RACE_SHARD1)) || exit 1; \
+	two=$$($(GO) list $(UNIT_RACE_SHARD2)) || exit 1; \
+	case "$(RACE_SHARD)" in \
+	1) printf '%s\n' "$$one" ;; \
+	2) printf '%s\n' "$$two" ;; \
+	3) printf '%s\n' "$$all" | grep -vxF "$$(printf '%s\n%s\n' "$$one" "$$two")" || true ;; \
+	*) echo "RACE_SHARD=$(RACE_SHARD) names no unit race shard ($(UNIT_RACE_SHARDS))" >&2; exit 1 ;; \
+	esac
+
+unit-race-shards-check: ## Fail unless every package of go list ./... is in exactly one unit race shard
+	@set -u; \
+	all=$$($(GO) list ./... | sort) || exit 1; \
+	got=$$(for s in $(UNIT_RACE_SHARDS); do $(MAKE) -s --no-print-directory unit-race-shard-pkgs RACE_SHARD=$$s || exit 1; done | sort) || exit 1; \
+	dup=$$(printf '%s\n' "$$got" | uniq -d); \
+	if [ -n "$$dup" ]; then echo "$(COLOR_RED)in two unit race shards: $$dup$(COLOR_RESET)"; exit 1; fi; \
+	if [ "$$got" != "$$all" ]; then \
+		echo "$(COLOR_RED)the unit race shards do not cover go list ./... exactly:$(COLOR_RESET)"; \
+		diff <(printf '%s\n' "$$all") <(printf '%s\n' "$$got"); exit 1; \
+	fi; \
+	echo "$(COLOR_GREEN)✓ every package is in exactly one unit race shard$(COLOR_RESET)"
+
+test-unit-shard: ## Run unit race shard RACE_SHARD (1, 2 or 3): test-unit and coverage-gate over its packages
+	@$(MAKE) --no-print-directory unit-race-shards-check
+	@pkgs=$$($(MAKE) -s --no-print-directory unit-race-shard-pkgs RACE_SHARD=$(RACE_SHARD)) || exit 1; \
+	test -n "$$pkgs" || { echo "$(COLOR_RED)unit race shard $(RACE_SHARD) names no package$(COLOR_RESET)"; exit 1; }; \
+	pkgs=$$(printf '%s ' $$pkgs); \
+	echo "$(COLOR_BOLD)Unit race shard $(RACE_SHARD): $$pkgs$(COLOR_RESET)"; \
+	$(MAKE) --no-print-directory test-unit GO_TEST_PKGS="$$pkgs" && \
+	$(MAKE) --no-print-directory coverage-gate GO_TEST_PKGS="$$pkgs"
+
 # Releasability gate over the git index: no internal address, hostname or owner path in a tracked file.
 releasability: ## Run the public-releasability gate over the tracked tree (needs a git checkout)
 	@$(GO) run ./test/tools/releasability-gate .
