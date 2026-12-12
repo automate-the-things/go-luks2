@@ -18,6 +18,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/af"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/integrity"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 )
 
@@ -63,10 +64,11 @@ func activationSegment(metadata *header.Metadata) (string, *header.Segment, erro
 		if segment == nil || segment.Type != "crypt" {
 			continue
 		}
-		// A segment on dm-integrity is refused before any key is derived; its keyslots stay manageable.
-		if segment.HasIntegrity() {
-			return "", nil, &errs.Error{Kind: ErrUnsupported,
-				Detail: "select the segment to activate: " + segmentLabel(id) + " is authenticated by dm-integrity (cryptsetup --integrity), which this package does not implement; open it with cryptsetup"}
+		// An authenticated segment this package cannot map is refused before
+		// any key is derived; its keyslots stay manageable.
+		if _, _, err := integrity.CheckSegment(segment); err != nil {
+			return "", nil, &errs.Error{Kind: errs.KindOf(err, ErrUnsupported),
+				Detail: "select the segment to activate: " + segmentLabel(id) + " is authenticated by dm-integrity in a way this package does not map", Err: err}
 		}
 		return id, segment, nil
 	}

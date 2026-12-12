@@ -15,8 +15,8 @@
 // A sector replaced by an older authentic copy of itself, at the same
 // position, carries a valid tag and is not detected by any mode here.
 //
-// The package does no I/O: it decodes the dm-integrity superblock it is given
-// and builds table parameters.
+// The package does no I/O and loads no table: it decodes the dm-integrity
+// superblock it is given and names the table parameters pkg/dmcrypt loads.
 package integrity
 
 import (
@@ -24,8 +24,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-
-	devmapper "github.com/anatol/devmapper.go"
 
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
@@ -79,7 +77,7 @@ var modes = []Mode{
 		KernelCipher:         "capi:authenc(hmac(sha256),xts(aes))-plain64",
 		TagSize:              32,
 		IntegrityKeySize:     32,
-		CipherKeySizes:       []int{32, 64},
+		CipherKeySizes:       []int{32, 48, 64},
 		DefaultCipherKeySize: 64,
 		FIPSCipherKeySizes:   []int{32, 64},
 	},
@@ -89,7 +87,7 @@ var modes = []Mode{
 		KernelCipher:         "capi:authenc(hmac(sha512),xts(aes))-plain64",
 		TagSize:              64,
 		IntegrityKeySize:     64,
-		CipherKeySizes:       []int{32, 64},
+		CipherKeySizes:       []int{32, 48, 64},
 		DefaultCipherKeySize: 64,
 		FIPSCipherKeySizes:   []int{32, 64},
 	},
@@ -136,29 +134,39 @@ func ParseIntegrity(s string) string {
 // key_size other than the mode's -- is refused with device.ErrUnsupported; a
 // key length the mode cannot use with errs.ErrInvalidHeader.
 func FromSegment(segment *header.Segment, volumeKeySize int) (m Mode, cipherKeySize int, ok bool, err error) {
-	if !segment.HasIntegrity() {
-		return Mode{}, 0, false, nil
-	}
-	in, valid := segment.Integrity()
-	if !valid {
-		return Mode{}, 0, true, &errs.Error{Kind: errs.ErrInvalidHeader, Detail: "the segment's integrity member is not an object"}
-	}
-	if in.JournalEncryption != JournalNone || in.JournalIntegrity != JournalNone {
-		return Mode{}, 0, true, &errs.Error{Kind: device.ErrUnsupported,
-			Detail: fmt.Sprintf("a dm-integrity journal with encryption %q and integrity %q is not supported; only %q for both",
-				in.JournalEncryption, in.JournalIntegrity, JournalNone)}
-	}
-	if m, err = Lookup(segment.Encryption, in.Type); err != nil {
-		return Mode{}, 0, true, err
-	}
-	if size, present := segment.IntegrityKeySize(); present && size != int64(m.IntegrityKeySize) {
-		return Mode{}, 0, true, &errs.Error{Kind: device.ErrUnsupported,
-			Detail: fmt.Sprintf("integrity key_size %d is not the %d bytes %s takes", size, m.IntegrityKeySize, m.Integrity)}
+	if m, ok, err = CheckSegment(segment); !ok || err != nil {
+		return Mode{}, 0, ok, err
 	}
 	if cipherKeySize, err = m.CipherKeySize(volumeKeySize); err != nil {
 		return Mode{}, 0, true, &errs.Error{Kind: errs.ErrInvalidHeader, Detail: "the authenticated segment's volume key", Err: err}
 	}
 	return m, cipherKeySize, true, nil
+}
+
+// CheckSegment is FromSegment without the key: it resolves the segment's mode
+// and makes every refusal that needs no volume key, so a segment this package
+// cannot map is refused before any key is derived.
+func CheckSegment(segment *header.Segment) (m Mode, ok bool, err error) {
+	if !segment.HasIntegrity() {
+		return Mode{}, false, nil
+	}
+	in, valid := segment.Integrity()
+	if !valid {
+		return Mode{}, true, &errs.Error{Kind: errs.ErrInvalidHeader, Detail: "the segment's integrity member is not an object"}
+	}
+	if in.JournalEncryption != JournalNone || in.JournalIntegrity != JournalNone {
+		return Mode{}, true, &errs.Error{Kind: device.ErrUnsupported,
+			Detail: fmt.Sprintf("a dm-integrity journal with encryption %q and integrity %q is not supported; only %q for both",
+				in.JournalEncryption, in.JournalIntegrity, JournalNone)}
+	}
+	if m, err = Lookup(segment.Encryption, in.Type); err != nil {
+		return Mode{}, true, err
+	}
+	if size, present := segment.IntegrityKeySize(); present && size != int64(m.IntegrityKeySize) {
+		return Mode{}, true, &errs.Error{Kind: device.ErrUnsupported,
+			Detail: fmt.Sprintf("integrity key_size %d is not the %d bytes %s takes", size, m.IntegrityKeySize, m.Integrity)}
+	}
+	return m, true, nil
 }
 
 // Record writes the mode onto a segment as cryptsetup records it: the
@@ -172,6 +180,19 @@ func (m Mode) Record(segment *header.Segment) {
 // KeySize returns the volume key length for a cipher key length: the cipher
 // key followed by the integrity key.
 func (m Mode) KeySize(cipherKeySize int) int { return cipherKeySize + m.IntegrityKeySize }
+
+// IsVolumeKeySize reports whether n bytes is the volume key length of some
+// supported mode with one of its cipher key lengths.
+func IsVolumeKeySize(n int) bool {
+	for _, m := range modes {
+		for _, c := range m.CipherKeySizes {
+			if m.KeySize(c) == n {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // DefaultKeySize is the volume key length cryptsetup picks for the mode.
 func (m Mode) DefaultKeySize() int { return m.KeySize(m.DefaultCipherKeySize) }
@@ -293,48 +314,20 @@ func (s Superblock) Check(m Mode, sectorSize int) error {
 	return nil
 }
 
-// FormatTable is the dm-integrity table that, loaded over a device whose
-// first block at offset is zeroed, makes the kernel write a fresh superblock
-// for the mode. It maps one block; the provided size is read back from the
-// superblock it writes.
-func FormatTable(device string, offset uint64, m Mode, sectorSize int) devmapper.IntegrityTable {
-	return devmapper.IntegrityTable{
-		Length:   uint64(sectorSize),
-		Device:   device,
-		Offset:   offset,
-		TagSize:  uint64(m.TagSize),
-		Mode:     "J",
-		Features: []string{fmt.Sprintf("block_size:%d", sectorSize), "fix_padding"},
-	}
+// FormatFeatures are the dm-integrity optional parameters that, in a table
+// loaded over a device whose first block at the offset is zeroed, make the
+// kernel write a fresh superblock for the segment's sector size, as
+// cryptsetup formats it.
+func FormatFeatures(sectorSize int) []string {
+	return []string{fmt.Sprintf("block_size:%d", sectorSize), "fix_padding"}
 }
 
-// Table is the dm-integrity table that maps an existing superblock's
-// provided sectors.
-func Table(device string, offset uint64, sb Superblock) devmapper.IntegrityTable {
-	features := []string{fmt.Sprintf("block_size:%d", sb.BlockSize)}
-	if sb.FixedPadding() {
+// Features are the dm-integrity optional parameters of the table that maps
+// an existing superblock.
+func (s Superblock) Features() []string {
+	features := []string{fmt.Sprintf("block_size:%d", s.BlockSize)}
+	if s.FixedPadding() {
 		features = append(features, "fix_padding")
 	}
-	return devmapper.IntegrityTable{
-		Length:   sb.ProvidedDataSectors * 512,
-		Device:   device,
-		Offset:   offset,
-		TagSize:  uint64(sb.TagSize),
-		Mode:     "J",
-		Features: features,
-	}
-}
-
-// CryptTable is the dm-crypt table over the dm-integrity device subdevice
-// ("major:minor"); the key is passed by keyring id.
-func CryptTable(subdevice string, sb Superblock, m Mode, ivTweak uint64, sectorSize int, keyID string) devmapper.CryptTable {
-	return devmapper.CryptTable{
-		Length:        sb.ProvidedDataSectors * 512,
-		BackendDevice: subdevice,
-		Encryption:    m.KernelCipher,
-		KeyID:         keyID,
-		IVTweak:       ivTweak,
-		Flags:         []string{m.CryptFlag()},
-		SectorSize:    uint64(sectorSize),
-	}
+	return features
 }

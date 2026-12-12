@@ -36,6 +36,7 @@ fields	Enrollment{Keyslot,Token}	provider.go
 fields	FIPSImportRequiredError{Device,Keyslots,Digests}	errors.go
 fields	FIPSMigrationError{Device,Stage,State,Err}	errors.go
 fields	FormatParams{Cipher,KeySize,Hash,SectorSize,MetadataSize,KeyslotCipher,KeyslotKeySize,Label,Subsystem,KDF}	format.go
+fields	IntegrityTarget{Type,TagSize,Features}	key_v2.go
 fields	KDFCostError{Param,Value,Min,Max}	errors.go
 fields	KDFParams{Type,Hash,IterTime,Iterations,Time,MemoryKiB,Parallel}	kdf.go
 fields	KeyslotInfo{ID,Type,KeySize,Priority,Encryption,KDF}	keyslot.go
@@ -45,7 +46,7 @@ fields	Migration{Keyslot,KeyslotAdded,MigratedDigests,RemovedKeyslots,RetainedNo
 fields	NonApprovedKDF{ID,Type,Hash,Reason}	errors.go
 fields	OrphanedKeyslotError{Keyslot,Err,Cause}	keyprovider.go
 fields	Segment{ID,Type,Offset,Size,Encryption,SectorSize,IVTweak}	header_v2.go
-fields	Target{Major,Minor,Offset,Length,Cipher,KeySize,IVOffset,SectorSize,Flags}	key_v2.go
+fields	Target{Major,Minor,Offset,Length,Cipher,KeySize,IVOffset,SectorSize,Flags,Integrity}	key_v2.go
 fields	Token{Type,Keyslots,Members}	token.go
 func	DefaultKDFSpec	kdf.go
 func	DefaultKDFType	kdf.go
@@ -121,6 +122,7 @@ type	FIPSMigrationError	errors.go
 type	FIPSMigrationStage	fips.go
 type	FormatParams	format.go
 type	Header	header_v2.go
+type	IntegrityTarget	key_v2.go
 type	KDFCalibrationError	errors.go
 type	KDFCostError	errors.go
 type	KDFParams	kdf.go

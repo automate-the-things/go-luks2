@@ -597,7 +597,9 @@ func TestVolumeUnlockRefusesAnIntegritySegment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadHeader failed: %v", err)
 	}
-	metadata.Segments["0"].SetUnknownMember("integrity", json.RawMessage(`{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"none"}`))
+	// An authenticated journal is a cryptsetup --integrity mode this package
+	// does not map.
+	metadata.Segments["0"].SetUnknownMember("integrity", json.RawMessage(`{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"hmac(sha256)"}`))
 	hdr.SequenceID++
 	if err := writeHeaderInternal(device, hdr, metadata); err != nil {
 		t.Fatalf("writing the fixture failed: %v", err)

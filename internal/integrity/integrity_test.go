@@ -65,13 +65,13 @@ func TestParseIntegrity(t *testing.T) {
 
 func TestCipherKeySize(t *testing.T) {
 	m, _ := Lookup("aes-xts-plain64", "hmac(sha512)")
-	for size, want := range map[int]int{96: 32, 128: 64} {
+	for size, want := range map[int]int{96: 32, 112: 48, 128: 64} {
 		got, err := m.CipherKeySize(size)
 		if err != nil || got != want {
 			t.Errorf("CipherKeySize(%d) = %d, %v, want %d", size, got, err, want)
 		}
 	}
-	for _, size := range []int{0, 64, 112, 160} {
+	for _, size := range []int{0, 64, 104, 160} {
 		if _, err := m.CipherKeySize(size); !errors.Is(err, errs.ErrInvalidArgument) {
 			t.Errorf("CipherKeySize(%d) = %v, want ErrInvalidArgument", size, err)
 		}
@@ -129,7 +129,7 @@ func TestFromSegment(t *testing.T) {
 		"journal integrity":  {`,"integrity":{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"hmac(sha256)"}}`, 96, device.ErrUnsupported},
 		"unknown tag":        {`,"integrity":{"type":"crc32c","journal_encryption":"none","journal_integrity":"none"}}`, 96, device.ErrUnsupported},
 		"wrong key_size":     {`,"integrity":{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"none","key_size":64}}`, 96, device.ErrUnsupported},
-		"wrong key length":   {`,"integrity":{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"none"}}`, 80, errs.ErrInvalidHeader},
+		"wrong key length":   {`,"integrity":{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"none"}}`, 88, errs.ErrInvalidHeader},
 		"not an object":      {`,"integrity":"hmac(sha256)"}`, 96, errs.ErrInvalidHeader},
 	} {
 		if _, _, _, err := FromSegment(segmentFrom(t, segmentPrefix+tt.raw), tt.size); !errors.Is(err, tt.kind) {
@@ -222,34 +222,28 @@ func TestParseSuperblock(t *testing.T) {
 	}
 }
 
-// TestTables: the dm-integrity and dm-crypt tables are the ones cryptsetup
-// loads for an authenticated segment.
-func TestTables(t *testing.T) {
-	m, _ := Lookup(DefaultEncryption, DefaultIntegrity)
-	sb, _ := ParseSuperblock(superblock(32, 2048, flagFixedPadding, 3))
-
-	format := FormatTable("8:16", 16<<20, m, 4096)
-	if format.Length != 4096 || format.Offset != 16<<20 || format.TagSize != 32 || format.Mode != "J" ||
-		!reflect.DeepEqual(format.Features, []string{"block_size:4096", "fix_padding"}) {
-		t.Errorf("FormatTable = %+v", format)
+// TestFeatures: the dm-integrity parameters are the ones cryptsetup passes
+// to format a device and to map an existing superblock.
+func TestFeatures(t *testing.T) {
+	if got := FormatFeatures(4096); !reflect.DeepEqual(got, []string{"block_size:4096", "fix_padding"}) {
+		t.Errorf("FormatFeatures(4096) = %v", got)
 	}
-
-	integrity := Table("8:16", 16<<20, sb)
-	if integrity.Length != 2048*512 || integrity.Device != "8:16" || integrity.TagSize != 32 ||
-		!reflect.DeepEqual(integrity.Features, []string{"block_size:4096", "fix_padding"}) {
-		t.Errorf("Table = %+v", integrity)
+	sb, _ := ParseSuperblock(superblock(32, 2048, flagFixedPadding, 3))
+	if got := sb.Features(); !reflect.DeepEqual(got, []string{"block_size:4096", "fix_padding"}) {
+		t.Errorf("Features() = %v", got)
 	}
 	sb.Flags = 0
-	if got := Table("8:16", 0, sb).Features; !reflect.DeepEqual(got, []string{"block_size:4096"}) {
-		t.Errorf("Table without fixed padding: features %v", got)
+	sb.BlockSize = 512
+	if got := sb.Features(); !reflect.DeepEqual(got, []string{"block_size:512"}) {
+		t.Errorf("Features() without fixed padding = %v", got)
 	}
+}
 
-	crypt := CryptTable("253:4", sb, m, 7, 4096, ":96:logon:cryptsetup:x")
-	if crypt.Length != 2048*512 || crypt.BackendDevice != "253:4" || crypt.BackendOffset != 0 ||
-		crypt.Encryption != m.KernelCipher || crypt.IVTweak != 7 || crypt.SectorSize != 4096 ||
-		crypt.KeyID != ":96:logon:cryptsetup:x" || len(crypt.Key) != 0 ||
-		!reflect.DeepEqual(crypt.Flags, []string{"integrity:32:aead"}) {
-		t.Errorf("CryptTable = %+v", crypt)
+func TestIsVolumeKeySize(t *testing.T) {
+	for n, want := range map[int]bool{64: true, 80: true, 96: true, 112: true, 128: true, 32: false, 72: false, 160: false} {
+		if got := IsVolumeKeySize(n); got != want {
+			t.Errorf("IsVolumeKeySize(%d) = %v, want %v", n, got, want)
+		}
 	}
 }
 

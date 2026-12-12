@@ -7,6 +7,8 @@ package luks2
 import (
 	"context"
 	"fmt"
+	"io"
+	"slices"
 	"strconv"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -15,7 +17,9 @@ import (
 
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
+	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/integrity"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 	"github.com/jeremyhahn/go-luks2/internal/volkey"
 )
@@ -43,6 +47,22 @@ type Target struct {
 	IVOffset       uint64
 	SectorSize     int
 	Flags          []string
+	// Integrity is set for an authenticated segment: Cipher and Flags are
+	// then the dm-crypt target's over the dm-integrity device Integrity
+	// describes, which maps the backing device from Offset, and Length is
+	// the size dm-integrity provides above its tags.
+	Integrity *IntegrityTarget
+}
+
+// IntegrityTarget is the dm-integrity device under an authenticated
+// segment's dm-crypt target, read from the superblock at the segment offset.
+type IntegrityTarget struct {
+	// Type is the segment's integrity type, e.g. "hmac(sha256)".
+	Type string
+	// TagSize is the per-sector tag dm-integrity keeps for dm-crypt, in bytes.
+	TagSize int
+	// Features are the dm-integrity optional parameters.
+	Features []string
 }
 
 // unlockHeader takes the shared lock, reads the primary header, checks requirements and selects the crypt segment; the caller unlocks the result.
@@ -266,7 +286,7 @@ func (v *Volume) Target(ctx context.Context, key *Key) (*Target, error) {
 		return nil, errAt(op, v.path, &errs.Error{Kind: errs.KindOf(err, errs.ErrInvalidHeader), Detail: "invalid segment sector size", Err: err})
 	}
 
-	return &Target{
+	target := &Target{
 		Major:      major,
 		Minor:      minor,
 		Offset:     backendOffset,
@@ -276,5 +296,51 @@ func (v *Volume) Target(ctx context.Context, key *Key) (*Target, error) {
 		IVOffset:   params.IVTweak,
 		SectorSize: sectorSize,
 		Flags:      params.Flags,
-	}, nil
+	}
+	if err := authenticatedTarget(target, f, segment, key.Size(), v.sys.fipsMode()); err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+	return target, nil
+}
+
+// authenticatedTarget turns target into an authenticated segment's: the
+// dm-crypt target over the dm-integrity device the superblock at the segment
+// offset describes. A segment with no integrity object is left as it is.
+func authenticatedTarget(target *Target, f io.ReaderAt, segment *header.Segment, keySize int, fipsMode fips.Mode) error {
+	mode, cipherKeySize, ok, err := integrity.FromSegment(segment, keySize)
+	if !ok {
+		return nil
+	}
+	if err != nil {
+		return &errs.Error{Kind: errs.KindOf(err, ErrUnsupported), Detail: "map the authenticated segment", Err: err}
+	}
+	if err := mode.RequireFIPS(fipsMode, cipherKeySize); err != nil {
+		return err
+	}
+	raw := make([]byte, integrity.SuperblockSize)
+	if _, err := f.ReadAt(raw, int64(target.Offset)); err != nil {
+		return &errs.Error{Kind: errs.ErrIO, Detail: "read the dm-integrity superblock at the segment offset", Err: err}
+	}
+	sb, err := integrity.ParseSuperblock(raw)
+	if err == nil {
+		err = sb.Check(mode, target.SectorSize)
+	}
+	if err != nil {
+		return err
+	}
+	provided := sb.ProvidedDataSectors * 512
+	if provided > target.Length {
+		return &errs.Error{Kind: errs.ErrInvalidHeader, Detail: fmt.Sprintf(
+			"dm-integrity superblock provides %d bytes, more than the %d bytes of the segment", provided, target.Length)}
+	}
+	features := sb.Features()
+	// Discards pass through dm-integrity only when it allows them too.
+	if slices.Contains(target.Flags, "allow_discards") {
+		features = append(features, "allow_discards")
+	}
+	target.Length = provided
+	target.Cipher = mode.KernelCipher
+	target.Flags = append(slices.Clone(target.Flags), mode.CryptFlag())
+	target.Integrity = &IntegrityTarget{Type: mode.Integrity, TagSize: sb.TagSize, Features: features}
+	return nil
 }

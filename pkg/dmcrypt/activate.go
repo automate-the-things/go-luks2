@@ -87,6 +87,9 @@ func Activate(ctx context.Context, v *luks2.Volume, key *luks2.Key, name string)
 		return nil, errs.At(pkgName, op, "", err)
 	}
 
+	if target.Integrity != nil {
+		return activateAuthenticated(ctx, name, header.UUID(), target, key)
+	}
 	return activateTarget(ctx, name, mappingUUID(header.UUID(), name), target, key)
 }
 
@@ -331,5 +334,9 @@ func Deactivate(ctx context.Context, name string) error {
 	// state behind.
 	removeMappingNodes(ctx, name, info)
 
+	// An authenticated segment's dm-integrity device goes with its mapping.
+	if err := removeSubdevice(ctx, name); err != nil {
+		return errs.At(pkgName, op, "", err)
+	}
 	return nil
 }

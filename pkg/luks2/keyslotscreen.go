@@ -18,6 +18,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/integrity"
 )
 
 // screenKeyslot is the one passphrase-free answer to whether a keyslot can open the volume; unlock and the removal guard both consume it, and the guard may count fewer keyslots than unlock tries, never more.
@@ -112,7 +113,9 @@ func screenKeyslot(id string, keyslot *header.Keyslot, digests map[string]*heade
 			"keyslot %s area encryption %q; the keyslot area transforms this package implements are %s",
 			id, keyslot.Area.Encryption, areacipher.Specs()), Err: ErrKeyslotNotFound}
 	}
-	if err := areacipher.ValidateVolumeKeySize(keyslot.KeySize); err != nil {
+	// An authenticated segment's key is the cipher key followed by the
+	// integrity key; the segment, at activation, checks the pairing.
+	if err := areacipher.ValidateVolumeKeySize(keyslot.KeySize); err != nil && !integrity.IsVolumeKeySize(keyslot.KeySize) {
 		return plan, &errs.Error{Kind: ErrKeyslotNotFound, Detail: fmt.Sprintf("luks2 keyslot %q: declares a volume key size no AES data cipher can use", id), Err: err}
 	}
 	// The area key size is what the KDF derives; missing (0) is refused.
