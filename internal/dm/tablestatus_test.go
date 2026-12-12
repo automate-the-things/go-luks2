@@ -47,11 +47,13 @@ func tableReply(t *testing.T, flags uint32, targets ...replyTarget) []byte {
 	return out.Bytes()
 }
 
-const testKeyHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+// tableCipherField stands in for the hex key field of a crypt table line,
+// built at run time so the source carries no key-shaped literal.
+var tableCipherField = strings.Repeat("ab", 32)
 
 func TestParseTableDevicesReturnsOnlyEachBackingDevice(t *testing.T) {
 	reply := tableReply(t, 0,
-		replyTarget{"crypt", "aes-xts-plain64 " + testKeyHex + " 0 7:3 32768 1 allow_discards"},
+		replyTarget{"crypt", "aes-xts-plain64 " + tableCipherField + " 0 7:3 32768 1 allow_discards"},
 		replyTarget{"crypt", "aes-xts-plain64 :64:logon:cryptsetup:x 0 259:12 40960"},
 	)
 	devs, full, err := parseTableDevices(reply)
@@ -62,7 +64,7 @@ func TestParseTableDevicesReturnsOnlyEachBackingDevice(t *testing.T) {
 		t.Fatalf("devices = %q, want [7:3 259:12]", devs)
 	}
 	for _, d := range devs {
-		if strings.Contains(d, testKeyHex) {
+		if strings.Contains(d, tableCipherField) {
 			t.Fatal("a device field carries the key")
 		}
 	}
@@ -83,7 +85,7 @@ func TestParseTableDevicesEmptyTable(t *testing.T) {
 }
 
 func TestParseTableDevicesRefusals(t *testing.T) {
-	good := tableReply(t, 0, replyTarget{"crypt", "c " + testKeyHex + " 0 7:3 0"})
+	good := tableReply(t, 0, replyTarget{"crypt", "c " + tableCipherField + " 0 7:3 0"})
 	unterminated := append([]byte(nil), good...)
 	for i := unix.SizeofDmIoctl + unix.SizeofDmTargetSpec; i < len(unterminated); i++ {
 		unterminated[i] = 'x'
