@@ -178,7 +178,7 @@ func TestADigestCannotAuthenticateAKeyslotItDoesNotName(t *testing.T) {
 		}
 
 		for _, tc := range []struct{ id, pass string }{{"0", string(passA)}, {"1", string(passB)}} {
-			key, err := unlockKeyslot(context.Background(), path, tc.id, []byte(tc.pass), metadata.Keyslots[tc.id], metadata.Digests, testVolumeSys())
+			key, err := unlockKeyslot(context.Background(), path, tc.id, []byte(tc.pass), metadata.Keyslots[tc.id], metadata.Digests, metadata.Segments, testVolumeSys())
 			if err != nil {
 				t.Fatalf("keyslot %s did not open under its own credential and digest: %v", tc.id, err)
 			}
@@ -204,7 +204,7 @@ func TestADigestCannotAuthenticateAKeyslotItDoesNotName(t *testing.T) {
 			t.Fatalf("ReadHeader after mutation failed: %v", err)
 		}
 
-		key, err := unlockKeyslot(context.Background(), path, "0", passA, mutated.Keyslots["0"], mutated.Digests, testVolumeSys())
+		key, err := unlockKeyslot(context.Background(), path, "0", passA, mutated.Keyslots["0"], mutated.Digests, mutated.Segments, testVolumeSys())
 		if err == nil {
 			mustDestroy(t, key)
 			t.Fatal("keyslot 0 authenticated against a digest the header associates only with keyslot 1")
@@ -221,7 +221,7 @@ func TestADigestCannotAuthenticateAKeyslotItDoesNotName(t *testing.T) {
 
 		// And keyslot 1 is unaffected: the refusal above is scoped to the slot
 		// whose association was removed, not applied to the whole container.
-		key, err = unlockKeyslot(context.Background(), path, "1", passB, mutated.Keyslots["1"], mutated.Digests, testVolumeSys())
+		key, err = unlockKeyslot(context.Background(), path, "1", passB, mutated.Keyslots["1"], mutated.Digests, mutated.Segments, testVolumeSys())
 		if err != nil {
 			t.Fatalf("keyslot 1 stopped opening after keyslot 0 lost its digest: %v", err)
 		}

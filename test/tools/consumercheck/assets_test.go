@@ -134,11 +134,45 @@ func TestParseChecksumLine(t *testing.T) {
 // versionRunner fakes the release binary: it reports out, or fails.
 func versionRunner(out string, fail bool, calls *[]string) execFunc {
 	return func(dir string, combined bool, argv ...string) ([]byte, error) {
-		*calls = append(*calls, strings.Join(argv, " "))
+		call := strings.Join(argv, " ")
+		if target, err := os.Readlink(filepath.Join(dir, argv[0])); err == nil {
+			call += " -> " + target
+		}
+		*calls = append(*calls, call)
 		if fail {
 			return []byte("exec format error"), errors.New("exit status 126")
 		}
 		return []byte(out), nil
+	}
+}
+
+func TestVerifyChecksumsStaysInDir(t *testing.T) {
+	dir := writeAssets(t)
+	outside := filepath.Join(filepath.Dir(dir), "outside-"+filepath.Base(dir))
+	body := []byte("outside")
+	if err := os.WriteFile(outside, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(outside) })
+	sum := sha256.Sum256(body)
+	f, err := os.OpenFile(filepath.Join(dir, checksumsFile), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A plain name, linked out of the assets directory.
+	name := "escape"
+	if err := os.Symlink(outside, filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(hex.EncodeToString(sum[:]) + "  " + name + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	problems, err := verifyChecksums(dir, assetTag)
+	if !errors.Is(err, ErrBadAssets) || len(problems) != 1 || problems[0] != name+": FAILED open or read" {
+		t.Fatalf("verifyChecksums = %q, %v", problems, err)
 	}
 }
 
@@ -157,8 +191,9 @@ func TestCheckAssetsVersion(t *testing.T) {
 			var calls []string
 			var out bytes.Buffer
 			chk := checker{exec: versionRunner(c.out, c.fail, &calls), stdout: &out, goos: "linux", goarch: "amd64"}
-			failures := chk.checkAssets(writeAssets(t), assetTag)
-			if len(calls) != 1 || !strings.HasSuffix(calls[0], releaseBinary(assetTag, "amd64")+" version") || !filepath.IsAbs(strings.Fields(calls[0])[0]) {
+			dir := writeAssets(t)
+			failures := chk.checkAssets(dir, assetTag)
+			if len(calls) != 1 || calls[0] != releaseProgram+" version -> "+filepath.Join(dir, releaseBinary(assetTag, "amd64")) {
 				t.Fatalf("calls = %q", calls)
 			}
 			if c.want == "" {

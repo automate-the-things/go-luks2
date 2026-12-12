@@ -8,6 +8,7 @@ package luks2
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -141,7 +142,7 @@ func TestCraftedKeyslotFieldsAreRefused(t *testing.T) {
 			keyslot := cloneKeyslot(good)
 			tc.mutate(keyslot)
 
-			key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, testVolumeSys())
+			key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, metadata.Segments, testVolumeSys())
 			if err == nil {
 				mustDestroy(t, key)
 				t.Fatal("unlockKeyslot accepted the crafted keyslot")
@@ -201,14 +202,10 @@ func TestValidKeyslotGeometryIsAccepted(t *testing.T) {
 
 // TestKeyslotValidationLeavesOtherKeyslotTypesAlone: a reencrypt keyslot does not make the container unreadable.
 func TestKeyslotValidationLeavesOtherKeyslotTypesAlone(t *testing.T) {
-	reencrypt := &header.Keyslot{
-		Type:    "reencrypt",
-		KeySize: 1,
-		Area: &header.KeyslotArea{
-			Type:   "checksum",
-			Offset: "32768",
-			Size:   "4096",
-		},
+	reencrypt := &header.Keyslot{}
+	if err := json.Unmarshal([]byte(`{"type":"reencrypt","key_size":1,"mode":"reencrypt","direction":"forward",`+
+		`"area":{"type":"checksum","offset":"32768","size":"4096","hash":"sha256","sector_size":4096}}`), reencrypt); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := header.ValidateKeyslot("1", reencrypt); err != nil {
@@ -241,7 +238,7 @@ func TestUnlockKeyslotRefusesAKeyslotTypeItCannotOpen(t *testing.T) {
 		Area:    &header.KeyslotArea{Type: "checksum", Offset: "32768", Size: "4096"},
 	}
 
-	key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), reencrypt, metadata.Digests, testVolumeSys())
+	key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), reencrypt, metadata.Digests, metadata.Segments, testVolumeSys())
 	if err == nil {
 		mustDestroy(t, key)
 		t.Fatal("unlockKeyslot opened a keyslot type it does not implement")

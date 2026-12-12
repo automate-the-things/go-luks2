@@ -423,8 +423,97 @@ func (x *Segment) UnmarshalJSON(data []byte) error {
 		return &MetadataJSONError{Object: metadataObjectSegment, Op: metadataJSONDecode, Err: err}
 	}
 	x.unknown = splitKnown(raw, segmentKnownMembers)
+	x.absent = 0
+	if !segmentTypeCarriesCrypt(x.Type) {
+		for _, m := range segmentOptionalMembers {
+			if _, ok := raw[m.name]; !ok {
+				x.absent |= m.bit
+			}
+		}
+	}
 
 	return nil
+}
+
+// segmentMembers is a set of the segment members a non-crypt segment may or
+// may not carry.
+type segmentMembers uint8
+
+const (
+	segmentMemberIVTweak segmentMembers = 1 << iota
+	segmentMemberEncryption
+	segmentMemberSectorSize
+)
+
+// segmentOptionalMembers names the members of segmentMembers. cryptsetup
+// writes them on a crypt segment only (json_segment_create_crypt); a linear
+// segment carries type, offset, size and flags (json_segment_create_linear).
+var segmentOptionalMembers = []struct {
+	name string
+	bit  segmentMembers
+}{
+	{"iv_tweak", segmentMemberIVTweak},
+	{"encryption", segmentMemberEncryption},
+	{"sector_size", segmentMemberSectorSize},
+}
+
+// segmentTypeCarriesCrypt reports whether a segment type always carries the
+// crypt members, so its encoding never omits them: crypt and the OPAL types.
+func segmentTypeCarriesCrypt(t string) bool {
+	switch t {
+	case "crypt", "hw-opal", "hw-opal-crypt":
+		return true
+	}
+	return false
+}
+
+// dropMembers re-encodes the compact JSON object typed without the members
+// named in drop, keeping the order of the rest.
+func dropMembers(typed []byte, drop segmentMembers, object string) ([]byte, error) {
+	fail := func(err error) ([]byte, error) {
+		return nil, &MetadataJSONError{Object: object, Op: metadataJSONEncode, Err: err}
+	}
+	dec := json.NewDecoder(bytes.NewReader(typed))
+	if _, err := dec.Token(); err != nil {
+		return fail(err)
+	}
+	var out bytes.Buffer
+	out.Grow(len(typed))
+	out.WriteByte('{')
+	first := true
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return fail(err)
+		}
+		name, _ := tok.(string)
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return fail(err)
+		}
+		skip := false
+		for _, m := range segmentOptionalMembers {
+			if m.name == name && drop&m.bit != 0 {
+				skip = true
+			}
+		}
+		if skip {
+			continue
+		}
+		if !first {
+			out.WriteByte(',')
+		}
+		first = false
+		quoted, err := MarshalCanonicalJSON(name)
+		if err != nil {
+			return fail(err)
+		}
+		out.Write(quoted)
+		out.WriteByte(':')
+		out.Write(value)
+	}
+	out.WriteByte('}')
+	return out.Bytes(), nil
 }
 
 // MarshalJSON encodes a segment together with the members it carried in.
@@ -439,6 +528,11 @@ func (x Segment) MarshalJSON() ([]byte, error) {
 	typed, err := MarshalCanonicalJSON(alias(x))
 	if err != nil {
 		return nil, &MetadataJSONError{Object: metadataObjectSegment, Op: metadataJSONEncode, Err: err}
+	}
+	if x.absent != 0 && !segmentTypeCarriesCrypt(x.Type) {
+		if typed, err = dropMembers(typed, x.absent, metadataObjectSegment); err != nil {
+			return nil, err
+		}
 	}
 	return x.unknown.mergeInto(typed, metadataObjectSegment)
 }

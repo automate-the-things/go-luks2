@@ -165,7 +165,11 @@ type addKeyOptionsForTest struct {
 	// ErrPBKDFIterationsTooLow rather than written.
 	PBKDFIterations int
 
-	// No key-size or cipher option: the keyslot key size must equal the volume key length.
+	// KeyslotCipher and KeyslotKeySize (bits) are the keyslot-area cipher and
+	// key size, resolved by resolveKeyslotArea; the keyslot key size itself
+	// is always the volume key length.
+	KeyslotCipher  string
+	KeyslotKeySize int
 }
 
 // KeyslotParams configures AddKeyslot and ChangeKeyslot.
@@ -187,6 +191,17 @@ type KeyslotParams struct {
 	// default KDF, or an inherited Argon2 cost when the container already
 	// has one and the caller named neither a type nor a cost.
 	KDF KDFParams
+
+	// KeyslotCipher is the new keyslot's area cipher spec, as luksAddKey's
+	// --keyslot-cipher; zero: aes-xts-plain64, whatever the volume's other
+	// keyslots use. KeyslotKeySize is its key size in bits, as
+	// --keyslot-key-size; zero: the volume key's length when it keys AES-XTS
+	// (else 512; in FIPS mode 512 also for a 384-bit volume key) for an XTS
+	// area, 256 for an AES-CBC area. FIPS mode takes only AES-XTS at 256 or
+	// 512 bits. ChangeKeyslot ignores both: the rewritten slot keeps its area
+	// cipher.
+	KeyslotCipher  string
+	KeyslotKeySize int
 }
 
 // toAddKeyOptions carries p's KDF choice into the shape addKeyslotWithMasterKey
@@ -207,6 +222,8 @@ func (p KeyslotParams) toAddKeyOptions() *addKeyOptionsForTest {
 		opts.PBKDFIterTime = int(p.KDF.IterTime / time.Millisecond)
 	}
 	opts.PBKDFIterations = p.KDF.Iterations
+	opts.KeyslotCipher = p.KeyslotCipher
+	opts.KeyslotKeySize = p.KeyslotKeySize
 	return opts
 }
 
@@ -442,11 +459,18 @@ func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice,
 
 	// targetSlot is decided here under the lock; every failure returns -1.
 
-	// No template keyslot: the key size comes from the volume key and the area cipher is a constant.
-
-	// The keyslot key size is the volume key's length; the area key is that length for AES-XTS volume keys and AES-256-XTS otherwise, as cryptsetup does.
+	// No template keyslot: the key size comes from the volume key and the area cipher from the caller, aes-xts-plain64 by default, as luksAddKey does.
 	newKeySize := masterKey.Size()
-	areaKeySize := areacipher.WritableAreaKeySize(newKeySize)
+	var areaSpec string
+	var areaBits int
+	if opts != nil {
+		areaSpec, areaBits = opts.KeyslotCipher, opts.KeyslotKeySize
+	}
+	area, err := resolveKeyslotArea(areaSpec, areaBits, newKeySize, dev.sys.fipsMode())
+	if err != nil {
+		return -1, err
+	}
+	areaKeySize := area.keySize
 
 	// Read the container's reserved keyslots area out of its own header rather
 	// than assuming this library's default geometry.
@@ -489,7 +513,7 @@ func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice,
 	defer custody.Release(afData)
 
 	// Encrypt AF-split key material with new passphrase-derived key
-	encryptedKeyMaterial, err := areacipher.Default().WithFIPS(dev.sys.fipsMode()).EncryptEnclave(custody, afData, passphraseKey)
+	encryptedKeyMaterial, err := area.transform.EncryptEnclave(custody, afData, passphraseKey)
 	if err != nil {
 		return -1, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "failed to encrypt key material", Err: err}
 	}
@@ -531,8 +555,8 @@ func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice,
 			KeySize: areaKeySize,
 			Offset:  formatSize(newOffset),
 			Size:    formatSize(alignedSize),
-			// The material is encrypted with areacipher.Default (XTS).
-			Encryption: keyslotAreaEncryption,
+			// The material is encrypted with the resolved keyslot cipher.
+			Encryption: area.spec,
 		},
 		KDF: kdf,
 		AF: &header.AntiForensic{
@@ -624,7 +648,7 @@ func changeKeyWithSys(device string, oldPassphrase, newPassphrase []byte, keyslo
 	}
 
 	// Unlock with old passphrase to get master key
-	masterKey, err := unlockKeyslotFrom(ctx, dev.reader(), slotIDStr, oldPassphrase, targetKeyslot, metadata.Digests, sys)
+	masterKey, err := unlockKeyslotFrom(ctx, dev.reader(), slotIDStr, oldPassphrase, targetKeyslot, metadata.Digests, metadata.Segments, sys)
 	if err != nil {
 		return &errs.Error{Kind: errs.KindOf(err, ErrWrongKey), Detail: fmt.Sprintf("old passphrase does not match keyslot %d", keyslot), Err: err}
 	}
@@ -1018,7 +1042,7 @@ func getMasterKeySlot(ctx context.Context, dev io.ReaderAt, device string, passp
 			if err := checkKeyslotAreaConfinedByMetadata(metadata, id); err != nil {
 				return nil, &errs.Error{Kind: ErrKeyslotNotFound, Detail: fmt.Sprintf("luks2 keyslot %q: declares an area outside keyslot space", id), Err: err}
 			}
-			return unlockKeyslotFrom(ctx, dev, id, passphrase, keyslot, metadata.Digests, sys)
+			return unlockKeyslotFrom(ctx, dev, id, passphrase, keyslot, metadata.Digests, metadata.Segments, sys)
 		}()
 		if err == nil {
 			return masterKey, id, nil
@@ -1034,7 +1058,7 @@ func getMasterKeySlot(ctx context.Context, dev io.ReaderAt, device string, passp
 			continue
 		}
 
-		if keyslotRefusedByFIPS(id, keyslot, metadata.Digests, sys.fipsMode, err) {
+		if keyslotRefusedByFIPS(id, keyslot, metadata.Digests, metadata.Segments, sys.fipsMode, err) {
 			fipsBlocked = append(fipsBlocked, id)
 		} else {
 			otherBlocked = true
@@ -1276,7 +1300,7 @@ func keyslotAreaDisjointFrom(f *os.File, metadata *header.Metadata, id string, a
 		}
 		survivor := metadata.Keyslots[other]
 		// Protect every keyslot holding key material, bound or not.
-		if !keyslotHoldsKeyMaterial(f, other, survivor, metadata.Digests, measureDeviceSize) {
+		if !keyslotHoldsKeyMaterial(f, other, survivor, metadata.Digests, metadata.Segments, measureDeviceSize) {
 			continue
 		}
 
@@ -1407,7 +1431,7 @@ func verifyWrittenKeyslot(ctx context.Context, dev *keyslotDevice, id string, kd
 		return &errs.Error{Kind: ErrWrongKey, Detail: "the header could not be read back to verify keyslot " + id, Err: err}
 	}
 	keyslot := metadata.Keyslots[id]
-	plan, err := screenKeyslot(id, keyslot, metadata.Digests, fips.Probe)
+	plan, err := screenKeyslot(id, keyslot, metadata.Digests, metadata.Segments, fips.Probe)
 	if err != nil {
 		return &errs.Error{Kind: ErrWrongKey, Detail: "keyslot " + id + " as written is not one the unlock path opens", Err: err}
 	}

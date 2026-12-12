@@ -96,7 +96,8 @@ func runGateDraft(t *testing.T, script, fullTier, nightly, draft string) (int, s
 // reads no HOLD_REASON; v1.76 reads PULL (a pull_request run) and
 // INTEGRATION_SEL (preflight's integration_paths), here not a pull request
 // and integration selected; v1.84.0 reads CODE_SEL (preflight's code_paths),
-// here selected.
+// here selected; v1.86.0 reads GO_SEL (preflight's go_paths), here
+// selected, and IT_NONE (no integration shard selected), here false.
 var gateEnvDefaults = map[string]string{
 	"SCHEDULE":        "false",
 	"SCHEDULE_GUARD":  "run",
@@ -106,6 +107,8 @@ var gateEnvDefaults = map[string]string{
 	"PULL":            "false",
 	"INTEGRATION_SEL": "true",
 	"CODE_SEL":        "true",
+	"GO_SEL":          "true",
+	"IT_NONE":         "false",
 	"DIFF_EVENT":      "true",
 	"QUEUE":           "false",
 	"MQ_SKIP":         "",

@@ -89,8 +89,8 @@ func memberOrder(t *testing.T, data []byte) []string {
 // keyslot a standard conformance container actually has. `cryptsetup token
 // import` refuses a token naming a keyslot that does not exist.
 const systemdFIDO2TokenOnKeyslot0 = `{"type":"systemd-fido2","keyslots":["0"],` +
-	`"fido2-credential":"H8Dr2V30mX4ofJ9PCM69PhtnL3abgvQJm/z99FurO9LnG7z4Pd9dlqfilOBwexlvqEe/Nju9bE2O/IJarDVRgw==",` +
-	`"fido2-salt":"0VzT3vYlabI+BXN0Pn1FiYmp66CPmZ3mxKtVeH1ByQs=",` +
+	`"fido2-credential":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",` +
+	`"fido2-salt":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",` +
 	`"fido2-rp":"io.systemd.cryptsetup",` +
 	`"fido2-clientPin-required":true,"fido2-up-required":true,"fido2-uv-required":false}`
 

@@ -9,12 +9,14 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-luks2/internal/clock"
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/integrity"
 	"github.com/jeremyhahn/go-luks2/internal/kdf"
 )
 
@@ -140,7 +142,13 @@ func validateFormatOptionsForTest(opts formatOptionsForTest) error {
 	}
 
 	// Validate key size
-	if opts.KeySize != 0 && opts.KeySize != 256 && opts.KeySize != 512 {
+	if opts.Integrity != "" {
+		// An authenticated segment's key is the cipher key followed by the
+		// integrity key: one of the combined sizes integrity admits.
+		if opts.KeySize%8 != 0 || !slices.Contains(integrity.VolumeKeySizes(), opts.KeySize/8) {
+			return ErrInvalidArgument
+		}
+	} else if opts.KeySize != 0 && opts.KeySize != 256 && opts.KeySize != 512 {
 		return ErrInvalidArgument
 	}
 

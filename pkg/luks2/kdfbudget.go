@@ -53,7 +53,7 @@ func planKeyslotScan(metadata *header.Metadata, order []string) scanPlan {
 		if _, ok := header.CanonicalKeyslotID(id); !ok {
 			continue
 		}
-		kp, err := screenKeyslot(id, keyslot, metadata.Digests, fips.Probe)
+		kp, err := screenKeyslot(id, keyslot, metadata.Digests, metadata.Segments, fips.Probe)
 		if err != nil {
 			continue
 		}
