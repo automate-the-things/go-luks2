@@ -132,11 +132,12 @@
 # takes the content hash from `make -s ci-image-cache-hash
 # IMAGE_FAMILY=toolchain` (ci-image-cache.sh v7's `hash toolchain`).
 # Selection scope: lint only (`make lint GO_LINT_PKGS=...`; unset, lint
-# follows GO_TEST_PKGS, #603). The unit tier (Race: make test-unit and its
+# follows GO_TEST_PKGS, #603). The unit tier (Race: make test-unit-shard,
+# three disjoint race shards whose union is every package, #613, and its
 # coverage legs, read by Integration coverage) is handed no selection in
 # this port, so it runs every package on every event (data unit_selection
 # false). No component, core tag set or integration shard map (the three
-# shards split by count). ci.yml has no schedule trigger (nightly.yml is
+# shards split by measured time, #613). ci.yml has no schedule trigger (nightly.yml is
 # the repository's nightly), so it carries no affected-audit job: the
 # audit could never run here (data schedule false).
 # v1.84.1 (Tenant Agent rollout order): SHELLCHECK 0.10.0 CLEAN. The hold
