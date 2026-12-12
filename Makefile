@@ -223,8 +223,10 @@ unit-race-shards-check: ## Fail unless every package of go list ./... is in exac
 	dup=$$(printf '%s\n' "$$got" | uniq -d); \
 	if [ -n "$$dup" ]; then echo "$(COLOR_RED)in two unit race shards: $$dup$(COLOR_RESET)"; exit 1; fi; \
 	if [ "$$got" != "$$all" ]; then \
-		echo "$(COLOR_RED)the unit race shards do not cover go list ./... exactly:$(COLOR_RESET)"; \
-		diff <(printf '%s\n' "$$all") <(printf '%s\n' "$$got"); exit 1; \
+		echo "$(COLOR_RED)the unit race shards do not cover go list ./... exactly$(COLOR_RESET)"; \
+		echo "in no shard: $$(printf '%s\n' "$$all" | grep -vxF "$$got" || true)"; \
+		echo "not in go list ./...: $$(printf '%s\n' "$$got" | grep -vxF "$$all" || true)"; \
+		exit 1; \
 	fi; \
 	echo "$(COLOR_GREEN)✓ every package is in exactly one unit race shard$(COLOR_RESET)"
 
