@@ -8,9 +8,13 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-luks2/internal/areacipher"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
+
+// unsupportedXTS is an XTS spec the keyslot area does not offer.
+const unsupportedXTS = "serpent-xts-plain64"
 
 // assertCLIKeyslotArea fails the test unless keyslot slot of the volume at
 // path has the area cipher spec and key size keyBytes.
@@ -44,8 +48,8 @@ func TestKeyslotCipherFlagsResolve(t *testing.T) {
 	}{
 		{name: "none given", args: nil},
 		{name: "cbc", args: []string{"--keyslot-cipher", "aes-cbc-essiv:sha256"}, wantSpec: "aes-cbc-essiv:sha256"},
-		{name: "xts 256", args: []string{"--keyslot-cipher", "aes-xts-plain64", "--keyslot-key-size", "256"}, wantSpec: "aes-xts-plain64", wantBits: 256},
-		{name: "unknown cipher", args: []string{"--keyslot-cipher", "serpent-xts-plain64"}, wantErr: true},
+		{name: "xts 256", args: []string{"--keyslot-cipher", areacipher.WriteSpec, "--keyslot-key-size", "256"}, wantSpec: areacipher.WriteSpec, wantBits: 256},
+		{name: "unknown cipher", args: []string{"--keyslot-cipher", unsupportedXTS}, wantErr: true},
 		{name: "empty cipher", args: []string{"--keyslot-cipher", ""}, wantErr: true},
 		{name: "zero size", args: []string{"--keyslot-key-size", "0"}, wantErr: true},
 		{name: "size not bytes", args: []string{"--keyslot-key-size", "250"}, wantErr: true},
@@ -104,7 +108,7 @@ func TestCreateBlockDeviceWritesTheKeyslotCipher(t *testing.T) {
 	}
 
 	e, _, _, _, _ := newTestEnv(bytes.NewBufferString("YES\n" + testPassphrase + "\n"))
-	params := luks2.FormatParams{KDF: fastKDF, KeyslotCipher: "aes-xts-plain64", KeyslotKeySize: 256}
+	params := luks2.FormatParams{KDF: fastKDF, KeyslotCipher: areacipher.WriteSpec, KeyslotKeySize: 256}
 	if err := createBlockDevice(context.Background(), e, path, keySource{}, params, fastTestKDFLabel, false, false); err != nil {
 		t.Fatalf("createBlockDevice: %v", err)
 	}
