@@ -1,0 +1,274 @@
+// Copyright (c) 2025 Jeremy Hahn
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package luks2
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
+)
+
+// liveCall is one call an online run made on its mapping.
+type liveCall struct {
+	op   string // "suspend" or "reload"
+	done uint64 // the reload's done offset
+}
+
+func (c liveCall) String() string {
+	if c.op == "reload" {
+		return fmt.Sprintf("reload(%d)", c.done)
+	}
+	return c.op
+}
+
+// fakeLive is a reencryptlive driver whose mapping records its calls and
+// fails a suspend or reload on demand.
+type fakeLive struct {
+	name       string
+	opened     int
+	layout     reencryptlive.Layout
+	calls      []liveCall
+	suspendErr error
+	reloadErr  error
+}
+
+func (f *fakeLive) Suspend(context.Context) error {
+	f.calls = append(f.calls, liveCall{op: "suspend"})
+	return f.suspendErr
+}
+
+func (f *fakeLive) Reload(_ context.Context, done uint64) error {
+	f.calls = append(f.calls, liveCall{op: "reload", done: done})
+	return f.reloadErr
+}
+
+// install makes f the online driver for the test.
+func (f *fakeLive) install(t *testing.T) {
+	t.Helper()
+	prev := reencryptlive.SetDriver(func(_ context.Context, name, _ string, l reencryptlive.Layout) (reencryptlive.Mapping, error) {
+		f.opened++
+		f.name, f.layout = name, l
+		return f, nil
+	})
+	t.Cleanup(func() { reencryptlive.SetDriver(prev) })
+}
+
+// onlineSys is sys with blockDeviceOf passing the file image as a block
+// device, as an online run needs one.
+func onlineSys(sys volumeSys) volumeSys {
+	sys.blockDeviceOf = func(*os.File) (uint64, error) { return 0x0703, nil }
+	return sys
+}
+
+// checkZoneCalls checks calls is a suspend and a reload of start (every
+// online run first reloads the mapping at the header's progress), then per
+// zone a suspend and a reload of the zone's end, in order, up to total.
+func checkZoneCalls(t *testing.T, calls []liveCall, start, zone, total uint64) {
+	t.Helper()
+	want := []liveCall{{op: "suspend"}, {op: "reload", done: start}}
+	for off := start; off < total; off += zone {
+		want = append(want, liveCall{op: "suspend"}, liveCall{op: "reload", done: min(off+zone, total)})
+	}
+	if fmt.Sprint(calls) != fmt.Sprint(want) {
+		t.Fatalf("mapping calls = %v, want %v", calls, want)
+	}
+}
+
+func TestReencryptOnlineSuspendsAndReloadsEachZone(t *testing.T) {
+	f := rotFixture(t, 512)
+	live := &fakeLive{}
+	live.install(t)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	var total uint64
+	nk, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{
+		Keyslots: rotSlot0(t),
+		Mapping:  "vol",
+		Progress: func(p ReencryptProgress) { total = p.Total },
+	})
+	if err != nil {
+		t.Fatalf("Reencrypt online: %v", err)
+	}
+	defer nk.Destroy()
+	rotCheck(t, f, rotKeyBytes(t, nk), conformancePassphrase)
+	if live.opened != 1 || live.name != "vol" || live.layout.Major != 7 || live.layout.Minor != 3 {
+		t.Fatalf("driver opened %d times, name %q, device %d:%d", live.opened, live.name, live.layout.Major, live.layout.Minor)
+	}
+	if total == 0 {
+		t.Fatal("no progress reported")
+	}
+	checkZoneCalls(t, live.calls, 0, f.zone, total)
+}
+
+// A failure before the zone's data write leaves the medium as the old
+// table maps it: the mapping is reloaded with the table for the zone's start.
+func TestReencryptOnlineFailureBeforeTheDataWriteReloadsBefore(t *testing.T) {
+	for _, tc := range []struct{ res, op string }{
+		{ReencryptResilienceJournal, "write the hot zone header"},
+		{ReencryptResilienceNone, "write the hot zone data"},
+	} {
+		t.Run(tc.res, func(t *testing.T) {
+			f := rotFixture(t, 512)
+			live := &fakeLive{}
+			live.install(t)
+			const n = 2
+			v := rotOpen(t, f.path, onlineSys(crashSys(tc.op, n)))
+			_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: tc.res, Keyslots: rotSlot0(t), Mapping: "vol"})
+			if !errors.Is(err, errReencTestCrash) {
+				t.Fatalf("Reencrypt: %v, want the injected crash", err)
+			}
+			if strings.Contains(err.Error(), "left suspended") {
+				t.Fatalf("a failure before the data write reports the mapping suspended: %v", err)
+			}
+			calls := live.calls
+			if len(calls) < 2 {
+				t.Fatalf("mapping calls = %v", calls)
+			}
+			last := calls[len(calls)-2:]
+			if last[0].op != "suspend" || last[1] != (liveCall{op: "reload", done: n * f.zone}) {
+				t.Fatalf("mapping calls end %v, want suspend, reload(%d)", last, n*f.zone)
+			}
+			checkZoneCalls(t, calls[:len(calls)-2], 0, f.zone, n*f.zone)
+		})
+	}
+}
+
+// A failure after the zone's data write leaves the mapping suspended: no
+// reload follows the last suspend, and the error says so.
+func TestReencryptOnlineFailureAfterTheDataWriteStaysSuspended(t *testing.T) {
+	f := rotFixture(t, 512)
+	live := &fakeLive{}
+	live.install(t)
+	const n = 1
+	v := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", n)))
+	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceJournal, Keyslots: rotSlot0(t), Mapping: "vol"})
+	if !errors.Is(err, errReencTestCrash) {
+		t.Fatalf("Reencrypt: %v, want the injected crash", err)
+	}
+	if !strings.Contains(err.Error(), "left suspended") {
+		t.Fatalf("the error does not say the mapping is left suspended: %v", err)
+	}
+	calls := live.calls
+	if len(calls) == 0 || calls[len(calls)-1].op != "suspend" {
+		t.Fatalf("mapping calls = %v, want a final suspend with no reload after it", calls)
+	}
+	checkZoneCalls(t, calls[:len(calls)-1], 0, f.zone, n*f.zone)
+}
+
+// A reload failure is reported, and no zone runs after it.
+func TestReencryptOnlineReloadFailure(t *testing.T) {
+	f := rotFixture(t, 512)
+	live := &fakeLive{reloadErr: errors.New("reload failed")}
+	live.install(t)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	if err == nil || !strings.Contains(err.Error(), "reload the mapping") {
+		t.Fatalf("Reencrypt with a failing reload: %v", err)
+	}
+	if len(live.calls) != 2 {
+		t.Fatalf("mapping calls = %v, want one suspend and one reload", live.calls)
+	}
+}
+
+// A suspend failure stops the run before the zone is touched.
+func TestReencryptOnlineSuspendFailure(t *testing.T) {
+	f := rotFixture(t, 512)
+	live := &fakeLive{suspendErr: errors.New("suspend failed")}
+	live.install(t)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	if err == nil || !strings.Contains(err.Error(), "suspend the mapping") {
+		t.Fatalf("Reencrypt with a failing suspend: %v", err)
+	}
+	if len(live.calls) != 1 {
+		t.Fatalf("mapping calls = %v, want the one failed suspend", live.calls)
+	}
+}
+
+// An online resume first reloads the mapping at the header's recorded
+// progress (recovering a hot zone first), then runs the remaining zones.
+func TestResumeReencryptOnlineReloadsTheRecordedProgressFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name, res, op string
+		// resumeAt is the done offset the resume reloads first, in zones.
+		resumeAt uint64
+	}{
+		// A crash after the data write and before the post-zone header
+		// leaves zone 1 the header's hot zone: recovered, then reloaded at its end.
+		{"in a hot zone", ReencryptResilienceJournal, "write the post-zone header", 2},
+		// A crash before the hot zone header leaves no hot zone: the
+		// mapping is reloaded where the last post-zone header left it.
+		{"not in a hot zone", ReencryptResilienceJournal, "write the hot zone header", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := rotFixture(t, 512)
+			crash := &fakeLive{}
+			crash.install(t)
+			v := rotOpen(t, f.path, onlineSys(crashSys(tc.op, 1)))
+			if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: tc.res, Keyslots: rotSlot0(t), Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+				t.Fatalf("Reencrypt: %v, want the injected crash", err)
+			}
+			_, m, err := readHeaderForTest(f.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, in, err := m.ReencryptState(); err != nil || !in {
+				t.Fatalf("the crashed header is not in reencryption (%v)", err)
+			}
+
+			live := &fakeLive{}
+			live.install(t)
+			v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
+			var total uint64
+			nk, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{
+				Mapping:  "vol",
+				Progress: func(p ReencryptProgress) { total = p.Total },
+			})
+			if err != nil {
+				t.Fatalf("ResumeReencrypt online: %v", err)
+			}
+			defer nk.Destroy()
+			rotCheck(t, f, rotKeyBytes(t, nk), conformancePassphrase)
+			first := tc.resumeAt * f.zone
+			if len(live.calls) < 2 || live.calls[0].op != "suspend" || live.calls[1] != (liveCall{op: "reload", done: first}) {
+				t.Fatalf("resume mapping calls = %v, want suspend, reload(%d) first", live.calls, first)
+			}
+			checkZoneCalls(t, live.calls, first, f.zone, total)
+		})
+	}
+}
+
+// With no online driver linked in, an online rotation is unsupported.
+func TestReencryptOnlineWithoutADriver(t *testing.T) {
+	prev := reencryptlive.SetDriver(nil)
+	t.Cleanup(func() { reencryptlive.SetDriver(prev) })
+	f := rotFixture(t, 512)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Reencrypt online without a driver: %v, want ErrUnsupported", err)
+	}
+	v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("ResumeReencrypt online without a driver: %v, want ErrUnsupported", err)
+	}
+}
+
+// An online run needs a block device: a file that is not one is refused.
+func TestReencryptOnlineNeedsABlockDevice(t *testing.T) {
+	f := rotFixture(t, 512)
+	live := &fakeLive{}
+	live.install(t)
+	sys := reencTestSys()
+	sys.blockDeviceOf = func(*os.File) (uint64, error) { return 0, errors.New("not a block device") }
+	v := rotOpen(t, f.path, sys)
+	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); err == nil || live.opened != 0 {
+		t.Fatalf("Reencrypt online of a regular file: %v (driver opened %d times)", err, live.opened)
+	}
+}
