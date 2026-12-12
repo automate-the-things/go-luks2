@@ -4727,7 +4727,7 @@ jobs:
   # `if:`); v1.24: on a docs-only PR its steps skip, as the image job's unit
   # runs do.
   test-race:
-    name: Race (${{ matrix.shard }})   # CUSTOMIZE (go-luks2, #613): one leg per unit race shard
+    name: Race   # CUSTOMIZE (go-luks2, #613): the matrix names each leg "Race (1)" to "Race (3)"
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0: the run's one toolchain image
     # CUSTOMIZE (go-luks2, #613): the unit tier in three disjoint race shards
