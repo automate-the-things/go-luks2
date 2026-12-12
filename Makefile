@@ -200,7 +200,9 @@ test-unit-norace: ## Run the unit tests with coverage but without -race (CI's PR
 # The unit tier in three race shards, CI's Race matrix (RACE_SHARD=1, 2 or 3), split by measured -race
 # time (#613): shard 1 is ./pkg/luks2 alone (the long pole), shard 2 the build and CI plumbing tests,
 # shard 3 every other package of `go list ./...`, so a new package always lands in a shard.
-# unit-race-shards-check fails when a package is in no shard or in two.
+# unit-race-shards-check fails when a package is in no shard or in two. test-unit-shard gates each
+# shard's packages against their own lines of COVERAGE_FLOORS (unchanged floors; covergate refuses a
+# floor for a package it is not handed) and fails when a floor names a package go list ./... lacks.
 UNIT_RACE_SHARD1=./pkg/luks2
 UNIT_RACE_SHARD2=./test/ci/... ./test/makefile/... ./test/tools/...
 UNIT_RACE_SHARDS=1 2 3
@@ -237,8 +239,18 @@ test-unit-shard: ## Run unit race shard RACE_SHARD (1, 2 or 3): test-unit and co
 	test -n "$$pkgs" || { echo "$(COLOR_RED)unit race shard $(RACE_SHARD) names no package$(COLOR_RESET)"; exit 1; }; \
 	pkgs=$$(printf '%s ' $$pkgs); \
 	echo "$(COLOR_BOLD)Unit race shard $(RACE_SHARD): $$pkgs$(COLOR_RESET)"; \
-	$(MAKE) --no-print-directory test-unit GO_TEST_PKGS="$$pkgs" && \
-	$(MAKE) --no-print-directory coverage-gate GO_TEST_PKGS="$$pkgs"
+	$(MAKE) --no-print-directory test-unit GO_TEST_PKGS="$$pkgs" || exit 1; \
+	all=$$($(GO) list ./...) || exit 1; \
+	stale=$$(awk '!/^#/ && NF {print $$1}' $(COVERAGE_FLOORS) | sort -u | grep -vxF "$$all" || true); \
+	test -z "$$stale" || { echo "$(COLOR_RED)$(COVERAGE_FLOORS) names a package go list ./... does not: $$stale$(COLOR_RESET)"; exit 1; }; \
+	floors=$$(mktemp) && sel=$$(mktemp) || exit 1; trap 'rm -f "$$floors" "$$sel"' EXIT; \
+	printf '%s\n' $$pkgs > "$$sel"; \
+	awk 'NR==FNR {want[$$1]=1; next} /^#/ || !NF || ($$1 in want)' "$$sel" $(COVERAGE_FLOORS) > "$$floors" || exit 1; \
+	legs=; for leg in $(COVERAGE_UNIT_LEGS); do \
+		if [ "$$(wc -l < "$$leg")" -gt 1 ]; then legs="$$legs $$leg"; fi; \
+	done; \
+	test -n "$$legs" || { echo "$(COLOR_RED)unit race shard $(RACE_SHARD) wrote no coverage$(COLOR_RESET)"; exit 1; }; \
+	$(MAKE) --no-print-directory coverage-gate GO_TEST_PKGS="$$pkgs" COVERAGE_FLOORS="$$floors" COVERAGE_UNIT_LEGS="$$legs"
 
 # Releasability gate over the git index: no internal address, hostname or owner path in a tracked file.
 releasability: ## Run the public-releasability gate over the tracked tree (needs a git checkout)

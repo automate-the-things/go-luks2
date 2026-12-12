@@ -75,10 +75,14 @@ func resolveGo(t *testing.T) string {
 // MAKEFLAGS carries the parent's command-line overrides, so a probe that
 // inherited it would run with, say, `make GOPATH=/tmp/x test-unit`'s GOPATH
 // forced over the environment the test built for it. Every probe environment
-// drops them: each child make here is a fresh, top-level invocation.
+// drops them: each child make here is a fresh, top-level invocation. Make
+// also exports a command-line variable into its recipes' environment, so
+// `make test-unit-shard` (GO_TEST_PKGS=<the shard>, #613) would hand its
+// selection to every probe; the package selections are dropped too.
 var inheritedMakeVars = []string{
 	"MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKELEVEL",
 	"MAKEFILES", "MAKE_TERMOUT", "MAKE_TERMERR",
+	"GO_TEST_PKGS", "GO_LINT_PKGS",
 }
 
 // environ returns the current environment with every name in drop, and every
