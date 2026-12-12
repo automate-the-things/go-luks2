@@ -50,7 +50,33 @@ func openLive(_ context.Context, name, headerUUID string, l reencryptlive.Layout
 		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrInvalidArgument,
 			Detail: fmt.Sprintf("the mapping %q is not this volume's: its device-mapper UUID is %q", name, info.UUID)})
 	}
+	if err := checkLiveDevice(name, l); err != nil {
+		return nil, errs.At(pkgName, op, "", err)
+	}
 	return &liveMapping{name: name, uuid: uuid, layout: l}, nil
+}
+
+// checkLiveDevice refuses a mapping whose live table is not, in every
+// target, a mapping of the device being re-encrypted: a mapping carrying
+// this volume's UUID over another device (a stale table, a copy of the
+// volume) must not be suspended and reloaded onto this one.
+func checkLiveDevice(name string, l reencryptlive.Layout) error {
+	devices, err := sys.tableDevices(name)
+	if err != nil {
+		return &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "read the mapping's live table", Err: err}
+	}
+	want := fmt.Sprintf("%d:%d", l.Major, l.Minor)
+	if len(devices) == 0 {
+		return &errs.Error{Kind: errs.ErrInvalidArgument,
+			Detail: fmt.Sprintf("the mapping %q has an empty live table, not a mapping of device %s", name, want)}
+	}
+	for _, d := range devices {
+		if d != want {
+			return &errs.Error{Kind: errs.ErrInvalidArgument,
+				Detail: fmt.Sprintf("the mapping %q maps device %s, not device %s being re-encrypted", name, d, want)}
+		}
+	}
+	return nil
 }
 
 // Suspend suspends the mapping; the kernel flushes the I/O in flight first.

@@ -33,6 +33,10 @@ type fakeDeviceMapper struct {
 	suspendErr error
 	// suspended records each name handed to suspend.
 	suspended []string
+	// tableDevs is the backing device list tableDevices reports per name;
+	// tableErr fails it.
+	tableDevs map[string][]string
+	tableErr  error
 	resumeErr error
 	nodeErr   error
 	readyErr  error
@@ -117,6 +121,12 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 			f.onLoad(name, f.targets[name], tables)
 		}
 		return f.loadErr
+	}
+	sys.tableDevices = func(name string) ([]string, error) {
+		if f.tableErr != nil {
+			return nil, f.tableErr
+		}
+		return f.tableDevs[name], nil
 	}
 	sys.suspend = func(name string) error {
 		f.suspended = append(f.suspended, name)

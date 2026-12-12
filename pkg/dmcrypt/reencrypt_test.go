@@ -5,6 +5,7 @@ package dmcrypt
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	devmapper "github.com/anatol/devmapper.go"
@@ -40,6 +41,7 @@ func liveFakes(t *testing.T, name string) (*fakeDeviceMapper, *fakeKeyring) {
 	t.Helper()
 	f := newFakeDeviceMapper()
 	f.targets[name] = mappingUUID(liveHeaderUUID, name)
+	f.tableDevs = map[string][]string{name: {"7:3"}} // liveLayout's device
 	f.install(t)
 	k := &fakeKeyring{}
 	k.install(t)
@@ -140,5 +142,46 @@ func TestOnlineRotationRefusals(t *testing.T) {
 	f.loadErr, f.resumeErr = nil, errors.New("resume failed")
 	if err := m.Reload(ctx, 0); err == nil {
 		t.Fatal("Reload hid a resume failure")
+	}
+}
+
+// A mapping that carries this volume's UUID but whose live table maps
+// another device is refused before any suspend or load; a table on the
+// device being re-encrypted opens.
+func TestOnlineRotationRefusesALiveTableOnAnotherDevice(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	l := liveLayout(t)
+	for name, devs := range map[string][]string{
+		"another device":            {"7:4"},
+		"one target elsewhere":      {"7:3", "8:1"},
+		"an empty table":            nil,
+		"another major, same minor": {"8:3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.tableDevs["vol"] = devs
+			m, err := openLive(ctx, "vol", liveHeaderUUID, l)
+			if !errors.Is(err, errs.ErrInvalidArgument) || m != nil {
+				t.Fatalf("openLive over %v = %v, %v; want ErrInvalidArgument", devs, m, err)
+			}
+			if len(devs) > 0 && !strings.Contains(err.Error(), "7:3") {
+				t.Fatalf("the refusal does not name the device being re-encrypted: %v", err)
+			}
+			if len(f.suspended) != 0 || len(f.loaded) != 0 {
+				t.Fatalf("a refused mapping saw %d suspends and %d loads", len(f.suspended), len(f.loaded))
+			}
+		})
+	}
+	f.tableDevs["vol"] = []string{"7:3"}
+	f.tableErr = errors.New("table status failed")
+	if _, err := openLive(ctx, "vol", liveHeaderUUID, l); err == nil {
+		t.Fatal("openLive hid a table status failure")
+	}
+	f.tableErr = nil
+	if _, err := openLive(ctx, "vol", liveHeaderUUID, l); err != nil {
+		t.Fatalf("openLive over the matching device: %v", err)
+	}
+	if len(f.suspended) != 0 || len(f.loaded) != 0 {
+		t.Fatalf("openLive itself suspended %d / loaded %d", len(f.suspended), len(f.loaded))
 	}
 }
