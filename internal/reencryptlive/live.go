@@ -101,6 +101,11 @@ type Target struct {
 	// runtime option of the mounted volume.
 	Old, New Crypt
 	Flags    []string
+	// Resume reports the recovery of an interrupted run, the only check
+	// that may find the mapping suspended (the run left it so). A fresh
+	// start refuses a suspended mapping: the suspension is an
+	// administrator's, and the run's first reload would release it.
+	Resume bool
 }
 
 // Crypt is a side's dm-crypt parameters, without its key.
