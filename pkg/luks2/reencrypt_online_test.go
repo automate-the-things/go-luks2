@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 )
 
@@ -510,7 +511,56 @@ func TestResumeReencryptOnlineReloadsTheRecordedProgressFirst(t *testing.T) {
 				t.Fatalf("resume mapping calls = %v, want suspend, reload(%d) first", live.calls, first)
 			}
 			checkZoneCalls(t, live.calls, first, f.zone, total)
+			if crash.layout.Resume || !live.layout.Resume {
+				t.Fatalf("layout Resume: fresh run %v, resume %v; want false, true", crash.layout.Resume, live.layout.Resume)
+			}
 		})
+	}
+}
+
+// TestReencryptChecksumGeometryRefusesAPartialFinalBlock: an imported run
+// with 512-byte encryption sectors, 4096-byte checksum blocks and data
+// ending 512 bytes into its last block is refused before the run writes:
+// its last zone could be neither checkpointed nor recovered.
+func TestReencryptChecksumGeometryRefusesAPartialFinalBlock(t *testing.T) {
+	if err := reencryptChecksumGeometry(ReencryptResilienceChecksum, 4096, 8*4096+512); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("a partial final checksum block: %v, want ErrUnsupported", err)
+	}
+	if err := reencryptChecksumGeometry(ReencryptResilienceChecksum, 4096, 8*4096); err != nil {
+		t.Fatalf("whole checksum blocks: %v", err)
+	}
+	if err := reencryptChecksumGeometry(ReencryptResilienceJournal, 4096, 8*4096+512); err != nil {
+		t.Fatalf("journal over any length: %v", err)
+	}
+}
+
+// TestReencryptCheckProgressRefusesInconsistentExtents: a done prefix past
+// the data or inside a sector, or a hot zone that does not follow it within
+// the data, is refused before any table goes live.
+func TestReencryptCheckProgressRefusesInconsistentExtents(t *testing.T) {
+	r := &reencryptRunner{dataSize: 1 << 20, old: reencryptSide{sectorBytes: 512}, new: reencryptSide{sectorBytes: 4096}}
+	zone := func(off, n uint64) header.ReencryptProgress {
+		return header.ReencryptProgress{InHotzone: true, Hotzone: header.ReencryptRange{Offset: off, Length: n}}
+	}
+	for _, tc := range []struct {
+		name   string
+		prog   header.ReencryptProgress
+		offset uint64
+		ok     bool
+	}{
+		{"between zones", header.ReencryptProgress{}, 64 << 10, true},
+		{"complete", header.ReencryptProgress{}, 1 << 20, true},
+		{"past the data", header.ReencryptProgress{}, 2 << 20, false},
+		{"inside a sector", header.ReencryptProgress{}, 4096 + 512, false},
+		{"hot zone", zone(64<<10, 64<<10), 64 << 10, true},
+		{"hot zone elsewhere", zone(128<<10, 64<<10), 64 << 10, false},
+		{"hot zone past the data", zone(64<<10, 1<<20), 64 << 10, false},
+		{"empty hot zone", zone(64<<10, 0), 64 << 10, false},
+	} {
+		err := r.checkProgress(tc.prog, tc.offset)
+		if tc.ok != (err == nil) || (err != nil && !errors.Is(err, ErrInvalidHeader)) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
 	}
 }
 

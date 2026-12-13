@@ -90,10 +90,17 @@ func TestOnlineRotationReloadTables(t *testing.T) {
 			{Start: 0, Length: 1 << 20, BackendOffset: 16 << 20, Encryption: "aes-cbc-essiv:sha256"},
 			{Start: 1 << 20, Length: 7 << 20, BackendOffset: 17 << 20, Encryption: "aes-xts-plain64", IVTweak: 2048},
 		}},
-		// A final zone past the mapped length (a tail short of a sector) maps all of it new.
-		{9 << 20, []devmapper.CryptTable{{Start: 0, Length: 8 << 20, BackendOffset: 16 << 20, Encryption: "aes-cbc-essiv:sha256"}}},
+		{8 << 20, []devmapper.CryptTable{{Start: 0, Length: 8 << 20, BackendOffset: 16 << 20, Encryption: "aes-cbc-essiv:sha256"}}},
 	} {
 		f.loaded = nil
+		// The keys go to the private session ring the load joins, a new
+		// serial on every load: that ring, not the process's, must hold
+		// them during the load and be empty after it.
+		loadRing, during := 0, 0
+		f.onLoad = func(string, string, []devmapper.Table) {
+			loadRing = k.session
+			during = k.linkedKeys(loadRing)
+		}
 		if err := m.Reload(context.Background(), tc.done); err != nil {
 			t.Fatalf("Reload(%d): %v", tc.done, err)
 		}
@@ -108,8 +115,57 @@ func TestOnlineRotationReloadTables(t *testing.T) {
 				t.Fatalf("Reload(%d) target %d = %+v, want %+v", tc.done, i, got, w)
 			}
 		}
-		if n := k.linkedKeys(memorySessionRing); n != 0 {
-			t.Fatalf("Reload(%d) left %d keys in the keyring", tc.done, n)
+		if loadRing == 0 || loadRing == memorySessionRing || during != len(tc.want) {
+			t.Fatalf("Reload(%d) loaded from ring %#x holding %d keys, want a private ring holding %d", tc.done, loadRing, during, len(tc.want))
+		}
+		if n := k.linkedKeys(loadRing); n != 0 {
+			t.Fatalf("Reload(%d) left %d keys in the ring of the load", tc.done, n)
+		}
+	}
+	f.onLoad = nil
+}
+
+// TestOnlineRotationReloadReleasesKeysOnAFailedLoad: a refused table load
+// still unlinks both keys from the private ring that held them.
+func TestOnlineRotationReloadReleasesKeysOnAFailedLoad(t *testing.T) {
+	f, k := liveFakes(t, "vol")
+	m, err := openLive(context.Background(), "vol", liveHeaderUUID, liveLayout(t))
+	if err != nil {
+		t.Fatalf("openLive: %v", err)
+	}
+	loadRing, during := 0, 0
+	f.onLoad = func(string, string, []devmapper.Table) {
+		loadRing = k.session
+		during = k.linkedKeys(loadRing)
+	}
+	f.loadErr = errors.New("load refused")
+	if err := m.Reload(context.Background(), 1<<20); err == nil {
+		t.Fatal("Reload with a refused load succeeded")
+	}
+	if loadRing == 0 || loadRing == memorySessionRing || during != 2 {
+		t.Fatalf("the load used ring %#x holding %d keys, want a private ring holding 2", loadRing, during)
+	}
+	if n := k.linkedKeys(loadRing); n != 0 {
+		t.Fatalf("a failed load left %d keys in the ring of the load", n)
+	}
+}
+
+// TestOnlineRotationReloadRefusesAnOutOfRangeBoundary: a prefix past the
+// mapped length, or inside a sector, is refused before any table loads or
+// the mapping resumes; it is never clamped to an all-new table.
+func TestOnlineRotationReloadRefusesAnOutOfRangeBoundary(t *testing.T) {
+	f, _ := liveFakes(t, "vol")
+	m, err := openLive(context.Background(), "vol", liveHeaderUUID, liveLayout(t))
+	if err != nil {
+		t.Fatalf("openLive: %v", err)
+	}
+	for _, done := range []uint64{9 << 20, 8<<20 + 512, 1000} {
+		f.loaded, f.resumed = nil, nil
+		if err := m.Reload(context.Background(), done); !errors.Is(err, errs.ErrInvalidArgument) {
+			t.Fatalf("Reload(%d): %v, want ErrInvalidArgument", done, err)
+		}
+		if len(f.loaded) != 0 || len(f.resumed) != 0 {
+			t.Fatalf("Reload(%d) loaded %d targets and resumed %v", done, len(f.loaded), f.resumed)
 		}
 	}
 }
@@ -436,7 +492,9 @@ func TestOnlineRotationKeepsAnInterruptedRunSuspended(t *testing.T) {
 		for _, pre := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/presuspended=%v", fail, pre), func(t *testing.T) {
 				f, _ := liveFakes(t, "vol")
-				m, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t))
+				l := liveLayout(t)
+				l.Resume = pre
+				m, err := openLive(ctx, "vol", liveHeaderUUID, l)
 				if err != nil {
 					t.Fatalf("openLive: %v", err)
 				}
@@ -540,6 +598,150 @@ func TestOnlineRotationRefusalNeverActivatesATableLoadedMeanwhile(t *testing.T) 
 	if len(f.resumed) != 0 {
 		t.Fatalf("resumed %v, activating a table the rotation did not load", f.resumed)
 	}
+}
+
+// livePendingTable is the table a reload of liveLayout loads for done bytes,
+// as the inactive slot reports it after the process died before the resume.
+func livePendingTable(t *testing.T, done uint64) dmpkg.LiveTable {
+	t.Helper()
+	l := liveLayout(t)
+	base := l.Offset / 512
+	var tg []dmpkg.LiveTarget
+	if done > 0 {
+		tg = append(tg, dmpkg.LiveTarget{Start: 0, Length: done / 512, Device: "7:3", Offset: base,
+			Cipher: l.New.Cipher, IVOffset: 0, Options: []string{"allow_discards"}})
+	}
+	if done < l.Length {
+		tg = append(tg, dmpkg.LiveTarget{Start: done / 512, Length: (l.Length - done) / 512, Device: "7:3", Offset: base + done/512,
+			Cipher: l.Old.Cipher, IVOffset: done / 512, Options: []string{"allow_discards"}})
+	}
+	return dmpkg.LiveTable{Devices: []string{"7:3"}, Targets: tg, Sectors: l.Length / 512}
+}
+
+// TestOnlineRotationRecoveryDiscardsItsOwnPendingTable: the process died
+// between DM_TABLE_LOAD and the resume, so the mapping is suspended with
+// the run's own table pending. The recovery recognises that table, discards
+// it, and reloads and resumes the mapping; a fresh start still refuses it.
+func TestOnlineRotationRecoveryDiscardsItsOwnPendingTable(t *testing.T) {
+	ctx := context.Background()
+	for _, done := range []uint64{1 << 20, 8 << 20} {
+		f, _ := liveFakes(t, "vol")
+		f.infoFlags = map[string]uint32{"vol": unix.DM_SUSPEND_FLAG | unix.DM_INACTIVE_PRESENT_FLAG}
+		f.inactive = map[string]dmpkg.LiveTable{"vol": livePendingTable(t, done)}
+		fresh := liveLayout(t)
+		if _, err := openLive(ctx, "vol", liveHeaderUUID, fresh); !errors.Is(err, ErrBusy) {
+			t.Fatalf("a fresh start over a pending table: %v, want ErrBusy", err)
+		}
+		if len(f.cleared) != 0 {
+			t.Fatal("a fresh start discarded a pending table")
+		}
+		recovery := fresh
+		recovery.Resume = true
+		if err := checkLive(ctx, "vol", liveHeaderUUID, layoutTarget(recovery)); err != nil {
+			t.Fatalf("checkLive of the run's own pending table on a recovery: %v", err)
+		}
+		if len(f.cleared) != 0 {
+			t.Fatal("the checker discarded the pending table")
+		}
+		m, err := openLive(ctx, "vol", liveHeaderUUID, recovery)
+		if err != nil {
+			t.Fatalf("openLive on a recovery over the run's own pending table: %v", err)
+		}
+		if len(f.cleared) != 1 || f.infoFlags["vol"]&unix.DM_INACTIVE_PRESENT_FLAG != 0 {
+			t.Fatalf("cleared %v; the pending table must be discarded", f.cleared)
+		}
+		if err := m.Suspend(ctx); err != nil {
+			t.Fatalf("Suspend of the mapping the interrupted run left suspended: %v", err)
+		}
+		if err := m.Reload(ctx, done); err != nil {
+			t.Fatalf("Reload: %v", err)
+		}
+		if len(f.resumed) != 1 {
+			t.Fatalf("resumed %v, want the recovered mapping resumed once", f.resumed)
+		}
+		if err := m.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestOnlineRotationRecoveryRefusesAForeignPendingTable: on a recovery, a
+// pending table of any shape a reload of the run does not write is refused
+// and left in place.
+func TestOnlineRotationRecoveryRefusesAForeignPendingTable(t *testing.T) {
+	ctx := context.Background()
+	for name, mutate := range map[string]func(*dmpkg.LiveTable){
+		"cipher":   func(lt *dmpkg.LiveTable) { lt.Targets[0].Cipher = "aes-xts-plain" },
+		"device":   func(lt *dmpkg.LiveTable) { lt.Targets[1].Device = "8:1" },
+		"length":   func(lt *dmpkg.LiveTable) { lt.Sectors++; lt.Targets[1].Length++ },
+		"order":    func(lt *dmpkg.LiveTable) { lt.Targets[0], lt.Targets[1] = lt.Targets[1], lt.Targets[0] },
+		"readonly": func(lt *dmpkg.LiveTable) { lt.ReadOnly = true },
+		"gap":      func(lt *dmpkg.LiveTable) { lt.Targets[1].Start++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := liveFakes(t, "vol")
+			f.infoFlags = map[string]uint32{"vol": unix.DM_SUSPEND_FLAG | unix.DM_INACTIVE_PRESENT_FLAG}
+			pending := livePendingTable(t, 1<<20)
+			mutate(&pending)
+			f.inactive = map[string]dmpkg.LiveTable{"vol": pending}
+			l := liveLayout(t)
+			l.Resume = true
+			if err := checkLive(ctx, "vol", liveHeaderUUID, layoutTarget(l)); !errors.Is(err, ErrBusy) {
+				t.Fatalf("checkLive over a foreign pending table: %v, want ErrBusy", err)
+			}
+			if _, err := openLive(ctx, "vol", liveHeaderUUID, l); !errors.Is(err, ErrBusy) {
+				t.Fatalf("openLive over a foreign pending table: %v, want ErrBusy", err)
+			}
+			if len(f.cleared) != 0 || len(f.resumed) != 0 || len(f.loaded) != 0 {
+				t.Fatalf("cleared %v, resumed %v, loaded %d over a foreign pending table", f.cleared, f.resumed, len(f.loaded))
+			}
+		})
+	}
+}
+
+// TestOnlineRotationRefusesASuspensionTakenDuringTheRun: a suspension the
+// rotation did not leave (an administrator's, taken after the preflight or
+// between zones) is refused and left in place; only the first suspension
+// of a recovery may find the mapping suspended.
+func TestOnlineRotationRefusesASuspensionTakenDuringTheRun(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh", func(t *testing.T) {
+		f, _ := liveFakes(t, "vol")
+		m, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t))
+		if err != nil {
+			t.Fatalf("openLive: %v", err)
+		}
+		f.infoFlags = map[string]uint32{"vol": unix.DM_SUSPEND_FLAG}
+		if err := m.Suspend(ctx); !errors.Is(err, ErrBusy) {
+			t.Fatalf("Suspend of a mapping suspended by someone else: %v, want ErrBusy", err)
+		}
+		if len(f.suspended) != 0 || len(f.resumed) != 0 || len(f.loaded) != 0 {
+			t.Fatalf("suspended %v, resumed %v, loaded %d: the administrator's suspension must be left alone", f.suspended, f.resumed, len(f.loaded))
+		}
+	})
+	t.Run("later zone of a recovery", func(t *testing.T) {
+		f, _ := liveFakes(t, "vol")
+		l := liveLayout(t)
+		l.Resume = true
+		f.infoFlags = map[string]uint32{"vol": unix.DM_SUSPEND_FLAG}
+		m, err := openLive(ctx, "vol", liveHeaderUUID, l)
+		if err != nil {
+			t.Fatalf("openLive: %v", err)
+		}
+		if err := m.Suspend(ctx); err != nil {
+			t.Fatalf("first Suspend of a recovery: %v", err)
+		}
+		if err := m.Reload(ctx, 1<<20); err != nil {
+			t.Fatalf("Reload: %v", err)
+		}
+		f.resumed = nil
+		if err := m.Suspend(ctx); !errors.Is(err, ErrBusy) {
+			t.Fatalf("a later Suspend finding the mapping suspended: %v, want ErrBusy", err)
+		}
+		if len(f.resumed) != 0 {
+			t.Fatalf("resumed %v an administrator's suspension", f.resumed)
+		}
+	})
 }
 
 // TestOnlineRotationRefusesAnotherCryptConfiguration: a live table over the

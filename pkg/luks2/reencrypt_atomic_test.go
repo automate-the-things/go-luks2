@@ -41,6 +41,32 @@ func TestReencryptChecksumRefusedWhereASectorCanTear(t *testing.T) {
 	}
 }
 
+// TestReencryptChecksumRefusedOnTheProductionWritePath: the run writes the
+// hot zone with an ordinary buffered write, which guarantees no atomic unit
+// even for a 512-byte sector on a 512-byte device, so a fresh checksum run
+// is refused before any write; journal is the safe choice.
+func TestReencryptChecksumRefusedOnTheProductionWritePath(t *testing.T) {
+	f := rotFixture(t, 512)
+	before, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys := reencTestSys()
+	sys.atomicWriteUnit = defaultVolumeSys().atomicWriteUnit
+	v := rotOpen(t, f.path, sys)
+	_, err = v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceChecksum, Keyslots: rotSlot0(t)})
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("fresh checksum run on the production write path: %v, want ErrUnsupported", err)
+	}
+	after, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("the refused rotation changed the volume")
+	}
+}
+
 // TestReencryptDefaultResilienceIsJournal: an empty Resilience picks journal
 // on every device, as a logical sector size does not establish that a
 // sector is written untorn across a power cut.

@@ -38,6 +38,10 @@ type liveMapping struct {
 	devNo      uint64
 	layout     reencryptlive.Layout
 	pin        io.Closer
+	// mayFindSuspended is set for the recovery of an interrupted run until
+	// its first Suspend: that suspension may be the one the run left. Any
+	// later one, or any on a fresh run, is someone else's.
+	mayFindSuspended bool
 }
 
 // layoutTarget is what the mapping of l must already be: the segment's device,
@@ -47,7 +51,7 @@ func layoutTarget(l reencryptlive.Layout) reencryptlive.Target {
 		return reencryptlive.Crypt{Cipher: s.Cipher, IVTweak: s.IVTweak, SectorSize: s.SectorSize}
 	}
 	return reencryptlive.Target{Major: l.Major, Minor: l.Minor, Offset: l.Offset, Length: l.Length,
-		Old: side(l.Old), New: side(l.New), Flags: l.Flags}
+		Old: side(l.Old), New: side(l.New), Flags: l.Flags, Resume: l.Resume}
 }
 
 // joinAnonymousSessionRing makes the calling thread join a new anonymous
@@ -96,7 +100,7 @@ func openLive(ctx context.Context, name, headerUUID string, l reencryptlive.Layo
 	if err != nil {
 		return nil, err
 	}
-	m := &liveMapping{name: name, uuid: info.UUID, devNo: info.DevNo, layout: l}
+	m := &liveMapping{name: name, uuid: info.UUID, devNo: info.DevNo, layout: l, mayFindSuspended: l.Resume}
 	pin, err := sys.pinDevice(ctx, name, info)
 	if err != nil {
 		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "pin the mapping open for the rotation", Err: err})
@@ -104,10 +108,36 @@ func openLive(ctx context.Context, name, headerUUID string, l reencryptlive.Layo
 	m.pin = pin
 	// The name may have moved to another device between the checks and the
 	// open: the pinned device must still be the mapping that was checked.
-	if _, err := m.verify(); err != nil {
+	now, err := m.verify()
+	if err != nil {
+		return nil, errs.At(pkgName, op, "", errors.Join(err, m.Close()))
+	}
+	if err := m.discardOwnPendingTable(now); err != nil {
 		return nil, errs.At(pkgName, op, "", errors.Join(err, m.Close()))
 	}
 	return m, nil
+}
+
+// discardOwnPendingTable clears, on the recovery of an interrupted run, a
+// pending table of the run's own layout: the run died between its
+// DM_TABLE_LOAD and the resume, and the recovery loads the table its
+// checkpoint calls for. Clearing activates nothing; a pending table of any
+// other shape is refused and left in place.
+func (m *liveMapping) discardOwnPendingTable(info *devmapper.DeviceInfo) error {
+	if checkNoPendingTable(m.name, info) == nil {
+		return nil
+	}
+	if err := checkPendingTable(m.name, info, layoutTarget(m.layout)); err != nil {
+		return err
+	}
+	if err := sys.clearDev(m.devNo); err != nil {
+		return &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "discard the table the interrupted rotation loaded", Err: err}
+	}
+	after, err := m.verify()
+	if err != nil {
+		return err
+	}
+	return checkNoPendingTable(m.name, after)
 }
 
 // Close releases the pin; the mapping's device number is free to be
@@ -148,7 +178,7 @@ func inspectLive(name, headerUUID string, t reencryptlive.Target) (*devmapper.De
 		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrInvalidArgument,
 			Detail: fmt.Sprintf("the mapping %q is not this volume's: its device-mapper UUID is %q", name, info.UUID)})
 	}
-	if err := checkNoPendingTable(name, info); err != nil {
+	if err := checkPendingTable(name, info, t); err != nil {
 		return nil, errs.At(pkgName, op, "", err)
 	}
 	if err := checkLiveDevice(name, t); err != nil {
@@ -160,8 +190,12 @@ func inspectLive(name, headerUUID string, t reencryptlive.Target) (*devmapper.De
 	return info, nil
 }
 
-// checkSoleHolder requires the mapping to be the only device stacked on
-// t's device.
+// wholeSectors reports whether n bytes are whole sectors of size bytes; a
+// zero size (no sector size recorded) constrains nothing.
+func wholeSectors(n, size uint64) bool {
+	return size == 0 || n%size == 0
+}
+
 // checkNoPendingTable refuses a mapping with a table loaded in its inactive
 // slot. Under the device-mapper ABI a resume promotes the inactive table and
 // destroys the live one, so any resume this driver issued would put another
@@ -175,6 +209,60 @@ func checkNoPendingTable(name string, info *devmapper.DeviceInfo) error {
 	return nil
 }
 
+// checkPendingTable is checkNoPendingTable, except on the recovery of an
+// interrupted run: there a pending table of the run's own layout is the one
+// the run loaded before it died between DM_TABLE_LOAD and the resume, and
+// openLive discards it before the recovery loads its own. A pending table
+// of any other shape is still refused.
+func checkPendingTable(name string, info *devmapper.DeviceInfo, t reencryptlive.Target) error {
+	err := checkNoPendingTable(name, info)
+	if err == nil || !t.Resume {
+		return err
+	}
+	own, terr := ownPendingTable(name, t)
+	if terr != nil {
+		return errors.Join(err, terr)
+	}
+	if !own {
+		return err
+	}
+	return nil
+}
+
+// ownPendingTable reports whether the table in name's inactive slot is one
+// a reload of t writes: read-write, exactly t.Length bytes of t's device
+// from the segment's sector of the same number, a prefix under the new
+// key and the rest under the old one.
+func ownPendingTable(name string, t reencryptlive.Target) (bool, error) {
+	table, err := sys.inactiveTable(name)
+	if err != nil {
+		return false, &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "read the mapping's pending table", Err: err}
+	}
+	if table.ReadOnly || len(table.Targets) == 0 || len(table.Targets) > 2 || t.Offset%dmSectorSize != 0 ||
+		table.Sectors > math.MaxUint64/512 || table.Sectors*512 != t.Length {
+		return false, nil
+	}
+	want := fmt.Sprintf("%d:%d", t.Major, t.Minor)
+	base := t.Offset / dmSectorSize
+	var next uint64
+	for i, tg := range table.Targets {
+		if tg.Device != want || tg.Start != next || tg.Offset != base+tg.Start {
+			return false, nil
+		}
+		isNew, isOld := reloadWrites(tg, t.New, t.Flags), reloadWrites(tg, t.Old, t.Flags)
+		switch {
+		case len(table.Targets) == 2 && i == 0 && !isNew, len(table.Targets) == 2 && i == 1 && !isOld:
+			return false, nil
+		case !isNew && !isOld:
+			return false, nil
+		}
+		next += tg.Length
+	}
+	return next == table.Sectors, nil
+}
+
+// checkSoleHolder requires the mapping to be the only device stacked on
+// t's device.
 func checkSoleHolder(name string, info *devmapper.DeviceInfo, t reencryptlive.Target) error {
 	holders, err := sys.holders(t.Major, t.Minor)
 	if err != nil {
@@ -289,8 +377,17 @@ func (m *liveMapping) Suspend(ctx context.Context) error {
 	// zone that may be partly rewritten: only the run's recovery may
 	// resume it, under the table recovery establishes.
 	wasSuspended := before.Flags&unix.DM_SUSPEND_FLAG != 0
+	mayFind := m.mayFindSuspended
+	m.mayFindSuspended = false
 	if err := checkNoPendingTable(m.name, before); err != nil {
 		return errs.At(pkgName, op, "", err)
+	}
+	if wasSuspended && !mayFind {
+		// Not the suspension an interrupted run left: an administrator's,
+		// taken during the run. It is left in place; a reload would
+		// release the I/O it holds.
+		return errs.At(pkgName, op, "", &errs.Error{Kind: ErrBusy,
+			Detail: fmt.Sprintf("the mapping %q was suspended by someone else during the rotation; it is left suspended", m.name)})
 	}
 	if err := sys.suspendDev(m.devNo); err != nil {
 		return errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "suspend the mapping", Err: err})
@@ -338,7 +435,15 @@ func (m *liveMapping) Reload(ctx context.Context, done uint64) error {
 	if _, err := m.verify(); err != nil {
 		return errs.At(pkgName, op, "", err)
 	}
-	tables, err := m.load(ctx, min(done, m.layout.Length))
+	// A boundary past the mapped length, or inside an encryption sector,
+	// is no progress a run records: refused before any table goes live,
+	// rather than clamped into one that maps old-key sectors under the
+	// new key. The mapping stays as it is.
+	if l := m.layout; done > l.Length || !wholeSectors(done, l.Old.SectorSize) || !wholeSectors(done, l.New.SectorSize) {
+		return errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrInvalidArgument,
+			Detail: fmt.Sprintf("a reencrypted prefix of %d bytes is outside the %d-byte mapping or not whole sectors", done, l.Length)})
+	}
+	tables, err := m.load(ctx, done)
 	if err != nil {
 		return errs.At(pkgName, op, "", err)
 	}

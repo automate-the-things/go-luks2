@@ -36,6 +36,11 @@ type Layout struct {
 	Flags []string
 	// Old and New are the keys the rotation moves the data from and to.
 	Old, New Side
+	// Resume reports the recovery of an interrupted run, as Target.Resume
+	// does: only its first suspension may find the mapping already
+	// suspended, and only it may discard a pending table of the run's own
+	// layout, one an interrupted run loaded but never resumed.
+	Resume bool
 }
 
 // Mapping is a live dm-crypt mapping an online rotation drives.
