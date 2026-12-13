@@ -306,7 +306,6 @@ func TestReencryptOnlineRefusesResilienceNone(t *testing.T) {
 	}
 }
 
-
 // Online rotation refuses a volume whose data segment carries integrity,
 // with ErrUnsupported, before any header write, driver open or table load:
 // a sector rewrite would destroy the dm-integrity tags, and cryptsetup does
