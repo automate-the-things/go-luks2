@@ -20,7 +20,9 @@ import (
 // --resilience names them.
 const (
 	// ReencryptResilienceChecksum stores one checksum per block of the hot
-	// zone; it is cryptsetup's default and the default here.
+	// zone. It is cryptsetup's default but not the default here: its
+	// recovery needs each block written untorn across a power cut, which a
+	// logical sector size does not establish.
 	ReencryptResilienceChecksum = header.ReencryptResilienceChecksum
 	// ReencryptResilienceJournal stores a copy of the whole hot zone.
 	ReencryptResilienceJournal = header.ReencryptResilienceJournal
@@ -37,11 +39,13 @@ type ReencryptParams struct {
 	// KeySize is the new volume key size in bits; 0 keeps the current size.
 	KeySize int
 	// Resilience is the hot zone protection: checksum, journal or none.
-	// Checksum recovery needs each encryption sector written atomically:
-	// it is refused with ErrUnsupported when the segment's sector is larger
-	// than the device's logical sector (the unit a crash cannot tear), as a
+	// Empty selects journal: no write path this library uses establishes
+	// that a block is written untorn across a power cut, and journal
+	// recovery does not depend on it. Checksum is used only when asked for
+	// explicitly; checksum recovery reads a block whose checksum no longer
+	// matches as wholly new, so it is still refused with ErrUnsupported when
+	// the segment's sector is larger than the device's logical sector, as a
 	// torn sector would hold old and new ciphertext under one checksum.
-	// Empty selects checksum where the device allows it, journal otherwise.
 	Resilience string
 	// Keyslots names every active keyslot bound to the current volume key
 	// with the credential that opens it. Each is rebound to the new key.
@@ -114,7 +118,7 @@ func rebindKeyOptions(kdf *header.KDF) *addKeyOptionsForTest {
 func (p ReencryptParams) resilience() (string, error) {
 	switch p.Resilience {
 	case "":
-		return ReencryptResilienceChecksum, nil
+		return ReencryptResilienceJournal, nil
 	case ReencryptResilienceChecksum, ReencryptResilienceJournal, ReencryptResilienceNone:
 		return p.Resilience, nil
 	case header.ReencryptResilienceDatashift, header.ReencryptResilienceDatashiftChecksum, header.ReencryptResilienceDatashiftJournal:
@@ -123,28 +127,22 @@ func (p ReencryptParams) resilience() (string, error) {
 	return "", &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf("unknown resilience %q", p.Resilience)}
 }
 
-// reencryptAtomicResilience keeps checksum resilience only where the device
-// writes a whole encryption sector atomically. Checksum recovery reads a
-// block whose checksum no longer matches the old ciphertext as wholly new;
-// a crash that tears a 4096-byte sector on a device writing 512 bytes at a
-// time leaves both in one block, and recovery would commit it corrupted.
-// asked is the caller's choice: empty falls back to journal, an explicit
-// checksum is refused.
-func reencryptAtomicResilience(dev *keyslotDevice, seg *header.Segment, asked, resilience string) (string, error) {
+// reencryptAtomicResilience refuses an explicit checksum resilience where
+// the device does not write a whole encryption sector atomically: a crash
+// that tears a 4096-byte sector on a device writing 512 bytes at a time
+// leaves old and new ciphertext in one block, and checksum recovery would
+// commit it corrupted. Journal and none pass unchanged.
+func reencryptAtomicResilience(dev *keyslotDevice, seg *header.Segment, resilience string) (string, error) {
 	if resilience != ReencryptResilienceChecksum {
 		return resilience, nil
 	}
-	unit, err := dev.sys.atomicWriteUnit(dev.file)
-	if err != nil {
-		return "", &errs.Error{Kind: errs.KindOf(err, ErrIO), Detail: "read the device's logical sector size", Err: err}
+	if seg.SectorSize <= 0 {
+		return "", &errs.Error{Kind: ErrInvalidHeader, Detail: "the data segment has no sector size"}
 	}
-	if seg.SectorSize > 0 && uint64(seg.SectorSize) <= unit {
-		return resilience, nil
+	if err := reencryptChecksumBlockAtomic(dev, uint64(seg.SectorSize)); err != nil {
+		return "", err
 	}
-	if asked == "" {
-		return ReencryptResilienceJournal, nil
-	}
-	return "", reencryptUnsupported("checksum resilience over %d-byte encryption sectors on a device that writes %d bytes atomically: a crash can tear a sector; use journal", seg.SectorSize, unit)
+	return resilience, nil
 }
 
 // reencryptCipherChoice resolves the new segment cipher and key size against
@@ -244,7 +242,7 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	for id, s := range m.Segments {
 		seg, segID = s, id
 	}
-	if resilience, err = reencryptAtomicResilience(dev, seg, p.Resilience, resilience); err != nil {
+	if resilience, err = reencryptAtomicResilience(dev, seg, resilience); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
 	if p.Mapping != "" {

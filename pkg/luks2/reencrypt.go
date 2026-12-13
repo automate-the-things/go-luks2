@@ -808,6 +808,22 @@ func reencryptAlignedSize(size uint64, old, new reencryptSide) uint64 {
 	return size - size%align
 }
 
+// reencryptChecksumBlockAtomic refuses a checksum run whose block the device
+// does not write atomically. Checksum recovery reads a block whose checksum
+// no longer matches the old ciphertext as wholly new; a power cut that tears
+// the block leaves old and new sectors in it, and recovery would commit it
+// corrupted.
+func reencryptChecksumBlockAtomic(dev *keyslotDevice, block uint64) error {
+	unit, err := dev.sys.atomicWriteUnit(dev.file)
+	if err != nil {
+		return &errs.Error{Kind: errs.KindOf(err, ErrIO), Detail: "read the device's logical sector size", Err: err}
+	}
+	if block == 0 || block > unit {
+		return reencryptUnsupported("checksum resilience over %d-byte blocks on a device that writes %d bytes atomically: a crash can tear a block", block, unit)
+	}
+	return nil
+}
+
 func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, opts reencryptRunOptions) (*reencryptRunner, error) {
 	hdr, m, err := dev.readHeader()
 	if err != nil {
@@ -890,6 +906,15 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 	}
 	if r.block == 0 {
 		r.block = alignment
+	}
+	if r.resilience == header.ReencryptResilienceChecksum {
+		// The recorded block may come from an earlier release or from
+		// cryptsetup: it is checked against this device before recovery
+		// reads a mismatching block as wholly new, which a torn write
+		// would make it only in part.
+		if err := reencryptChecksumBlockAtomic(dev, r.block); err != nil {
+			return nil, err
+		}
 	}
 	zone = min(zone, reencryptMaxHotzoneLength)
 	if opts.maxHotzone != 0 {
