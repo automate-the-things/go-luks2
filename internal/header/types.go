@@ -7,6 +7,7 @@ package header
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -604,13 +605,17 @@ func (m *Metadata) CheckRequirementsImplemented() error {
 // CheckRequirementsImplementedInReencryption is CheckRequirementsImplemented
 // for the writer of a container in reencryption: the one online-reencrypt
 // requirement the run itself carries is exempt, and every other mandatory
-// entry must be implemented. A stale copy declaring another requirement
-// (inline-hw-tags, an unknown flag) is refused, never rewritten.
+// entry must be implemented. Only an explicitly supported version
+// (OnlineReencryptRequirements) is exempt: a structurally recognizable
+// online-reencrypt-vN of a future version is not one this writer
+// understands. A stale copy declaring another requirement (inline-hw-tags,
+// an unknown flag, an unknown version) is refused, never rewritten.
 func (m *Metadata) CheckRequirementsImplementedInReencryption() error {
 	if m == nil || m.Config == nil || m.Config.Requirements == nil {
 		return nil
 	}
 	flag, in := m.onlineReencryptRequirement()
+	in = in && slices.Contains(OnlineReencryptRequirements, flag)
 	mandatory := m.Config.Requirements.Mandatory
 	for _, requirement := range mandatory {
 		if in && requirement == flag {

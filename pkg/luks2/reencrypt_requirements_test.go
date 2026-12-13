@@ -17,6 +17,31 @@ import (
 // not implement (inline-hw-tags) is not repaired. Only the run's own
 // online-reencrypt requirement is exempt; the stale copy stays as it was.
 func TestReencryptRepairRefusesAnotherRequirement(t *testing.T) {
+	reencryptRepairRefused(t, func(mandatory []string) []string { return append(mandatory, "inline-hw-tags") })
+}
+
+// TestReencryptRepairRefusesAnUnknownReencryptVersion: a current copy whose
+// reencryption requirement names a future version (online-reencrypt-v9) is
+// not exempt, so its stale copy stays untouched.
+func TestReencryptRepairRefusesAnUnknownReencryptVersion(t *testing.T) {
+	reencryptRepairRefused(t, func(mandatory []string) []string {
+		out := make([]string, 0, len(mandatory))
+		for _, r := range mandatory {
+			if r == "online-reencrypt-v2" {
+				r = "online-reencrypt-v9"
+			}
+			out = append(out, r)
+		}
+		return out
+	})
+}
+
+// reencryptRepairRefused interrupts a rotation, rewrites the primary's
+// mandatory requirements through mutate at a higher sequence id (leaving the
+// secondary stale), and checks a resume refuses with ErrUnsupportedRequirement
+// and writes nothing.
+func reencryptRepairRefused(t *testing.T, mutate func([]string) []string) {
+	t.Helper()
 	f := rotFixture(t, 512)
 	v := rotOpen(t, f.path, reencTestSys())
 	ctx, cancel := context.WithCancel(context.Background())
@@ -42,7 +67,7 @@ func TestReencryptRepairRefusesAnotherRequirement(t *testing.T) {
 	if _, in, err := m.ReencryptState(); err != nil || !in {
 		t.Fatalf("the canceled run left no reencryption (%v)", err)
 	}
-	m.Config.Requirements.Mandatory = append(m.Config.Requirements.Mandatory, "inline-hw-tags")
+	m.Config.Requirements.Mandatory = mutate(m.Config.Requirements.Mandatory)
 	hdr.SequenceID++
 	old := readFileBytes(t, f.path)
 	jsonData, area, err := header.EncodeMetadataIgnoringRequirements(hdr, m)
@@ -64,10 +89,10 @@ func TestReencryptRepairRefusesAnotherRequirement(t *testing.T) {
 	v = rotOpen(t, f.path, reencTestSys())
 	_, err = v.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{})
 	if !errors.Is(err, header.ErrUnsupportedRequirement) && !errors.Is(err, ErrUnsupportedRequirement) {
-		t.Fatalf("ResumeReencrypt over inline-hw-tags: %v, want ErrUnsupportedRequirement", err)
+		t.Fatalf("ResumeReencrypt over %q: %v, want ErrUnsupportedRequirement", m.Config.Requirements.Mandatory, err)
 	}
 	if !bytes.Equal(readFileBytes(t, f.path), before) {
-		t.Fatal("a header declaring inline-hw-tags was written")
+		t.Fatalf("a header declaring %q was written", m.Config.Requirements.Mandatory)
 	}
 }
 
@@ -82,6 +107,9 @@ func TestCheckRequirementsImplementedInReencryption(t *testing.T) {
 		{[]string{"inline-hw-tags", "online-reencrypt-v2"}, false},
 		{[]string{"online-reencrypt-v2", "online-reencrypt-v2"}, false},
 		{[]string{"something-new"}, false},
+		{[]string{"online-reencrypt-v3"}, true},
+		{[]string{"online-reencrypt-v9"}, false},
+		{[]string{"online-reencrypt-v4", "online-reencrypt-v2"}, false},
 	} {
 		m := &header.Metadata{Config: &header.Config{Requirements: &header.Requirements{Mandatory: tc.mandatory}}}
 		err := m.CheckRequirementsImplementedInReencryption()
