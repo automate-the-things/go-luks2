@@ -655,10 +655,14 @@ type LiveTarget struct {
 	Offset uint64
 	// Cipher is the dm-crypt cipher specification and IVOffset the IV
 	// offset in 512-byte sectors; Options are the optional parameters
-	// (allow_discards, sector_size:4096, ...). The key field is never read.
+	// (allow_discards, sector_size:4096, ...).
 	Cipher   string
 	IVOffset uint64
 	Options  []string
+	// KeyRef is the key field when it names a kernel keyring key
+	// (":<size>:<type>:<description>"), which holds no key material; a
+	// key given inline is never copied, and leaves KeyRef empty.
+	KeyRef string
 }
 
 // LiveTable is what ReadLiveTable keeps of a mapping's live table: no
@@ -889,7 +893,8 @@ func parseLiveTable(reply []byte) (table LiveTable, full bool, err error) {
 // cryptTableFields reads a dm-crypt table line ("cipher key iv_offset
 // device offset [#opt opt...]"): the cipher, the IV offset, the device field
 // when it is a "major:minor" pair, the offset in 512-byte sectors and the
-// optional parameters. It never copies the key field.
+// optional parameters. It copies the key field only when it is a keyring
+// reference, never an inline key.
 func cryptTableFields(params []byte) (LiveTarget, bool) {
 	fields := bytes.Fields(params)
 	if len(fields) < 5 {
@@ -914,6 +919,9 @@ func cryptTableFields(params []byte) (LiveTarget, bool) {
 		return LiveTarget{}, false
 	}
 	tg := LiveTarget{Device: string(dev), Offset: offset, Cipher: string(fields[0]), IVOffset: iv}
+	if key := fields[1]; len(key) > 1 && key[0] == ':' {
+		tg.KeyRef = string(key)
+	}
 	if len(fields) > 5 {
 		n, err := strconv.Atoi(string(fields[5]))
 		if err != nil || n < 0 || n != len(fields)-6 {

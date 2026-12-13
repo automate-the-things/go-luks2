@@ -41,6 +41,10 @@ type Layout struct {
 	// suspended, and only it may discard a pending table of the run's own
 	// layout, one an interrupted run loaded but never resumed.
 	Resume bool
+	// Done is the reencrypted prefix in bytes the header records when the
+	// mapping is opened: the boundary of the only table an interrupted run
+	// can have left pending.
+	Done uint64
 }
 
 // Mapping is a live dm-crypt mapping an online rotation drives.
