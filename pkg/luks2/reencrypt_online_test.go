@@ -9,13 +9,16 @@ package luks2
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-luks2/internal/areacipher"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 )
@@ -564,6 +567,50 @@ func TestReencryptCheckProgressRefusesInconsistentExtents(t *testing.T) {
 	}
 }
 
+
+// TestRecoverChecksumBlockTriesTheRewrittenBlockFirst pins that a wholly
+// rewritten checksum block, the common state after a crash, is recovered
+// without first enumerating every sector-wise mix: at 16 sectors a mask
+// list alone is 512 KiB, which the lazy order never allocates.
+func TestRecoverChecksumBlockTriesTheRewrittenBlockFirst(t *testing.T) {
+	tr, ok := areacipher.Parse("aes-xts-plain64")
+	if !ok {
+		t.Fatal("aes-xts-plain64 is not parsed")
+	}
+	side := reencryptSide{sectorSize: 512, sectorBytes: 512, transform: tr}
+	oldKey := enclaveFrom(t, bytes.Repeat([]byte{0x11}, 64))
+	newKey := enclaveFrom(t, bytes.Repeat([]byte{0x22}, 64))
+	r := &reencryptRunner{oldKey: oldKey, newKey: newKey, old: side, new: side, sum: sha256.New, hashSize: sha256.Size}
+
+	const size, rel = 8192, 1 << 20
+	plain := bytes.Repeat([]byte("generic payload "), size/16)
+	oldCipher := bytes.Clone(plain)
+	if err := side.crypt(oldKey, oldCipher, rel, false); err != nil {
+		t.Fatal(err)
+	}
+	want := sha256.Sum256(oldCipher)
+	newCipher := bytes.Clone(plain)
+	if err := side.crypt(newKey, newCipher, rel, false); err != nil {
+		t.Fatal(err)
+	}
+
+	block := bytes.Clone(newCipher)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	err := r.recoverChecksumBlock(block, rel, want[:])
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("recoverChecksumBlock: %v", err)
+	}
+	if !bytes.Equal(block, plain) {
+		t.Fatal("the rewritten block did not recover to its plaintext")
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 256<<10 {
+		t.Fatalf("recovering a rewritten block allocated %d bytes; the mixes were enumerated before the whole block was tried", got)
+	}
+}
+
 // With no online driver linked in, an online rotation is unsupported.
 // readFileBytes returns the whole volume image at path.
 func readFileBytes(t *testing.T, path string) []byte {
@@ -786,6 +833,43 @@ func TestResumeReencryptOnlineAfterAKillBetweenTheCopies(t *testing.T) {
 	}
 	if s, _, err := readSecondaryHeaderForTest(f.path); err != nil || s.SequenceID != p.SequenceID {
 		t.Fatalf("the copies differ after the resume (%v)", err)
+	}
+}
+
+// TestStaleReencryptCopyIsRepairedOnlyByTheVerifiedRunner: with a kill
+// between the two copy writes of a checkpoint, another exclusive operation
+// (a keyslot removal, refused on a volume in reencryption) leaves the stale
+// copy as it is: only the runner, after verifying the recorded state,
+// repairs it.
+func TestStaleReencryptCopyIsRepairedOnlyByTheVerifiedRunner(t *testing.T) {
+	f := rotFixture(t, 512)
+	first := &fakeLive{}
+	first.install(t)
+	v := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 0)))
+	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+		t.Fatalf("Reencrypt: %v, want the injected crash", err)
+	}
+	secondary, _, err := readSecondaryHeaderForTest(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	area := int64(secondary.HeaderOffset) // #nosec G115 -- a legal header area size
+	stale := readAreaBytes(t, f.path, area, area)
+	again := &fakeLive{}
+	again.install(t)
+	v2 := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 1)))
+	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+		t.Fatalf("ResumeReencrypt: %v, want the injected crash", err)
+	}
+	writeBytesAt(t, f.path, area, stale)
+	before := readFileBytes(t, f.path)
+
+	v3 := rotOpen(t, f.path, reencTestSys())
+	if err := v3.RemoveKeyslot(context.Background(), 1); err == nil {
+		t.Fatal("RemoveKeyslot on a volume in reencryption succeeded")
+	}
+	if !bytes.Equal(before, readFileBytes(t, f.path)) {
+		t.Fatal("a refused keyslot operation repaired the copy of a volume in reencryption")
 	}
 }
 

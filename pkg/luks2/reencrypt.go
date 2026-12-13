@@ -903,6 +903,15 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 	if err := reencryptDigestVerify(m, state, oldKey, newKey, dev.sys); err != nil {
 		return nil, err
 	}
+	// The state is verified: only now may a stale copy be repaired from it.
+	vhdr, _, err := dev.repairVerifiedReencryptHeader()
+	if err != nil {
+		return nil, err
+	}
+	if vhdr.SequenceID != hdr.SequenceID {
+		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "the header changed while the reencryption state was verified"}
+	}
+	r.hdr = vhdr
 	r.resilience = state.Keyslot.Resilience
 	if r.resilience == header.ReencryptResilienceChecksum {
 		if r.sum, err = reencryptChecksumHash(state.Keyslot.Hash); err != nil {
@@ -1214,22 +1223,17 @@ func (r *reencryptRunner) recoverChecksumBlock(block []byte, rel uint64, want []
 			copy(candidate[j*unit:(j+1)*unit], src[j*unit:(j+1)*unit])
 		}
 	}
+	// The wholly rewritten block, the common state after a crash between
+	// the zone write and its checkpoint, is tried first and needs no mix;
+	// mixes are enumerated one at a time only when it does not match.
+	if matches(asOld) {
+		copy(block, newPlain)
+		return nil
+	}
 	found, ok := uint64(0), false
-	if n >= 64 {
-		// Only the wholly new block can be tried.
-		if matches(asOld) {
-			copy(block, newPlain)
-			return nil
-		}
-	} else {
+	if n < 64 && n <= reencryptMaxTornUnits {
 		all := uint64(1)<<n - 1
-		masks := []uint64{all}
-		if n <= reencryptMaxTornUnits {
-			for m := uint64(1); m < all; m++ {
-				masks = append(masks, m)
-			}
-		}
-		for _, m := range masks {
+		for m := uint64(1); m < all; m++ {
 			compose(m)
 			if matches(candidate) {
 				found, ok = m, true
