@@ -12,6 +12,7 @@ type fakeMapping struct{}
 
 func (fakeMapping) Suspend(context.Context) error        { return nil }
 func (fakeMapping) Reload(context.Context, uint64) error { return nil }
+func (fakeMapping) Close() error                         { return nil }
 
 // withDriver registers d for the test and restores the previous driver.
 func withDriver(t *testing.T, d Driver) {
@@ -111,7 +112,7 @@ func TestCheckRunsTheRegisteredChecker(t *testing.T) {
 	if err := Check(context.Background(), "vol", "uuid", want); !errors.Is(err, refused) {
 		t.Fatalf("Check = %v, want the checker's error", err)
 	}
-	if gotName != "vol" || gotUUID != "uuid" || got != want {
+	if gotName != "vol" || gotUUID != "uuid" || !reflect.DeepEqual(got, want) {
 		t.Fatalf("the checker saw %q %q %+v", gotName, gotUUID, got)
 	}
 	if p := SetChecker(nil); p == nil {

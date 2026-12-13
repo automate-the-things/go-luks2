@@ -45,6 +45,9 @@ type Mapping interface {
 	// Reload loads a table that maps the first done bytes under the new
 	// key and the rest under the old one, and resumes the mapping.
 	Reload(ctx context.Context, done uint64) error
+	// Close releases the mapping the driver pinned open for the run; the
+	// run calls it once when it ends, however it ends.
+	Close() error
 }
 
 // Driver opens the active mapping called name, which must be a mapping of

@@ -35,8 +35,10 @@ func (c liveCall) String() string {
 // fakeLive is a reencryptlive driver whose mapping records its calls and
 // fails a suspend or reload on demand.
 type fakeLive struct {
-	name       string
-	opened     int
+	name   string
+	opened int
+	// closed counts the run's Close calls.
+	closed     int
 	layout     reencryptlive.Layout
 	calls      []liveCall
 	suspendErr error
@@ -51,6 +53,12 @@ type fakeLive struct {
 func (f *fakeLive) Suspend(context.Context) error {
 	f.calls = append(f.calls, liveCall{op: "suspend"})
 	return f.suspendErr
+}
+
+// Close records the run's release of the mapping.
+func (f *fakeLive) Close() error {
+	f.closed++
+	return nil
 }
 
 func (f *fakeLive) Reload(_ context.Context, done uint64) error {
@@ -116,8 +124,8 @@ func TestReencryptOnlineSuspendsAndReloadsEachZone(t *testing.T) {
 	}
 	defer nk.Destroy()
 	rotCheck(t, f, rotKeyBytes(t, nk), conformancePassphrase)
-	if live.opened != 1 || live.name != "vol" || live.layout.Major != 7 || live.layout.Minor != 3 {
-		t.Fatalf("driver opened %d times, name %q, device %d:%d", live.opened, live.name, live.layout.Major, live.layout.Minor)
+	if live.opened != 1 || live.closed != 1 || live.name != "vol" || live.layout.Major != 7 || live.layout.Minor != 3 {
+		t.Fatalf("driver opened %d times (closed %d), name %q, device %d:%d", live.opened, live.closed, live.name, live.layout.Major, live.layout.Minor)
 	}
 	if total == 0 {
 		t.Fatal("no progress reported")
@@ -707,6 +715,9 @@ func TestResumeReencryptOnlineRefusedMappingLeavesTheHeader(t *testing.T) {
 	live.suspendErr = errors.New("suspend refused")
 	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); err == nil {
 		t.Fatal("Reencrypt with a failing suspend succeeded")
+	}
+	if live.closed != live.opened {
+		t.Fatalf("a failed run opened the mapping %d times and released it %d times", live.opened, live.closed)
 	}
 	before := readFileBytes(t, f.path)
 	live.suspendErr = nil

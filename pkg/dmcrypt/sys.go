@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -37,7 +38,17 @@ type seams struct {
 	// the live table of a mapping and the table's length in sectors, and
 	// nothing else of the table; holders lists the devices stacked on a
 	// block device (sysfs holders, "dm-<minor>" for a mapping).
-	liveTable  func(name string) (dmpkg.LiveTable, error)
+	liveTable func(name string) (dmpkg.LiveTable, error)
+	// suspendDev, resumeDev and loadDev drive an online rotation's mapping
+	// by its device number alone (no name or UUID in the request), so a
+	// rename or a new mapping under the old name cannot redirect them;
+	// pinDevice opens the mapping's block node read-only and checks it is
+	// devNo, so the device cannot be removed and its number reused while
+	// the returned file is open.
+	suspendDev func(devNo uint64) error
+	resumeDev  func(devNo uint64) error
+	loadDev    func(devNo uint64, targets ...dmpkg.CryptTarget) error
+	pinDevice  func(ctx context.Context, name string, info *devmapper.DeviceInfo) (io.Closer, error)
 	holders    func(major, minor uint32) ([]string, error)
 	ensureNode func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
 	waitReady  func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
@@ -95,6 +106,10 @@ func liveSeams() seams {
 
 		loadIntegrity:           dmpkg.LoadIntegrityTable,
 		liveTable:               dmpkg.ReadLiveTable,
+		suspendDev:              dmpkg.SuspendDevice,
+		resumeDev:               dmpkg.ResumeDevice,
+		loadDev:                 dmpkg.LoadCryptTable,
+		pinDevice:               pinDevice,
 		holders:                 dmpkg.Holders,
 		readIntegritySuperblock: readIntegritySuperblock,
 		dropCachedSuperblock:    dropCachedSuperblock,
@@ -199,6 +214,21 @@ func openVerifiedBlock(path string, flag int, devNo uint64) (*os.File, error) {
 	if !ok || err != nil || rdev != devNo {
 		_ = f.Close()
 		return nil, &errs.Error{Kind: ErrDeviceChanged, Detail: "the volume's path no longer names the device its target was read from: " + path}
+	}
+	return f, nil
+}
+
+// pinDevice opens the block node of the mapping info names read-only,
+// creating the node when udev has not, and checks the node is info's
+// device. The kernel refuses to remove a mapping that is open, so while
+// the file stays open the device number names this mapping alone.
+func pinDevice(ctx context.Context, name string, info *devmapper.DeviceInfo) (io.Closer, error) {
+	if err := sys.ensureNode(ctx, name, info); err != nil {
+		return nil, err
+	}
+	f, err := openVerifiedBlock(dmNodePath(unix.Minor(info.DevNo)), os.O_RDONLY|unix.O_CLOEXEC, info.DevNo)
+	if err != nil {
+		return nil, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "open the mapping's device node", Err: err}
 	}
 	return f, nil
 }

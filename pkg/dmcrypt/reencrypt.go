@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 
@@ -27,10 +28,16 @@ func init() {
 // liveMapping is the active mapping of an online rotation. devNo is the
 // mapping's device number when it was opened: every suspend and reload
 // checks that the name still resolves to that device and UUID.
+//
+// pin is the mapping's block node, held open from openLive to Close: the
+// kernel refuses to remove an open mapping, so devNo cannot pass to
+// another one during the run, and suspend, load and resume address the
+// device by devNo, never by its name.
 type liveMapping struct {
 	name, uuid string
 	devNo      uint64
 	layout     reencryptlive.Layout
+	pin        io.Closer
 }
 
 // layoutTarget is what the mapping of l must already be: the segment's device,
@@ -65,7 +72,7 @@ func checkLive(_ context.Context, name, headerUUID string, t reencryptlive.Targe
 
 // openLive is the reencryptlive driver: it checks the mapping as checkLive
 // does and returns it for the run to suspend and reload.
-func openLive(_ context.Context, name, headerUUID string, l reencryptlive.Layout) (reencryptlive.Mapping, error) {
+func openLive(ctx context.Context, name, headerUUID string, l reencryptlive.Layout) (reencryptlive.Mapping, error) {
 	const op = "Reencrypt"
 	if err := ValidateName(name); err != nil {
 		return nil, errs.At(pkgName, op, "", err)
@@ -79,7 +86,32 @@ func openLive(_ context.Context, name, headerUUID string, l reencryptlive.Layout
 	if err != nil {
 		return nil, err
 	}
-	return &liveMapping{name: name, uuid: info.UUID, devNo: info.DevNo, layout: l}, nil
+	m := &liveMapping{name: name, uuid: info.UUID, devNo: info.DevNo, layout: l}
+	pin, err := sys.pinDevice(ctx, name, info)
+	if err != nil {
+		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "pin the mapping open for the rotation", Err: err})
+	}
+	m.pin = pin
+	// The name may have moved to another device between the checks and the
+	// open: the pinned device must still be the mapping that was checked.
+	if _, err := m.verify(); err != nil {
+		return nil, errs.At(pkgName, op, "", errors.Join(err, m.Close()))
+	}
+	return m, nil
+}
+
+// Close releases the pin; the mapping's device number is free to be
+// reused once it is closed. Closing twice is a no-op.
+func (m *liveMapping) Close() error {
+	pin := m.pin
+	m.pin = nil
+	if pin == nil {
+		return nil
+	}
+	if err := pin.Close(); err != nil {
+		return &errs.Error{Kind: errs.ErrIO, Detail: fmt.Sprintf("close the pinned mapping %q", m.name), Err: err}
+	}
+	return nil
 }
 
 // inspectLive checks that name is the volume's active mapping (its UUID is
@@ -231,7 +263,7 @@ func (m *liveMapping) Suspend(ctx context.Context) error {
 	// zone that may be partly rewritten: only the run's recovery may
 	// resume it, under the table recovery establishes.
 	wasSuspended := before.Flags&unix.DM_SUSPEND_FLAG != 0
-	if err := sys.suspend(m.name); err != nil {
+	if err := sys.suspendDev(m.devNo); err != nil {
 		return errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "suspend the mapping", Err: err})
 	}
 	// With the mapping's I/O stopped, the device must still have it as its
@@ -247,7 +279,7 @@ func (m *liveMapping) Suspend(ctx context.Context) error {
 		if wasSuspended {
 			return errs.At(pkgName, op, "", fmt.Errorf("%w (the mapping %q stays suspended: an interrupted run left it so)", err, m.name))
 		}
-		if rerr := sys.resume(m.name); rerr != nil {
+		if rerr := sys.resumeDev(m.devNo); rerr != nil {
 			err = errors.Join(err, &errs.Error{Kind: dmKind(rerr, errs.ErrIO), Detail: "resume the mapping after the refusal", Err: rerr})
 		}
 		return errs.At(pkgName, op, "", err)
@@ -269,7 +301,7 @@ func (m *liveMapping) Reload(ctx context.Context, done uint64) error {
 	if err != nil {
 		return errs.At(pkgName, op, "", err)
 	}
-	if err := sys.resume(m.name); err != nil {
+	if err := sys.resumeDev(m.devNo); err != nil {
 		return errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO),
 			Detail: fmt.Sprintf("resume the mapping with its %d-target table", tables), Err: err})
 	}
@@ -282,7 +314,7 @@ func (m *liveMapping) Reload(ctx context.Context, done uint64) error {
 func (m *liveMapping) load(ctx context.Context, done uint64) (int, error) {
 	l := m.layout
 	backend := fmt.Sprintf("%d:%d", l.Major, l.Minor)
-	var tables []devmapper.Table
+	var tables []dmpkg.CryptTarget
 	err := keyringpkg.RunOnDiscardedThread(func() (err error) {
 		// A fresh anonymous session keyring for this thread alone: the keys
 		// added below die with the thread, or with the process if it is
@@ -304,14 +336,14 @@ func (m *liveMapping) load(ctx context.Context, done uint64) (int, error) {
 					return classifyKeyringErr(err)
 				}
 				entries = append(entries, entry)
-				tables = append(tables, devmapper.CryptTable{
+				tables = append(tables, dmpkg.CryptTarget{
 					Start:         start,
 					Length:        length,
 					BackendDevice: backend,
 					BackendOffset: l.Offset + start,
-					Encryption:    side.Cipher,
+					Cipher:        side.Cipher,
 					KeyID:         entry.TableKeyID(),
-					IVTweak:       side.IVTweak + start/dmSectorSize,
+					IVOffset:      side.IVTweak + start/dmSectorSize,
 					SectorSize:    side.SectorSize,
 					Flags:         l.Flags,
 				})
@@ -328,7 +360,7 @@ func (m *liveMapping) load(ctx context.Context, done uint64) (int, error) {
 				return err
 			}
 		}
-		if err := sys.load(m.name, tables...); err != nil {
+		if err := sys.loadDev(m.devNo, tables...); err != nil {
 			return &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "load the reencryption table", Err: err}
 		}
 		return nil

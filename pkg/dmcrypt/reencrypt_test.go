@@ -499,3 +499,107 @@ func TestOnlineRotationRefusesAnotherCryptConfiguration(t *testing.T) {
 		}
 	})
 }
+
+// A rename of the mapping and a new mapping under its old name, between
+// the identity check and the ioctls, cannot redirect them: the load and
+// the resume address the pinned device by number, so the original mapping
+// (now under another name) gets its table and is resumed, and the
+// replacement is never touched.
+func TestOnlineRotationAddressesThePinnedDeviceByNumber(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	m, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t))
+	if err != nil {
+		t.Fatalf("openLive: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if err := m.Suspend(ctx); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	const replacement = fakeDefaultDevNo + 0x40
+	f.onLoad = func(string, string, []devmapper.Table) {
+		f.targets["vol-renamed"] = f.targets["vol"]
+		f.devNos["vol-renamed"] = fakeDefaultDevNo
+		f.devNos["vol"] = replacement
+	}
+	if err := m.Reload(ctx, 4096); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	for _, devs := range [][]uint64{f.suspendedDevs, f.loadedDevs, f.resumedDevs} {
+		if len(devs) != 1 || devs[0] != fakeDefaultDevNo {
+			t.Fatalf("ioctls addressed devices %#x / %#x / %#x, want the pinned %#x only", f.suspendedDevs, f.loadedDevs, f.resumedDevs, uint64(fakeDefaultDevNo))
+		}
+	}
+	if len(f.resumed) != 1 || f.resumed[0] != "vol-renamed" {
+		t.Fatalf("resumed %q, want the renamed original mapping only", f.resumed)
+	}
+	if got := len(f.loaded); got != 2 {
+		t.Fatalf("loaded %d targets, want 2", got)
+	}
+	// The next step's check sees the name on another device and refuses.
+	if err := m.Suspend(ctx); !errors.Is(err, ErrDeviceChanged) {
+		t.Fatalf("Suspend after the rename = %v, want ErrDeviceChanged", err)
+	}
+	if len(f.suspendedDevs) != 1 {
+		t.Fatal("a refused Suspend reached the device")
+	}
+}
+
+// The mapping stays pinned open from openLive to Close: the device cannot
+// be removed (and its number reused) during the run, and Close releases
+// it once.
+func TestOnlineRotationPinHoldsUntilClose(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	m, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t))
+	if err != nil {
+		t.Fatalf("openLive: %v", err)
+	}
+	if f.pinned[fakeDefaultDevNo] != 1 {
+		t.Fatalf("openLive left %d pins on the device, want 1", f.pinned[fakeDefaultDevNo])
+	}
+	if err := m.Suspend(ctx); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if err := m.Reload(ctx, 0); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if err := sys.remove("vol"); !errors.Is(err, unix.EBUSY) || f.pinned[fakeDefaultDevNo] != 1 {
+		t.Fatalf("remove of the pinned mapping = %v (pins %d), want EBUSY with the pin held", err, f.pinned[fakeDefaultDevNo])
+	}
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := m.Close(); err != nil || f.unpins != 1 || f.pinned[fakeDefaultDevNo] != 0 {
+		t.Fatalf("second Close = %v, unpins %d, pins %d; want one release", err, f.unpins, f.pinned[fakeDefaultDevNo])
+	}
+	if err := sys.remove("vol"); err != nil {
+		t.Fatalf("remove after Close: %v", err)
+	}
+}
+
+// A pin that fails, or a name that moved to another device while the pin
+// was opened, refuses the run before any ioctl, and releases the pin.
+func TestOnlineRotationRefusesAnUnpinnableMapping(t *testing.T) {
+	ctx := context.Background()
+	t.Run("pin fails", func(t *testing.T) {
+		f, _ := liveFakes(t, "vol")
+		f.pinErr = &errs.Error{Kind: ErrDeviceChanged, Detail: "node is another device"}
+		if _, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t)); !errors.Is(err, ErrDeviceChanged) {
+			t.Fatalf("openLive with a failing pin = %v, want ErrDeviceChanged", err)
+		}
+		if len(f.suspendedDevs)+len(f.loadedDevs)+len(f.resumedDevs) != 0 {
+			t.Fatal("a refused openLive reached the device")
+		}
+	})
+	t.Run("renamed while pinning", func(t *testing.T) {
+		f, _ := liveFakes(t, "vol")
+		f.onPin = func() { f.devNos["vol"] = fakeDefaultDevNo + 1 }
+		if _, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t)); !errors.Is(err, ErrDeviceChanged) {
+			t.Fatalf("openLive with the name moved = %v, want ErrDeviceChanged", err)
+		}
+		if f.unpins != 1 || f.pinned[fakeDefaultDevNo] != 0 {
+			t.Fatalf("a refused openLive left the pin held (unpins %d)", f.unpins)
+		}
+	})
+}
