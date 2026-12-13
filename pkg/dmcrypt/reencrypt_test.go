@@ -606,14 +606,18 @@ func livePendingTable(t *testing.T, done uint64) dmpkg.LiveTable {
 	t.Helper()
 	l := liveLayout(t)
 	base := l.Offset / 512
+	uuid := mappingUUID(liveHeaderUUID, "vol")
+	ref := func(tag string) string {
+		return ":64:" + keyringpkg.KeyType + ":" + keyringpkg.Description(uuid+tag)
+	}
 	var tg []dmpkg.LiveTarget
 	if done > 0 {
 		tg = append(tg, dmpkg.LiveTarget{Start: 0, Length: done / 512, Device: "7:3", Offset: base,
-			Cipher: l.New.Cipher, IVOffset: 0, Options: []string{"allow_discards"}})
+			Cipher: l.New.Cipher, IVOffset: 0, Options: []string{"allow_discards"}, KeyRef: ref("-new")})
 	}
 	if done < l.Length {
 		tg = append(tg, dmpkg.LiveTarget{Start: done / 512, Length: (l.Length - done) / 512, Device: "7:3", Offset: base + done/512,
-			Cipher: l.Old.Cipher, IVOffset: done / 512, Options: []string{"allow_discards"}})
+			Cipher: l.Old.Cipher, IVOffset: done / 512, Options: []string{"allow_discards"}, KeyRef: ref("-old")})
 	}
 	return dmpkg.LiveTable{Devices: []string{"7:3"}, Targets: tg, Sectors: l.Length / 512}
 }
@@ -637,6 +641,7 @@ func TestOnlineRotationRecoveryDiscardsItsOwnPendingTable(t *testing.T) {
 		}
 		recovery := fresh
 		recovery.Resume = true
+		recovery.Done = done
 		if err := checkLive(ctx, "vol", liveHeaderUUID, layoutTarget(recovery)); err != nil {
 			t.Fatalf("checkLive of the run's own pending table on a recovery: %v", err)
 		}
@@ -677,6 +682,12 @@ func TestOnlineRotationRecoveryRefusesAForeignPendingTable(t *testing.T) {
 		"order":    func(lt *dmpkg.LiveTable) { lt.Targets[0], lt.Targets[1] = lt.Targets[1], lt.Targets[0] },
 		"readonly": func(lt *dmpkg.LiveTable) { lt.ReadOnly = true },
 		"gap":      func(lt *dmpkg.LiveTable) { lt.Targets[1].Start++ },
+		// Same shape under another mapping's keys, or an inline key.
+		"foreign key": func(lt *dmpkg.LiveTable) {
+			lt.Targets[0].KeyRef = ":64:logon:" + keyringpkg.Description("CRYPT-OTHER-new")
+		},
+		"inline key":   func(lt *dmpkg.LiveTable) { lt.Targets[1].KeyRef = "" },
+		"swapped keys": func(lt *dmpkg.LiveTable) { lt.Targets[0].KeyRef, lt.Targets[1].KeyRef = lt.Targets[1].KeyRef, lt.Targets[0].KeyRef },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _ := liveFakes(t, "vol")
@@ -694,6 +705,76 @@ func TestOnlineRotationRecoveryRefusesAForeignPendingTable(t *testing.T) {
 			}
 			if len(f.cleared) != 0 || len(f.resumed) != 0 || len(f.loaded) != 0 {
 				t.Fatalf("cleared %v, resumed %v, loaded %d over a foreign pending table", f.cleared, f.resumed, len(f.loaded))
+			}
+		})
+	}
+}
+
+// TestOnlineRotationRecoveryKeepsAPendingTableItCannotOwn: a recovery
+// clears only a table pending on a mapping the run left suspended, split
+// at the boundary the header records. A pending table on a running mapping
+// (another manager's load in flight) or one split anywhere else is left in
+// place and the recovery refused.
+func TestOnlineRotationRecoveryKeepsAPendingTableItCannotOwn(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		flags uint32
+		done  uint64
+	}{
+		"running mapping": {unix.DM_INACTIVE_PRESENT_FLAG, 1 << 20},
+		"other boundary":  {unix.DM_SUSPEND_FLAG | unix.DM_INACTIVE_PRESENT_FLAG, 2 << 20},
+		"none recorded":   {unix.DM_SUSPEND_FLAG | unix.DM_INACTIVE_PRESENT_FLAG, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := liveFakes(t, "vol")
+			f.infoFlags = map[string]uint32{"vol": c.flags}
+			f.inactive = map[string]dmpkg.LiveTable{"vol": livePendingTable(t, 1<<20)}
+			l := liveLayout(t)
+			l.Resume = true
+			l.Done = c.done
+			if _, err := openLive(ctx, "vol", liveHeaderUUID, l); !errors.Is(err, ErrBusy) {
+				t.Fatalf("openLive = %v, want ErrBusy", err)
+			}
+			if len(f.cleared) != 0 || len(f.resumed) != 0 || len(f.loaded) != 0 {
+				t.Fatalf("cleared %v, resumed %v, loaded %d", f.cleared, f.resumed, len(f.loaded))
+			}
+		})
+	}
+}
+
+// TestOnlineRotationReloadRefusesAConcurrentLoad: a table another manager
+// loads between this run's DM_TABLE_LOAD and the resume replaces the
+// run's in the inactive slot; the reload sees it is not its own and
+// leaves the mapping suspended with nothing resumed.
+func TestOnlineRotationReloadRefusesAConcurrentLoad(t *testing.T) {
+	ctx := context.Background()
+	for name, race := range map[string]func(f *fakeDeviceMapper){
+		"foreign table": func(f *fakeDeviceMapper) {
+			pending := livePendingTable(t, 1<<20)
+			pending.Targets[0].KeyRef = ":64:logon:" + keyringpkg.Description("CRYPT-OTHER-new")
+			f.inactive["vol"] = pending
+		},
+		"cleared": func(f *fakeDeviceMapper) {
+			delete(f.inactive, "vol")
+			f.setFlags("vol", 0, unix.DM_INACTIVE_PRESENT_FLAG)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := liveFakes(t, "vol")
+			m, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t))
+			if err != nil {
+				t.Fatalf("openLive: %v", err)
+			}
+			t.Cleanup(func() { _ = m.Close() })
+			if err := m.Suspend(ctx); err != nil {
+				t.Fatalf("Suspend: %v", err)
+			}
+			f.onLoad = func(string, string, []devmapper.Table) { race(f) }
+			if err := m.Reload(ctx, 1<<20); !errors.Is(err, ErrBusy) {
+				t.Fatalf("Reload over a concurrent load = %v, want ErrBusy", err)
+			}
+			if len(f.resumed) != 0 {
+				t.Fatalf("resumed %v over a table this run did not load", f.resumed)
 			}
 		})
 	}
@@ -735,6 +816,8 @@ func TestOnlineRotationRefusesASuspensionTakenDuringTheRun(t *testing.T) {
 			t.Fatalf("Reload: %v", err)
 		}
 		f.resumed = nil
+		// An administrator suspends the mapping after the resume.
+		f.setFlags("vol", unix.DM_SUSPEND_FLAG, 0)
 		if err := m.Suspend(ctx); !errors.Is(err, ErrBusy) {
 			t.Fatalf("a later Suspend finding the mapping suspended: %v, want ErrBusy", err)
 		}
@@ -782,10 +865,11 @@ func TestOnlineRotationRefusesAnotherCryptConfiguration(t *testing.T) {
 }
 
 // A rename of the mapping and a new mapping under its old name, between
-// the identity check and the ioctls, cannot redirect them: the load and
-// the resume address the pinned device by number, so the original mapping
-// (now under another name) gets its table and is resumed, and the
-// replacement is never touched.
+// the identity check and the ioctls, cannot redirect them: the load
+// addresses the pinned device by number, and the pending table can no
+// longer be confirmed under the name before the resume, so the original
+// mapping (now under another name) stays suspended with nothing resumed,
+// and the replacement is never touched.
 func TestOnlineRotationAddressesThePinnedDeviceByNumber(t *testing.T) {
 	ctx := context.Background()
 	f, _ := liveFakes(t, "vol")
@@ -803,16 +887,16 @@ func TestOnlineRotationAddressesThePinnedDeviceByNumber(t *testing.T) {
 		f.devNos["vol-renamed"] = fakeDefaultDevNo
 		f.devNos["vol"] = replacement
 	}
-	if err := m.Reload(ctx, 4096); err != nil {
-		t.Fatalf("Reload: %v", err)
+	if err := m.Reload(ctx, 4096); !errors.Is(err, ErrDeviceChanged) {
+		t.Fatalf("Reload across a rename = %v, want ErrDeviceChanged", err)
 	}
-	for _, devs := range [][]uint64{f.suspendedDevs, f.loadedDevs, f.resumedDevs} {
+	for _, devs := range [][]uint64{f.suspendedDevs, f.loadedDevs} {
 		if len(devs) != 1 || devs[0] != fakeDefaultDevNo {
-			t.Fatalf("ioctls addressed devices %#x / %#x / %#x, want the pinned %#x only", f.suspendedDevs, f.loadedDevs, f.resumedDevs, uint64(fakeDefaultDevNo))
+			t.Fatalf("ioctls addressed devices %#x / %#x, want the pinned %#x only", f.suspendedDevs, f.loadedDevs, uint64(fakeDefaultDevNo))
 		}
 	}
-	if len(f.resumed) != 1 || f.resumed[0] != "vol-renamed" {
-		t.Fatalf("resumed %q, want the renamed original mapping only", f.resumed)
+	if len(f.resumed) != 0 || len(f.resumedDevs) != 0 {
+		t.Fatalf("resumed %q, want nothing resumed across the rename", f.resumed)
 	}
 	if got := len(f.loaded); got != 2 {
 		t.Fatalf("loaded %d targets, want 2", got)

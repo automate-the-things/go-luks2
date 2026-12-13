@@ -579,9 +579,9 @@ func TestRecoverChecksumBlockTriesTheRewrittenBlockFirst(t *testing.T) {
 	side := reencryptSide{sectorSize: 512, sectorBytes: 512, transform: tr}
 	oldKey := enclaveFrom(t, bytes.Repeat([]byte{0x11}, 64))
 	newKey := enclaveFrom(t, bytes.Repeat([]byte{0x22}, 64))
-	r := &reencryptRunner{oldKey: oldKey, newKey: newKey, old: side, new: side, sum: sha256.New, hashSize: sha256.Size}
-
 	const size, rel = 8192, 1 << 20
+	r := &reencryptRunner{oldKey: oldKey, newKey: newKey, old: side, new: side, sum: sha256.New, hashSize: sha256.Size, block: size}
+
 	plain := bytes.Repeat([]byte("generic payload "), size/16)
 	oldCipher := bytes.Clone(plain)
 	if err := side.crypt(oldKey, oldCipher, rel, false); err != nil {

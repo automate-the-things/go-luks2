@@ -394,17 +394,33 @@ func freeDigestID(m *header.Metadata) string {
 // requirement. The normal write path refuses that requirement, so this one
 // encodes around the guard; it is the only writer that may.
 func writeReencryptHeader(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, m *header.Metadata, op string) error {
+	jsonData, area, err := encodeReencryptHeader(hdr, m)
+	if err != nil {
+		return err
+	}
+	return writeEncodedReencryptHeader(ctx, dev, hdr, jsonData, area, op)
+}
+
+// encodeReencryptHeader encodes m for the header area of hdr, writing
+// nothing: a failure here is certain to have left the medium as it was.
+func encodeReencryptHeader(hdr *header.BinaryHeader, m *header.Metadata) ([]byte, int, error) {
+	if err := m.CheckRequirementsImplementedInReencryption(); err != nil {
+		return nil, 0, err
+	}
+	jsonData, area, err := header.EncodeMetadataIgnoringRequirements(hdr, m)
+	if err != nil {
+		return nil, 0, reclassifyMetadataTooLarge(err)
+	}
+	return jsonData, area, nil
+}
+
+// writeEncodedReencryptHeader writes a header encodeReencryptHeader
+// encoded, under the next sequence id.
+func writeEncodedReencryptHeader(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, jsonData []byte, area int, op string) error {
 	if err := dev.sys.keyslotWriteStep(ctx, dev, op); err != nil {
 		return err
 	}
-	if err := m.CheckRequirementsImplementedInReencryption(); err != nil {
-		return err
-	}
 	hdr.SequenceID++
-	jsonData, area, err := header.EncodeMetadataIgnoringRequirements(hdr, m)
-	if err != nil {
-		return reclassifyMetadataTooLarge(err)
-	}
 	return reclassifyMetadataTooLarge(header.WriteEncodedHeader(dev.file, hdr, jsonData, area, dev.sys.syncDevice))
 }
 
@@ -541,6 +557,16 @@ func reencryptStart(ctx context.Context, dev *keyslotDevice, oldKey, newKey encl
 	vd := out.Digests[verID]
 	vd.Type, vd.Hash, vd.Iterations, vd.Salt, vd.Digest = vkdf.Type, vkdf.Hash, *vkdf.Iterations, vkdf.Salt, vvalue
 
+	// Every checkpoint the run will write must fit the header before the
+	// init header commits the run.
+	r, err := newReencryptRunner(dev, hdr, out, oldKey, newKey, reencryptRunOptions{})
+	if err != nil {
+		return unstage(err)
+	}
+	if err := r.checkCheckpointFits(0); err != nil {
+		return unstage(err)
+	}
+
 	return writeReencryptHeader(context.WithoutCancel(ctx), dev, hdr, out, "write the reencryption init header")
 }
 
@@ -568,6 +594,40 @@ type reencryptRunner struct {
 	touched bool
 	// resume marks the recovery of an interrupted run (reencryptRunOptions).
 	resume bool
+	// maxHotzone is the caller's hot zone cap (reencryptRunOptions).
+	maxHotzone uint64
+}
+
+// zoneLength is reencrypt_length: for checksum one hash per checksum block
+// fits the area; for journal the area holds the whole zone; for none the
+// zone is the maximum hot zone. Each is capped at
+// LUKS2_REENCRYPT_MAX_HOTZONE_LENGTH and the caller's maximum, and aligned
+// to reencrypt_get_alignment. It sets the checksum block of a run that has
+// none to that alignment.
+func (r *reencryptRunner) zoneLength() (uint64, error) {
+	alignment := max(r.old.sectorBytes, r.new.sectorBytes)
+	var zone uint64
+	switch r.resilience {
+	case header.ReencryptResilienceChecksum:
+		alignment = max(alignment, r.block)
+		zone = r.areaSize / r.hashSize * r.block
+	case header.ReencryptResilienceJournal:
+		zone = r.areaSize
+	default:
+		zone = reencryptNoneHotzoneLength
+	}
+	if r.block == 0 {
+		r.block = alignment
+	}
+	zone = min(zone, reencryptMaxHotzoneLength)
+	if r.maxHotzone != 0 {
+		zone = min(zone, r.maxHotzone)
+	}
+	zone -= zone % alignment
+	if zone == 0 {
+		return 0, &errs.Error{Kind: ErrInvalidHeader, Detail: "the reencrypt keyslot area is too small for one hot zone block"}
+	}
+	return zone, nil
 }
 
 // reencryptRun runs, or resumes, the rewrite the header records: it checks
@@ -589,11 +649,17 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 	if prog.Done.Offset != 0 {
 		return &errs.Error{Kind: ErrInvalidHeader, Detail: "a forward reencryption whose done part does not start at 0"}
 	}
-	if !prog.InHotzone && (prog.Complete || prog.Done.Dynamic) {
+	if !prog.InHotzone && prog.Done.Dynamic {
 		// A dynamic done range runs to the end of the device and reports
 		// length 0: all the data is already under the new key, and only the
 		// finalization is left.
 		offset = r.dataSize
+	}
+	if prog.Complete && !prog.Done.Dynamic && offset != r.dataSize {
+		// A finite completed extent keeps its recorded length: one shorter
+		// than the mapping would put the rest under the new key unwritten.
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf(
+			"a completed reencryption of %d bytes on %d bytes of data", offset, r.dataSize)}
 	}
 	// The recorded progress is checked before any table goes live: a
 	// mapping reloaded with a prefix the device does not hold would serve
@@ -601,9 +667,19 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 	if err := r.checkProgress(prog, offset); err != nil {
 		return err
 	}
+	// The largest checkpoint the run can write must fit the header before
+	// any mapping is suspended: one that does not would strand it.
+	if err := r.checkCheckpointFits(offset); err != nil {
+		return err
+	}
+	// The state and its progress are verified: only now may a stale copy
+	// be repaired from it.
+	if err := r.repairCopies(); err != nil {
+		return err
+	}
 	r.resume = opts.resume
 	if opts.mapping != "" {
-		if r.live, err = r.openLive(ctx, opts.mapping); err != nil {
+		if r.live, err = r.openLive(ctx, opts.mapping, offset); err != nil {
 			return err
 		}
 		// The driver holds the mapping open for the run, so its device
@@ -637,6 +713,13 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 			return err
 		}
 		offset = end
+	}
+	if offset < r.dataSize {
+		// The zones still to write get a write protection the device
+		// can honour, before the first of them.
+		if err := r.protectWrites(context.WithoutCancel(ctx), offset); err != nil {
+			return err
+		}
 	}
 	for offset < r.dataSize {
 		if err := ctx.Err(); err != nil {
@@ -702,7 +785,7 @@ func (r *reencryptRunner) reload(ctx context.Context, done uint64) error {
 
 // openLive opens the volume's active mapping name for an online run,
 // describing the data segment under the old and the new key.
-func (r *reencryptRunner) openLive(ctx context.Context, name string) (reencryptlive.Mapping, error) {
+func (r *reencryptRunner) openLive(ctx context.Context, name string, done uint64) (reencryptlive.Mapping, error) {
 	devNo, err := r.dev.sys.blockDeviceOf(r.dev.file)
 	if err != nil {
 		return nil, &errs.Error{Kind: errs.KindOf(err, ErrInvalidArgument), Detail: "online reencryption needs a block device", Err: err}
@@ -731,6 +814,7 @@ func (r *reencryptRunner) openLive(ctx context.Context, name string) (reencryptl
 		Old:    oldSide,
 		New:    newSide,
 		Resume: r.resume,
+		Done:   done,
 	}
 	m, err := reencryptlive.Open(ctx, name, trimmedField(r.hdr.UUID[:]), layout)
 	if errors.Is(err, reencryptlive.ErrNoDriver) {
@@ -870,6 +954,12 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 	if err != nil {
 		return nil, err
 	}
+	return newReencryptRunner(dev, hdr, m, oldKey, newKey, opts)
+}
+
+// newReencryptRunner is loadReencryptRunner for a header already read, or
+// about to be written (the init header, checked before it commits).
+func newReencryptRunner(dev *keyslotDevice, hdr *header.BinaryHeader, m *header.Metadata, oldKey, newKey enclave.ByteAccess, opts reencryptRunOptions) (*reencryptRunner, error) {
 	state, in, err := m.ReencryptState()
 	if err != nil {
 		return nil, err
@@ -903,15 +993,6 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 	if err := reencryptDigestVerify(m, state, oldKey, newKey, dev.sys); err != nil {
 		return nil, err
 	}
-	// The state is verified: only now may a stale copy be repaired from it.
-	vhdr, _, err := dev.repairVerifiedReencryptHeader()
-	if err != nil {
-		return nil, err
-	}
-	if vhdr.SequenceID != hdr.SequenceID {
-		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "the header changed while the reencryption state was verified"}
-	}
-	r.hdr = vhdr
 	r.resilience = state.Keyslot.Resilience
 	if r.resilience == header.ReencryptResilienceChecksum {
 		if r.sum, err = reencryptChecksumHash(state.Keyslot.Hash); err != nil {
@@ -938,32 +1019,10 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 	// checkpoint: whole encryption sectors of both sides.
 	r.dataSize = reencryptAlignedSize(r.dataSize, r.old, r.new)
 
-	// reencrypt_length: for checksum one hash per checksum block fits the
-	// area; for journal the area holds the whole zone; for none the zone is
-	// the maximum hot zone. Each is capped at
-	// LUKS2_REENCRYPT_MAX_HOTZONE_LENGTH and the caller's maximum, and
-	// aligned to reencrypt_get_alignment.
-	alignment := max(r.old.sectorBytes, r.new.sectorBytes)
-	var zone uint64
-	switch r.resilience {
-	case header.ReencryptResilienceChecksum:
-		alignment = max(alignment, r.block)
-		zone = r.areaSize / r.hashSize * r.block
-	case header.ReencryptResilienceJournal:
-		zone = r.areaSize
-	default:
-		zone = reencryptNoneHotzoneLength
-	}
-	if r.block == 0 {
-		r.block = alignment
-	}
-	zone = min(zone, reencryptMaxHotzoneLength)
-	if opts.maxHotzone != 0 {
-		zone = min(zone, opts.maxHotzone)
-	}
-	zone -= zone % alignment
-	if zone == 0 {
-		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "the reencrypt keyslot area is too small for one hot zone block"}
+	r.maxHotzone = opts.maxHotzone
+	zone, err := r.zoneLength()
+	if err != nil {
+		return nil, err
 	}
 	// A data length ending inside a checksum block (an imported run whose
 	// checksum block is larger than its encryption sector) would make the
@@ -991,11 +1050,31 @@ func (r *reencryptRunner) checksums(buf []byte) []byte {
 
 // checkpoint commits the table at offset/length and carries the run on it.
 func (r *reencryptRunner) checkpoint(ctx context.Context, offset, length uint64, op string) error {
+	return r.commit(ctx, offset, length, op, false)
+}
+
+// commit is checkpoint, with hot marking the write a hot-zone header: the
+// checkpoint is encoded first, and only a checkpoint that encodes marks the
+// zone touched before its write. A checkpoint the header cannot hold fails
+// with nothing written, so an online mapping is reloaded as it was rather
+// than left suspended over a zone no header names.
+func (r *reencryptRunner) commit(ctx context.Context, offset, length uint64, op string, hot bool) error {
 	m, err := header.ReencryptCheckpoint(r.m, r.state, offset, length, r.dataSize)
 	if err != nil {
 		return err
 	}
-	if err := writeReencryptHeader(ctx, r.dev, r.hdr, m, op); err != nil {
+	jsonData, area, err := encodeReencryptHeader(r.hdr, m)
+	if err != nil {
+		return err
+	}
+	if hot {
+		// The hot-zone header may be durable even when its write reports
+		// a failure: from here a failure keeps an online mapping
+		// suspended, since writes let through now would be undone by the
+		// recovery.
+		r.touched = true
+	}
+	if err := writeEncodedReencryptHeader(ctx, r.dev, r.hdr, jsonData, area, op); err != nil {
 		return err
 	}
 	state, _, err := m.ReencryptState()
@@ -1003,6 +1082,117 @@ func (r *reencryptRunner) checkpoint(ctx context.Context, offset, length uint64,
 		return err
 	}
 	r.m, r.state = m, state
+	return nil
+}
+
+// alignment is reencrypt_get_alignment: the larger encryption sector, or
+// the checksum block when it is larger still.
+func (r *reencryptRunner) alignment() uint64 {
+	return max(r.old.sectorBytes, r.new.sectorBytes, r.block)
+}
+
+// checkCheckpointFits encodes the largest checkpoint the run writes past
+// done, a hot zone between a new-key and an old-key segment with offsets of
+// the data's magnitude, and refuses a run whose header JSON area cannot hold it. It
+// runs before the init header commits a run and before a resume suspends a
+// mapping: a checkpoint that fails to encode mid-run would leave the run
+// stuck at a zone it can never commit.
+func (r *reencryptRunner) checkCheckpointFits(done uint64) error {
+	a := r.alignment()
+	// The largest checkpoint has three segments (done, hot, rest): a zone
+	// in the middle of what is left, past the data already done.
+	offset := max(done, r.dataSize/2)
+	offset -= offset % a
+	if offset < done {
+		offset += a
+	}
+	if offset >= r.dataSize {
+		// Only the finalization is left, which drops the run's keyslot.
+		return nil
+	}
+	length := min(r.zone, (r.dataSize-offset)/2)
+	length -= length % a
+	switch {
+	case length != 0:
+	case offset == 0:
+		// Too little data for three segments: a first zone and the rest.
+		length = min(r.zone, r.dataSize)
+	default:
+		// Too little left for three segments: the last zone.
+		length = r.dataSize - offset
+	}
+	m, err := header.ReencryptCheckpoint(r.m, r.state, offset, length, r.dataSize)
+	if err != nil {
+		return err
+	}
+	if _, _, err := encodeReencryptHeader(r.hdr, m); err != nil {
+		return &errs.Error{Kind: errs.KindOf(err, ErrInvalidHeader),
+			Detail: "a checkpoint of the run does not fit the header's JSON area; the volume is left as it is", Err: err}
+	}
+	return nil
+}
+
+// repairCopies repairs a stale header copy from the verified one. It runs
+// only once the state's digest and its recorded progress are checked, so a
+// copy the run would refuse never overwrites the other one.
+func (r *reencryptRunner) repairCopies() error {
+	vhdr, _, err := r.dev.repairVerifiedReencryptHeader()
+	if err != nil {
+		return err
+	}
+	if vhdr.SequenceID != r.hdr.SequenceID {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: "the header changed while the reencryption state was verified"}
+	}
+	r.hdr = vhdr
+	return nil
+}
+
+// protectWrites moves a checksum run whose encryption sectors the device
+// does not write atomically (the check a fresh checksum start passes) to
+// journal resilience before its next zone write:
+// a crash inside an encryption sector of a checksum zone leaves neither
+// ciphertext recoverable, while a journal zone is restored from the old
+// ciphertext the area holds. It runs at a checkpoint with no hot zone,
+// rewrites the reencrypt keyslot as cryptsetup's resilience change on
+// resume does (with a new verification digest over it), and leaves the
+// data alone. A run the device writes safely, or of another resilience, is
+// left as it is.
+func (r *reencryptRunner) protectWrites(ctx context.Context, done uint64) error {
+	if r.resilience != header.ReencryptResilienceChecksum || reencryptChecksumBlockAtomic(r.dev, max(r.old.sectorBytes, r.new.sectorBytes)) == nil {
+		return nil
+	}
+	m, err := header.ReencryptWithResilience(r.m, r.state, header.ReencryptResilienceJournal)
+	if err != nil {
+		return err
+	}
+	state, _, err := m.ReencryptState()
+	if err != nil {
+		return err
+	}
+	data, err := reencryptVerificationData(m, state, r.oldKey, r.newKey)
+	if err != nil {
+		return err
+	}
+	defer custody.Release(data)
+	vd := m.Digests[state.VerificationDigest]
+	kdf, value, err := createDigest(data, vd.Hash, r.dev.sys)
+	if err != nil {
+		return err
+	}
+	vd.Type, vd.Hash, vd.Iterations, vd.Salt, vd.Digest = kdf.Type, kdf.Hash, *kdf.Iterations, kdf.Salt, value
+	next := *r
+	next.m, next.state = m, state
+	next.resilience, next.sum, next.hashSize, next.block = header.ReencryptResilienceJournal, nil, 0, 0
+	if next.zone, err = next.zoneLength(); err != nil {
+		return err
+	}
+	if err := next.checkCheckpointFits(done); err != nil {
+		return err
+	}
+	if err := writeReencryptHeader(ctx, r.dev, r.hdr, m, "switch the reencryption to journal resilience"); err != nil {
+		return err
+	}
+	*r = next
 	return nil
 }
 
@@ -1102,11 +1292,7 @@ func (r *reencryptRunner) step(ctx context.Context, offset, length uint64) error
 		}
 	}
 	if r.resilience != header.ReencryptResilienceNone {
-		// The hot-zone header may be durable even when its write reports a
-		// failure: from here a failure keeps an online mapping suspended,
-		// since writes let through now would be undone by the recovery.
-		r.touched = true
-		if err := r.checkpoint(ctx, offset, length, "write the hot zone header"); err != nil {
+		if err := r.commit(ctx, offset, length, "write the hot zone header", true); err != nil {
 			return err
 		}
 	}
@@ -1158,12 +1344,20 @@ func (r *reencryptRunner) recoverZone(ctx context.Context, zone header.Reencrypt
 	if err != nil {
 		return err
 	}
-	// Every block is resolved before anything is written: a block that is
+	// Every unit is resolved before anything is written: a unit that is
 	// neither confirmed old, confirmed new nor confirmed a tear of the two
-	// leaves the volume as it is.
-	for i := uint64(0); i < zone.Length/r.block; i++ {
-		rel := zone.Offset + i*r.block
-		if err := r.recoverChecksumBlock(buf[i*r.block:(i+1)*r.block], rel, stored[i*hashSize:(i+1)*hashSize]); err != nil {
+	// leaves the volume as it is. The unit is the checksum block, or the
+	// encryption sector when the block is smaller: a sector is one XTS
+	// tweak, so it is decrypted whole and every block checksum inside it
+	// must confirm it.
+	unit := max(r.block, r.old.sectorBytes, r.new.sectorBytes)
+	if unit%r.block != 0 || zone.Length%unit != 0 {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: "the hot zone is not a whole number of encryption sectors"}
+	}
+	per := unit / r.block * hashSize
+	for i := uint64(0); i < zone.Length/unit; i++ {
+		rel := zone.Offset + i*unit
+		if err := r.recoverChecksumBlock(buf[i*unit:(i+1)*unit], rel, stored[i*per:(i+1)*per]); err != nil {
 			return err
 		}
 	}
@@ -1179,9 +1373,11 @@ func (r *reencryptRunner) recoverZone(ctx context.Context, zone header.Reencrypt
 // wholly new, and refused when it is neither.
 const reencryptMaxTornUnits = 16
 
-// recoverChecksumBlock brings one hot-zone checksum block to plaintext in
-// place. The stored checksum is that of the block's old ciphertext, so the
-// block is accepted only when the checksum confirms what it holds: as it is
+// recoverChecksumBlock brings one hot-zone unit (a checksum block, or an
+// encryption sector of several checksum blocks) to plaintext in place. want
+// holds the checksum of every checksum block of the unit's old ciphertext,
+// in order, and a candidate matches only when each of them does. The unit
+// is accepted only when the checksums confirm what it holds: as it is
 // (old ciphertext), or with the encryption sectors read as new ciphertext
 // turned back into old ciphertext (a block wholly rewritten, or one a crash
 // tore at a sector boundary on a device that writes less than a block at a
@@ -1190,9 +1386,18 @@ const reencryptMaxTornUnits = 16
 // new only where the checksum proves it, and refuses a block nothing proves.
 func (r *reencryptRunner) recoverChecksumBlock(block []byte, rel uint64, want []byte) error {
 	matches := func(b []byte) bool {
-		h := r.sum()
-		h.Write(b)
-		return bytes.Equal(h.Sum(nil), want)
+		hs := r.hashSize
+		if r.block == 0 || uint64(len(b))%r.block != 0 || uint64(len(b))/r.block*hs != uint64(len(want)) {
+			return false
+		}
+		for i := uint64(0); i < uint64(len(b))/r.block; i++ {
+			h := r.sum()
+			h.Write(b[i*r.block : (i+1)*r.block])
+			if !bytes.Equal(h.Sum(nil), want[i*hs:(i+1)*hs]) {
+				return false
+			}
+		}
+		return true
 	}
 	if matches(block) {
 		return r.old.crypt(r.oldKey, block, rel, true)

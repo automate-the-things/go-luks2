@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strings"
 
 	devmapper "github.com/anatol/devmapper.go"
 	"golang.org/x/sys/unix"
@@ -127,7 +128,7 @@ func (m *liveMapping) discardOwnPendingTable(info *devmapper.DeviceInfo) error {
 	if checkNoPendingTable(m.name, info) == nil {
 		return nil
 	}
-	if err := checkPendingTable(m.name, info, layoutTarget(m.layout)); err != nil {
+	if err := checkPendingTable(m.name, info, layoutTarget(m.layout), &m.layout.Done); err != nil {
 		return err
 	}
 	if err := sys.clearDev(m.devNo); err != nil {
@@ -178,7 +179,7 @@ func inspectLive(name, headerUUID string, t reencryptlive.Target) (*devmapper.De
 		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrInvalidArgument,
 			Detail: fmt.Sprintf("the mapping %q is not this volume's: its device-mapper UUID is %q", name, info.UUID)})
 	}
-	if err := checkPendingTable(name, info, t); err != nil {
+	if err := checkPendingTable(name, info, t, nil); err != nil {
 		return nil, errs.At(pkgName, op, "", err)
 	}
 	if err := checkLiveDevice(name, t); err != nil {
@@ -214,12 +215,15 @@ func checkNoPendingTable(name string, info *devmapper.DeviceInfo) error {
 // the run loaded before it died between DM_TABLE_LOAD and the resume, and
 // openLive discards it before the recovery loads its own. A pending table
 // of any other shape is still refused.
-func checkPendingTable(name string, info *devmapper.DeviceInfo, t reencryptlive.Target) error {
+func checkPendingTable(name string, info *devmapper.DeviceInfo, t reencryptlive.Target, done *uint64) error {
 	err := checkNoPendingTable(name, info)
-	if err == nil || !t.Resume {
+	// The run loads its table only into a mapping it suspended, and dies,
+	// if at all, before the resume: a table pending on a running mapping
+	// is not one it left.
+	if err == nil || !t.Resume || info.Flags&unix.DM_SUSPEND_FLAG == 0 {
 		return err
 	}
-	own, terr := ownPendingTable(name, t)
+	own, terr := ownPendingTable(name, info, t, done)
 	if terr != nil {
 		return errors.Join(err, terr)
 	}
@@ -233,7 +237,7 @@ func checkPendingTable(name string, info *devmapper.DeviceInfo, t reencryptlive.
 // a reload of t writes: read-write, exactly t.Length bytes of t's device
 // from the segment's sector of the same number, a prefix under the new
 // key and the rest under the old one.
-func ownPendingTable(name string, t reencryptlive.Target) (bool, error) {
+func ownPendingTable(name string, info *devmapper.DeviceInfo, t reencryptlive.Target, done *uint64) (bool, error) {
 	table, err := sys.inactiveTable(name)
 	if err != nil {
 		return false, &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "read the mapping's pending table", Err: err}
@@ -244,17 +248,31 @@ func ownPendingTable(name string, t reencryptlive.Target) (bool, error) {
 	}
 	want := fmt.Sprintf("%d:%d", t.Major, t.Minor)
 	base := t.Offset / dmSectorSize
+	// The run's keys are keyring entries named for the mapping's UUID and
+	// the side (load): a table under any other key is someone else's,
+	// however alike its parameters.
+	keyOf := func(tg dmpkg.LiveTarget, tag string) bool {
+		return strings.HasPrefix(tg.KeyRef, ":") && strings.HasSuffix(tg.KeyRef, ":"+keyringpkg.KeyType+":"+keyringpkg.Description(info.UUID+tag))
+	}
 	var next uint64
 	for i, tg := range table.Targets {
 		if tg.Device != want || tg.Start != next || tg.Offset != base+tg.Start {
 			return false, nil
 		}
-		isNew, isOld := reloadWrites(tg, t.New, t.Flags), reloadWrites(tg, t.Old, t.Flags)
+		isNew := reloadWrites(tg, t.New, t.Flags) && keyOf(tg, "-new")
+		isOld := reloadWrites(tg, t.Old, t.Flags) && keyOf(tg, "-old")
 		switch {
 		case len(table.Targets) == 2 && i == 0 && !isNew, len(table.Targets) == 2 && i == 1 && !isOld:
 			return false, nil
 		case !isNew && !isOld:
 			return false, nil
+		}
+		if done != nil {
+			// The boundary is the prefix the header records: the run
+			// commits a checkpoint before it loads that checkpoint's table.
+			if end := (tg.Start + tg.Length) * 512; isNew && end != *done || !isNew && tg.Start*512 != *done {
+				return false, nil
+			}
 		}
 		next += tg.Length
 	}
@@ -447,9 +465,38 @@ func (m *liveMapping) Reload(ctx context.Context, done uint64) error {
 	if err != nil {
 		return errs.At(pkgName, op, "", err)
 	}
+	// DM_TABLE_LOAD and the resume are two calls, and the kernel reserves
+	// the inactive slot to no one in between: a table another manager
+	// loaded since would be the one the resume activates. The pending
+	// table must still be this load's (its extents, parameters, key
+	// references and boundary) right before the resume; otherwise the
+	// mapping stays suspended with that table pending, and nothing this
+	// rotation did not load goes live.
+	if err := m.checkOwnLoad(done); err != nil {
+		return errs.At(pkgName, op, "", err)
+	}
 	if err := sys.resumeDev(m.devNo); err != nil {
 		return errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO),
 			Detail: fmt.Sprintf("resume the mapping with its %d-target table", tables), Err: err})
+	}
+	return nil
+}
+
+// checkOwnLoad refuses a resume unless the table pending on the suspended
+// mapping is the one load just put there for done.
+func (m *liveMapping) checkOwnLoad(done uint64) error {
+	info, err := m.verify()
+	if err != nil {
+		return err
+	}
+	t := layoutTarget(m.layout)
+	own, err := ownPendingTable(m.name, info, t, &done)
+	if err != nil {
+		return err
+	}
+	if !own || info.Flags&unix.DM_INACTIVE_PRESENT_FLAG == 0 {
+		return &errs.Error{Kind: ErrBusy, Detail: fmt.Sprintf(
+			"the table pending on the mapping %q is not the one this rotation loaded: another manager changed it; the mapping stays suspended and nothing was resumed", m.name)}
 	}
 	return nil
 }

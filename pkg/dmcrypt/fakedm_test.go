@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,6 +155,36 @@ func (f *fakeDeviceMapper) devNoOf(name string) uint64 {
 	return fakeDefaultDevNo
 }
 
+// setFlags sets and clears DM_*_FLAG bits infoByName reports for name.
+func (f *fakeDeviceMapper) setFlags(name string, set, clear uint32) {
+	if f.infoFlags == nil {
+		f.infoFlags = map[string]uint32{}
+	}
+	f.infoFlags[name] = f.infoFlags[name]&^clear | set
+}
+
+// pend puts targets in name's inactive slot as the kernel reports them
+// back (512-byte sectors, keyring key reference, optional parameters), as a
+// DM_TABLE_LOAD does.
+func (f *fakeDeviceMapper) pend(name string, targets []dmpkg.CryptTarget) {
+	table := dmpkg.LiveTable{}
+	for _, c := range targets {
+		opts := slices.Clone(c.Flags)
+		if c.SectorSize != 0 && c.SectorSize != 512 {
+			opts = append(opts, fmt.Sprintf("sector_size:%d", c.SectorSize))
+		}
+		table.Devices = append(table.Devices, c.BackendDevice)
+		table.Targets = append(table.Targets, dmpkg.LiveTarget{Start: c.Start / 512, Length: c.Length / 512, Device: c.BackendDevice,
+			Offset: c.BackendOffset / 512, Cipher: c.Cipher, IVOffset: c.IVOffset, Options: opts, KeyRef: c.KeyID})
+		table.Sectors += c.Length / 512
+	}
+	if f.inactive == nil {
+		f.inactive = map[string]dmpkg.LiveTable{}
+	}
+	f.inactive[name] = table
+	f.setFlags(name, unix.DM_INACTIVE_PRESENT_FLAG, 0)
+}
+
 // install replaces the device-mapper seams for the duration of one test.
 func (f *fakeDeviceMapper) install(t *testing.T) {
 	t.Helper()
@@ -282,6 +313,9 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 			return err
 		}
 		f.suspended = append(f.suspended, name)
+		if f.suspendErr == nil {
+			f.setFlags(name, unix.DM_SUSPEND_FLAG, 0)
+		}
 		return f.suspendErr
 	}
 	sys.resumeDev = func(devNo uint64) error {
@@ -291,6 +325,11 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 			return err
 		}
 		f.resumed = append(f.resumed, name)
+		if f.resumeErr == nil {
+			// The kernel promotes the pending table and runs the device.
+			delete(f.inactive, name)
+			f.setFlags(name, 0, unix.DM_SUSPEND_FLAG|unix.DM_INACTIVE_PRESENT_FLAG)
+		}
 		return f.resumeErr
 	}
 	sys.loadDev = func(devNo uint64, targets ...dmpkg.CryptTarget) error {
@@ -309,6 +348,9 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 				SectorSize: c.SectorSize, Flags: c.Flags})
 		}
 		f.loaded = append(f.loaded, tables...)
+		if f.loadErr == nil {
+			f.pend(name, targets)
+		}
 		if f.onLoad != nil {
 			f.onLoad(name, f.targets[name], tables)
 		}
