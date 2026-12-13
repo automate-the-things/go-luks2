@@ -421,3 +421,40 @@ func TestOnlineRotationRechecksTheMappingBeforeEachStep(t *testing.T) {
 		}
 	}
 }
+
+// TestOnlineRotationKeepsAnInterruptedRunSuspended: a mapping an interrupted
+// run left suspended over a hot zone is never resumed when the check after
+// suspend fails (no table recovery has established yet), while a mapping
+// this call suspended is resumed as it was.
+func TestOnlineRotationKeepsAnInterruptedRunSuspended(t *testing.T) {
+	ctx := context.Background()
+	for _, fail := range []string{"table", "holders"} {
+		for _, pre := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/presuspended=%v", fail, pre), func(t *testing.T) {
+				f, _ := liveFakes(t, "vol")
+				m, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t))
+				if err != nil {
+					t.Fatalf("openLive: %v", err)
+				}
+				if pre {
+					f.infoFlags = map[string]uint32{"vol": unix.DM_SUSPEND_FLAG}
+				}
+				lookup := errors.New("lookup failed")
+				if fail == "table" {
+					f.tableErr = lookup
+				} else {
+					f.holdersErr = lookup
+				}
+				if err := m.Suspend(ctx); !errors.Is(err, lookup) {
+					t.Fatalf("Suspend with a failed %s lookup: %v", fail, err)
+				}
+				if pre && len(f.resumed) != 0 {
+					t.Fatalf("resumed %v a mapping an interrupted run left suspended", f.resumed)
+				}
+				if !pre && (len(f.resumed) != 1 || f.resumed[0] != "vol") {
+					t.Fatalf("resumed %v after refusing a mapping this call suspended, want [vol]", f.resumed)
+				}
+			})
+		}
+	}
+}

@@ -59,6 +59,8 @@ type fakeDeviceMapper struct {
 
 	// infoErr, when set, is returned by infoByName instead of consulting targets.
 	infoErr error
+	// infoFlags are the DM_*_FLAG bits infoByName reports per name.
+	infoFlags map[string]uint32
 
 	created  []string
 	removed  []string
@@ -191,7 +193,7 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 		if !exists {
 			return nil, os.NewSyscallError("dm ioctl", unix.ENXIO)
 		}
-		return &devmapper.DeviceInfo{Name: name, UUID: uuid, DevNo: f.devNoOf(name)}, nil
+		return &devmapper.DeviceInfo{Name: name, UUID: uuid, DevNo: f.devNoOf(name), Flags: f.infoFlags[name]}, nil
 	}
 	sys.remove = func(name string) error {
 		f.removed = append(f.removed, name)
