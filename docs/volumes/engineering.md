@@ -703,9 +703,16 @@ does not change.
 
 | Mode | Stored before the data write | Recovery of a hot zone | Hot zone length |
 |---|---|---|---|
-| checksum | sha256 of each block of old ciphertext | per block: old if the checksum matches, else new | area / hash size × block |
+| checksum | sha256 of each block of old ciphertext | per block: old if the checksum matches, else new where the checksum proves it | area / hash size × block |
 | journal (default) | the zone's old ciphertext itself | decrypt the journal with the old key, write under the new | the keyslot area size |
 | none | nothing, and no hot zone header | none: a crash mid-zone loses that zone | 32 MiB |
+
+Journal is the default. A fresh checksum run is refused with
+`ErrUnsupported`: no write path this library uses guarantees that a block is
+written untorn across a power cut, and a sector torn inside an encryption
+sector matches no checksum, so the zone would be lost. A checksum run another
+tool started is still resumed; a block is read as new only where its checksum
+proves it, and the data size must be a whole number of checksum blocks.
 
 All three cap the zone at 1 GiB and align it as below. Under none a crash
 before the data write is resumable from the last checkpoint; a crash after
@@ -719,23 +726,41 @@ leaves the header in reencryption; `ResumeReencrypt` or
 
 **Errors**. `ErrInvalidArgument`: a nil key, no keyslots or an incomplete
 list, an unknown resilience, `Reencrypt` on a volume already in reencryption,
-`ResumeReencrypt` on one that is not, or with anything but `Progress` set.
+`ResumeReencrypt` on one that is not, or with anything but `Progress` and
+`Mapping` set.
 `ErrWrongKey`: a credential that does not open its slot, or a resume
 passphrase that does not open both keys. `ErrUnsupported`: datashift,
 backward, encrypt, decrypt, an integrity change, a cipher outside the table,
 or a header with more than one segment. `ErrDeviceInUse`: the volume is open.
 `Unlock` refuses a volume in reencryption, since its requirement flag is set.
 
-**Open volumes**. This release rewrites only an inactive device: a mapped or
-mounted volume fails the exclusive claim with `ErrDeviceInUse` before
-anything is read or written. Online rotation under a live dm-crypt mapping
-(cryptsetup's dm reload of the hot zone) is not implemented.
+**Open volumes**. Without `Mapping` only an inactive device is rewritten: a
+mapped or mounted volume fails the exclusive claim with `ErrDeviceInUse`
+before anything is read or written. With `Mapping` the rotation runs online
+(cryptsetup's dm reload of the hot zone): before each zone the mapping is
+suspended, the zone is rewritten, and a table mapping the finished prefix
+under the new key and the rest under the old is loaded and resumed. A
+mapping that is already suspended, or carries a pending inactive table, is
+refused on a fresh run; one suspended by another holder during the run is
+refused with `ErrBusy` and left suspended. A failure or crash after a zone's
+data write leaves the mapping suspended; `ResumeReencrypt` with the same
+`Mapping` validates the recorded progress first (an out-of-range or
+misaligned boundary is `ErrInvalidHeader`), discards only a pending table
+the rotation itself loaded, recovers the zone, and reloads and resumes the
+mapping. The sole-holder check is a snapshot: the kernel gives no exclusive
+claim on a device a dm table already holds, so a holder that opens the
+device after the check is not excluded.
+
+**Header copies**. A header copy left stale by a crash during reencryption
+is repaired only by the runner, after the verification digest confirms the
+reencryption state; any other opener leaves both copies as they are.
 
 **Interop**. `test/integration/interop/reencrypt_test.go` runs on inactive
 loop devices: this library resumes a run `cryptsetup reencrypt --init-only`
 started and one cryptsetup was interrupted in by SIGINT; cryptsetup
-`--resume-only` finishes a run of this library canceled part way under each
-resilience; and a finished rotation with a cipher change and two rebound
+`--resume-only` finishes a run of this library canceled part way under
+journal and none resilience, and a fresh checksum run is refused with the
+volume unchanged; and a finished rotation with a cipher change and two rebound
 keyslots opens in cryptsetup under both passphrases.
 
 ### Data path

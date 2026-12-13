@@ -43,10 +43,10 @@ type ReencryptParams struct {
 	// Empty selects journal: no write path this library uses establishes
 	// that a block is written untorn across a power cut, and journal
 	// recovery does not depend on it. Checksum is used only when asked for
-	// explicitly; checksum recovery reads a block whose checksum no longer
-	// matches as wholly new, so it is still refused with ErrUnsupported when
-	// the segment's sector is larger than the device's logical sector, as a
-	// torn sector would hold old and new ciphertext under one checksum.
+	// explicitly, and a fresh checksum run is refused with ErrUnsupported:
+	// a sector torn inside an encryption sector matches no checksum, so
+	// its zone could not be recovered. A checksum run another tool started
+	// is still resumed.
 	Resilience string
 	// Keyslots names every active keyslot bound to the current volume key
 	// with the credential that opens it. Each is rebound to the new key.

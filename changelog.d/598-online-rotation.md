@@ -13,8 +13,10 @@
   same name cannot receive the rotation's tables or resumes.
 - The default resilience is journal: a logical sector size does not establish
   that a block is written untorn across a power loss, and journal recovery does
-  not depend on it. Checksum resilience is used only when asked for and the
-  encryption sector is no larger than the device's logical sector.
+  not depend on it. A fresh checksum run is refused with `ErrUnsupported`, since
+  no write path this library uses guarantees an untorn block; a checksum run
+  another tool started is still resumed, and its data must be a whole number of
+  checksum blocks. Checksum recovery tries the wholly rewritten block first.
 - A resumed checksum run, including one cryptsetup started with 4096-byte
   checksum blocks over 512-byte sectors, recovers its hot zone block by block:
   a block is accepted only as its checksum confirms it, as old ciphertext, as
@@ -32,6 +34,12 @@
   and the credentials pass: a stale header copy is repaired only after.
 - In FIPS mode, `ResumeReencrypt` refuses a recorded destination cipher a fresh
   rotation refuses, such as `aes-cbc-essiv:sha256`.
+- A resume validates the recorded progress before any reload (an out-of-range
+  or misaligned boundary is `ErrInvalidHeader`), discards only a pending table
+  the rotation itself loaded, and refuses with `ErrBusy` a mapping another
+  holder suspends during the run, leaving it suspended.
+- A header copy left stale during reencryption is repaired only by the
+  rotation, after its verification digest confirms the reencryption state.
 - Live-table reads ask the kernel to wipe its ioctl buffer (`DM_SECURE_DATA_FLAG`).
 - An interruption during online initialization no longer leaves orphan
   keyslots: the new-key keyslots are written by the reencryption's own init

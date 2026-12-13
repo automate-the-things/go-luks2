@@ -620,7 +620,7 @@ func livePendingTable(t *testing.T, done uint64) dmpkg.LiveTable {
 
 // TestOnlineRotationRecoveryDiscardsItsOwnPendingTable: the process died
 // between DM_TABLE_LOAD and the resume, so the mapping is suspended with
-// the run's own table pending. The recovery recognises that table, discards
+// the run's own table pending. The recovery recognizes that table, discards
 // it, and reloads and resumes the mapping; a fresh start still refuses it.
 func TestOnlineRotationRecoveryDiscardsItsOwnPendingTable(t *testing.T) {
 	ctx := context.Background()
