@@ -91,6 +91,20 @@ type Target struct {
 	Offset uint64
 	// Length is the mapped length in bytes the run will reload.
 	Length uint64
+	// Old and New are the crypt parameters of the segment under the old
+	// and the new key, and Flags its dm-crypt optional parameters: every
+	// target of the live table must be one the run's reload would write,
+	// so the first reload changes neither the IV calculation nor a
+	// runtime option of the mounted volume.
+	Old, New Crypt
+	Flags    []string
+}
+
+// Crypt is a side's dm-crypt parameters, without its key.
+type Crypt struct {
+	Cipher     string
+	IVTweak    uint64
+	SectorSize uint64
 }
 
 // Checker checks, without changing anything, that the mapping name is the

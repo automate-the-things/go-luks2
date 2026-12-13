@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,6 +76,36 @@ func TestParseTableDevicesReturnsOnlyEachBackingDevice(t *testing.T) {
 	for _, d := range devs {
 		if strings.Contains(d, tableCipherField) {
 			t.Fatal("a device field carries the key")
+		}
+	}
+}
+
+// TestParseLiveTableReturnsTheCryptParameters: each target's cipher, IV
+// offset and optional parameters come back, so a caller can refuse a live
+// table its reload would not reproduce; a bad option count is refused.
+func TestParseLiveTableReturnsTheCryptParameters(t *testing.T) {
+	table, _, err := parseLiveTable(tableReply(t, 0,
+		replyTarget{"crypt", "aes-xts-plain64 " + tableCipherField + " 2048 7:3 32768 2 allow_discards sector_size:4096"},
+		replyTarget{"crypt", "aes-cbc-essiv:sha256 " + tableCipherField + " 7 7:3 40960"},
+	))
+	if err != nil {
+		t.Fatalf("parseLiveTable: %v", err)
+	}
+	a, b := table.Targets[0], table.Targets[1]
+	if a.Cipher != "aes-xts-plain64" || a.IVOffset != 2048 || strings.Join(a.Options, ",") != "allow_discards,sector_size:4096" {
+		t.Fatalf("target 0 = %+v", a)
+	}
+	if b.Cipher != "aes-cbc-essiv:sha256" || b.IVOffset != 7 || len(b.Options) != 0 {
+		t.Fatalf("target 1 = %+v", b)
+	}
+	for _, tg := range table.Targets {
+		if strings.Contains(fmt.Sprint(tg), tableCipherField) {
+			t.Fatal("a parsed target carries the key")
+		}
+	}
+	for _, line := range []string{"c k 0 7:3 0 2 allow_discards", "c k 0 7:3 0 x", "c k nan 7:3 0"} {
+		if _, _, err := parseLiveTable(tableReply(t, 0, replyTarget{"crypt", line})); !errors.Is(err, errs.ErrInvalidArgument) {
+			t.Errorf("parseLiveTable(%q) = %v, want ErrInvalidArgument", line, err)
 		}
 	}
 }

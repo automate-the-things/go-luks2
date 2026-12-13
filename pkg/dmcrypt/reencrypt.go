@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	devmapper "github.com/anatol/devmapper.go"
 	"golang.org/x/sys/unix"
@@ -35,7 +36,11 @@ type liveMapping struct {
 // layoutTarget is what the mapping of l must already be: the segment's device,
 // offset and mapped length.
 func layoutTarget(l reencryptlive.Layout) reencryptlive.Target {
-	return reencryptlive.Target{Major: l.Major, Minor: l.Minor, Offset: l.Offset, Length: l.Length}
+	side := func(s reencryptlive.Side) reencryptlive.Crypt {
+		return reencryptlive.Crypt{Cipher: s.Cipher, IVTweak: s.IVTweak, SectorSize: s.SectorSize}
+	}
+	return reencryptlive.Target{Major: l.Major, Minor: l.Minor, Offset: l.Offset, Length: l.Length,
+		Old: side(l.Old), New: side(l.New), Flags: l.Flags}
 }
 
 // joinAnonymousSessionRing makes the calling thread join a new anonymous
@@ -163,12 +168,34 @@ func checkLiveDevice(name string, t reencryptlive.Target) error {
 			return &errs.Error{Kind: errs.ErrInvalidArgument,
 				Detail: fmt.Sprintf("target %d of the mapping %q maps logical sector %d to device sector %d, not to %d of the data segment", i, name, tg.Start, tg.Offset, base+tg.Start)}
 		}
+		if !reloadWrites(tg, t.Old, t.Flags) && !reloadWrites(tg, t.New, t.Flags) {
+			return &errs.Error{Kind: errs.ErrInvalidArgument,
+				Detail: fmt.Sprintf("target %d of the mapping %q (%s, IV offset %d, options %q) is not the volume's segment under either key with options %q: a reload would change the data or the options it serves", i, name, tg.Cipher, tg.IVOffset, tg.Options, t.Flags)}
+		}
 	}
 	if table.Sectors > math.MaxUint64/512 || table.Sectors*512 != t.Length {
 		return &errs.Error{Kind: errs.ErrInvalidArgument,
 			Detail: fmt.Sprintf("the mapping %q maps %d sectors of 512 bytes, not the %d bytes the rotation rewrites", name, table.Sectors, t.Length)}
 	}
 	return nil
+}
+
+// reloadWrites reports whether tg is the target a reload writes for side c:
+// its cipher, its IV offset continuing the segment's sector numbering, and
+// exactly the optional parameters the reload passes (the segment's flags,
+// then sector_size when it is not 512), in any order.
+func reloadWrites(tg dmpkg.LiveTarget, c reencryptlive.Crypt, flags []string) bool {
+	if tg.Cipher != c.Cipher || tg.Start > math.MaxUint64-c.IVTweak || tg.IVOffset != c.IVTweak+tg.Start {
+		return false
+	}
+	want := slices.Clone(flags)
+	if c.SectorSize != 0 && c.SectorSize != dmSectorSize {
+		want = append(want, fmt.Sprintf("sector_size:%d", c.SectorSize))
+	}
+	got := slices.Clone(tg.Options)
+	slices.Sort(want)
+	slices.Sort(got)
+	return slices.Equal(got, want)
 }
 
 // verify checks that the mapping's name still resolves to the device and
