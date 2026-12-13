@@ -606,6 +606,17 @@ func SuspendDevice(devNo uint64) error {
 	return controlIoctl(unix.DM_DEV_SUSPEND, "DM_DEV_SUSPEND", buf)
 }
 
+// ClearTableDevice discards the table pending in the inactive slot of the
+// mapping devNo (DM_TABLE_CLEAR), addressed by device number alone. The
+// live table and the suspension are left as they are.
+func ClearTableDevice(devNo uint64) error {
+	buf, err := devRequest(devNo, 0, 0, nil)
+	if err != nil {
+		return err
+	}
+	return controlIoctl(unix.DM_TABLE_CLEAR, "DM_TABLE_CLEAR", buf)
+}
+
 // ResumeDevice resumes the mapping whose device number is devNo, making its
 // inactive table live when one is loaded.
 func ResumeDevice(devNo uint64) error {
@@ -682,6 +693,19 @@ func ReadLiveTable(name string) (LiveTable, error) {
 	return LiveTable{}, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm table status: table too large"}
 }
 
+// ReadInactiveTable is ReadLiveTable for the table loaded in the mapping's
+// inactive slot (DM_QUERY_INACTIVE_TABLE_FLAG): the one a resume would
+// activate. A mapping with no pending table reports no targets.
+func ReadInactiveTable(name string) (LiveTable, error) {
+	for size := tableStatusInitialSize; size <= maxDmIoctlData; size *= 2 {
+		table, full, err := tableOnce(name, size, unix.DM_QUERY_INACTIVE_TABLE_FLAG)
+		if err != nil || !full {
+			return table, err
+		}
+	}
+	return LiveTable{}, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm table status: table too large"}
+}
+
 // Holders returns the kernel names of the devices stacked on the block
 // device major:minor (the entries of /sys/dev/block/<major>:<minor>/holders),
 // for example "dm-3" for a device-mapper device built on it.
@@ -705,7 +729,13 @@ func holdersIn(root string, major, minor uint32) ([]string, error) {
 // liveTableOnce issues one DM_TABLE_STATUS with a reply buffer of size
 // bytes; full reports a reply the kernel truncated.
 func liveTableOnce(name string, size int) (table LiveTable, full bool, err error) {
-	req, err := tableStatusRequest(name, size)
+	return tableOnce(name, size, 0)
+}
+
+// tableOnce is liveTableOnce with extra request flags:
+// DM_QUERY_INACTIVE_TABLE_FLAG reads the table pending in the inactive slot.
+func tableOnce(name string, size int, extra uint32) (table LiveTable, full bool, err error) {
+	req, err := tableStatusRequestFlags(name, size, extra)
 	if err != nil {
 		return LiveTable{}, false, err
 	}
@@ -757,6 +787,11 @@ func protectedBuffer(size int) (buf []byte, release func(), err error) {
 // tableStatusRequest builds a DM_TABLE_STATUS request for the table (not the
 // status) of name, with a reply area making the buffer size bytes long.
 func tableStatusRequest(name string, size int) ([]byte, error) {
+	return tableStatusRequestFlags(name, size, 0)
+}
+
+// tableStatusRequestFlags is tableStatusRequest with extra request flags.
+func tableStatusRequestFlags(name string, size int, extra uint32) ([]byte, error) {
 	var req unix.DmIoctl
 	if len(name) >= len(req.Name) || strings.IndexByte(name, 0) >= 0 {
 		return nil, ErrNameTooLong
@@ -769,7 +804,7 @@ func tableStatusRequest(name string, size int) ([]byte, error) {
 	req.Data_start = unix.SizeofDmIoctl
 	// The table reply can hold an inline volume key: DM_SECURE_DATA_FLAG
 	// has the kernel wipe its ioctl buffer, as protectedBuffer wipes ours.
-	req.Flags = unix.DM_STATUS_TABLE_FLAG | unix.DM_SECURE_DATA_FLAG
+	req.Flags = unix.DM_STATUS_TABLE_FLAG | unix.DM_SECURE_DATA_FLAG | extra
 	copy(req.Name[:len(req.Name)-1], name)
 	var hdr bytes.Buffer
 	if err := binary.Write(&hdr, binary.NativeEndian, &req); err != nil {

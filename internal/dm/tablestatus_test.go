@@ -230,6 +230,34 @@ func TestTableStatusRequestLayout(t *testing.T) {
 	}
 }
 
+// TestInactiveTableStatusRequest: the request reading a pending table sets
+// DM_QUERY_INACTIVE_TABLE_FLAG on top of the live-table flags, and the
+// live-table request never does.
+func TestInactiveTableStatusRequest(t *testing.T) {
+	ne := binary.NativeEndian
+	buf, err := tableStatusRequestFlags("vol", 4096, unix.DM_QUERY_INACTIVE_TABLE_FLAG)
+	if err != nil {
+		t.Fatalf("tableStatusRequestFlags: %v", err)
+	}
+	want := uint32(unix.DM_STATUS_TABLE_FLAG | unix.DM_SECURE_DATA_FLAG | unix.DM_QUERY_INACTIVE_TABLE_FLAG)
+	if got := ne.Uint32(buf[28:]); got&want != want {
+		t.Fatalf("inactive table request flags = %#x, want %#x set", got, want)
+	}
+	live, err := tableStatusRequest("vol", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ne.Uint32(live[28:])&unix.DM_QUERY_INACTIVE_TABLE_FLAG != 0 {
+		t.Fatal("the live table request queries the inactive slot")
+	}
+}
+
+func TestClearTableDeviceRefusesNoDevice(t *testing.T) {
+	if err := ClearTableDevice(0); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("ClearTableDevice(0) = %v, want ErrInvalidArgument", err)
+	}
+}
+
 func TestTableDevicesRefusesABadName(t *testing.T) {
 	if _, err := ReadLiveTable(strings.Repeat("n", 128)); !errors.Is(err, ErrNameTooLong) {
 		t.Fatalf("ReadLiveTable with an oversized name = %v, want ErrNameTooLong", err)

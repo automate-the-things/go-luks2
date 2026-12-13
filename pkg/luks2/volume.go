@@ -71,7 +71,7 @@ func defaultVolumeSys() volumeSys {
 		fipsMode:     fips.Probe,
 
 		blockDeviceOf:        statBlockDeviceOf,
-		atomicWriteUnit:      logicalSectorSize,
+		atomicWriteUnit:      noAtomicWriteUnit,
 		calibratedCountFloor: pbkdf2FloorFor,
 		digestIterationsFor:  calibrateDigestIterations,
 		dropDeviceCache:      device.DropCache,

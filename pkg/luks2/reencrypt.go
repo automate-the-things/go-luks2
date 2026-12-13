@@ -58,6 +58,10 @@ type reencryptRunOptions struct {
 	// run suspends it around each hot zone and reloads it with the zone
 	// under the new key before resuming it (online reencryption).
 	mapping string
+	// resume marks the recovery of an interrupted run (ResumeReencrypt):
+	// only then may the mapping be found suspended, or carry the pending
+	// table the interrupted run loaded.
+	resume bool
 }
 
 func reencryptUnsupported(format string, a ...any) error {
@@ -562,6 +566,8 @@ type reencryptRunner struct {
 	// touched records that a data write was issued since the last
 	// suspend: the mapping's old table no longer maps the zone right.
 	touched bool
+	// resume marks the recovery of an interrupted run (reencryptRunOptions).
+	resume bool
 }
 
 // reencryptRun runs, or resumes, the rewrite the header records: it checks
@@ -589,6 +595,13 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 		// finalization is left.
 		offset = r.dataSize
 	}
+	// The recorded progress is checked before any table goes live: a
+	// mapping reloaded with a prefix the device does not hold would serve
+	// old-key sectors through the new key.
+	if err := r.checkProgress(prog, offset); err != nil {
+		return err
+	}
+	r.resume = opts.resume
 	if opts.mapping != "" {
 		if r.live, err = r.openLive(ctx, opts.mapping); err != nil {
 			return err
@@ -717,6 +730,7 @@ func (r *reencryptRunner) openLive(ctx context.Context, name string) (reencryptl
 		Flags:  flags,
 		Old:    oldSide,
 		New:    newSide,
+		Resume: r.resume,
 	}
 	m, err := reencryptlive.Open(ctx, name, trimmedField(r.hdr.UUID[:]), layout)
 	if errors.Is(err, reencryptlive.ErrNoDriver) {
@@ -810,15 +824,40 @@ func reencryptAlignedSize(size uint64, old, new reencryptSide) uint64 {
 	return size - size%align
 }
 
+// reencryptChecksumGeometry refuses a checksum run whose data ends inside a
+// checksum block: the last zone would end off the block grid, which its
+// checkpoint and every recovery of it refuse.
+func reencryptChecksumGeometry(resilience string, block, dataSize uint64) error {
+	if resilience != header.ReencryptResilienceChecksum {
+		return nil
+	}
+	if block == 0 || dataSize%block != 0 {
+		return reencryptUnsupported("checksum resilience over %d-byte blocks on %d bytes of data that end inside a block", block, dataSize)
+	}
+	return nil
+}
+
 // reencryptChecksumBlockAtomic refuses a checksum run whose block the device
 // does not write atomically. Recovery confirms a torn checksum block only
 // where it tore at encryption-sector boundaries (recoverChecksumBlock); a
 // sector torn inside matches no mix of old and new and leaves the volume
 // stuck in reencryption, so a fresh run is not started over one.
+// noAtomicWriteUnit is the atomic write unit of the run's write path: none.
+// The hot zone is written through the page cache with an ordinary write, and
+// neither the logical sector size (BLKSSZGET) nor the page size is a
+// power-loss atomicity guarantee for it, so a fresh checksum run, whose
+// recovery has no copy of a sector torn inside, is never started on it.
+// Resuming a checksum run another tool started is unaffected. Tests model a
+// device with a guaranteed unit through volumeSys.atomicWriteUnit.
+func noAtomicWriteUnit(*os.File) (uint64, error) { return 0, nil }
+
 func reencryptChecksumBlockAtomic(dev *keyslotDevice, block uint64) error {
 	unit, err := dev.sys.atomicWriteUnit(dev.file)
 	if err != nil {
-		return &errs.Error{Kind: errs.KindOf(err, ErrIO), Detail: "read the device's logical sector size", Err: err}
+		return &errs.Error{Kind: errs.KindOf(err, ErrIO), Detail: "read the device's atomic write unit", Err: err}
+	}
+	if unit == 0 {
+		return reencryptUnsupported("checksum resilience: the write path guarantees no atomic write unit, so a crash can tear an encryption sector the checksum cannot restore; use journal resilience")
 	}
 	if block == 0 || block > unit {
 		return reencryptUnsupported("checksum resilience over %d-byte blocks on a device that writes %d bytes atomically: a crash can tear a block", block, unit)
@@ -917,6 +956,14 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 	if zone == 0 {
 		return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "the reencrypt keyslot area is too small for one hot zone block"}
 	}
+	// A data length ending inside a checksum block (an imported run whose
+	// checksum block is larger than its encryption sector) would make the
+	// last zone end off the checksum-block grid: its checkpoint and every
+	// recovery of it refuse that boundary, leaving an online mapping
+	// suspended. Refused here, before the run writes anything.
+	if err := reencryptChecksumGeometry(r.resilience, r.block, r.dataSize); err != nil {
+		return nil, err
+	}
 	r.zone = zone
 	return r, nil
 }
@@ -947,6 +994,26 @@ func (r *reencryptRunner) checkpoint(ctx context.Context, offset, length uint64,
 		return err
 	}
 	r.m, r.state = m, state
+	return nil
+}
+
+// checkProgress refuses recorded progress the run cannot hold to: a done
+// prefix past the data or inside an encryption sector, or a hot zone that
+// does not start where the done prefix ends or runs past the data. The
+// verification digest does not cover these extents, so they are checked
+// before any table goes live or any byte is written.
+func (r *reencryptRunner) checkProgress(prog header.ReencryptProgress, offset uint64) error {
+	align := max(r.old.sectorBytes, r.new.sectorBytes)
+	if offset > r.dataSize || (align != 0 && offset%align != 0) {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("a reencrypted prefix of %d bytes outside the %d bytes of data, or not whole sectors", offset, r.dataSize)}
+	}
+	if !prog.InHotzone {
+		return nil
+	}
+	z := prog.Hotzone
+	if z.Offset != offset || z.Length == 0 || z.Length > r.dataSize-offset {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: fmt.Sprintf("a hot zone of %d bytes at %d that does not follow the %d-byte reencrypted prefix within the data", z.Length, z.Offset, offset)}
+	}
 	return nil
 }
 

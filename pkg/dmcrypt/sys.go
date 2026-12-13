@@ -39,6 +39,11 @@ type seams struct {
 	// nothing else of the table; holders lists the devices stacked on a
 	// block device (sysfs holders, "dm-<minor>" for a mapping).
 	liveTable func(name string) (dmpkg.LiveTable, error)
+	// inactiveTable reads the table pending in a mapping's inactive slot
+	// as liveTable reads the live one; clearDev discards that pending
+	// table (DM_TABLE_CLEAR) by device number.
+	inactiveTable func(name string) (dmpkg.LiveTable, error)
+	clearDev      func(devNo uint64) error
 	// suspendDev, resumeDev and loadDev drive an online rotation's mapping
 	// by its device number alone (no name or UUID in the request), so a
 	// rename or a new mapping under the old name cannot redirect them;
@@ -106,6 +111,8 @@ func liveSeams() seams {
 
 		loadIntegrity:           dmpkg.LoadIntegrityTable,
 		liveTable:               dmpkg.ReadLiveTable,
+		inactiveTable:           dmpkg.ReadInactiveTable,
+		clearDev:                dmpkg.ClearTableDevice,
 		suspendDev:              dmpkg.SuspendDevice,
 		resumeDev:               dmpkg.ResumeDevice,
 		loadDev:                 dmpkg.LoadCryptTable,

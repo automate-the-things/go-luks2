@@ -102,6 +102,12 @@ type fakeDeviceMapper struct {
 	pinErr error
 	onPin  func()
 	unpins int
+
+	// inactive is the table inactiveTable reports pending per name;
+	// cleared records each device number clearDev addressed, which drops
+	// the name's pending table and its DM_INACTIVE_PRESENT_FLAG.
+	inactive map[string]dmpkg.LiveTable
+	cleared  []uint64
 }
 
 // nameOfDev is the mapping whose device number is devNo now, or ENXIO.
@@ -205,6 +211,19 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 			}
 		}
 		return dmpkg.LiveTable{Devices: devs, Targets: targets, Sectors: sectors, ReadOnly: f.tableReadOnly[name]}, nil
+	}
+	sys.inactiveTable = func(name string) (dmpkg.LiveTable, error) {
+		return f.inactive[name], nil
+	}
+	sys.clearDev = func(devNo uint64) error {
+		f.cleared = append(f.cleared, devNo)
+		name, err := f.nameOfDev("DM_TABLE_CLEAR", devNo)
+		if err != nil {
+			return err
+		}
+		delete(f.inactive, name)
+		f.infoFlags[name] &^= unix.DM_INACTIVE_PRESENT_FLAG
+		return nil
 	}
 	sys.holders = func(major, minor uint32) ([]string, error) {
 		if f.holdersErr != nil {
