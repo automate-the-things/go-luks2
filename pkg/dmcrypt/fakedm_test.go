@@ -9,6 +9,7 @@ package dmcrypt
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -90,6 +91,47 @@ type fakeDeviceMapper struct {
 	superblock     []byte
 	superblockErr  error
 	superblockRead []uint64
+
+	// loadedDevs, suspendedDevs and resumedDevs record the device number
+	// each by-number load, suspend and resume addressed; the fake resolves
+	// it to the mapping that has that number now.
+	loadedDevs, suspendedDevs, resumedDevs []uint64
+	// pinned counts the open pins per device number (pinErr fails a pin);
+	// remove refuses a pinned device, as the kernel refuses an open one.
+	pinned map[uint64]int
+	pinErr error
+	onPin  func()
+	unpins int
+}
+
+// nameOfDev is the mapping whose device number is devNo now, or ENXIO.
+func (f *fakeDeviceMapper) nameOfDev(op string, devNo uint64) (string, error) {
+	var found []string
+	for name := range f.targets {
+		if f.devNoOf(name) == devNo {
+			found = append(found, name)
+		}
+	}
+	if len(found) != 1 {
+		return "", os.NewSyscallError("dm ioctl "+op, unix.ENXIO)
+	}
+	return found[0], nil
+}
+
+// fakePin is one open pin of the fake.
+type fakePin struct {
+	f     *fakeDeviceMapper
+	devNo uint64
+	done  bool
+}
+
+func (p *fakePin) Close() error {
+	if !p.done {
+		p.done = true
+		p.f.pinned[p.devNo]--
+		p.f.unpins++
+	}
+	return nil
 }
 
 // fakeDefaultDevNo is the device number of a target a test placed directly.
@@ -206,11 +248,66 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 		if f.removeErr != nil {
 			return f.removeErr
 		}
+		if _, exists := f.targets[name]; exists && f.pinned[f.devNoOf(name)] > 0 {
+			return os.NewSyscallError("dm ioctl DM_DEV_REMOVE", unix.EBUSY)
+		}
 		delete(f.targets, name)
 		delete(f.devNos, name)
 		return nil
 	}
 	sys.ensureNode = func(context.Context, string, *devmapper.DeviceInfo) error { return f.nodeErr }
+	sys.suspendDev = func(devNo uint64) error {
+		f.suspendedDevs = append(f.suspendedDevs, devNo)
+		name, err := f.nameOfDev("DM_DEV_SUSPEND", devNo)
+		if err != nil {
+			return err
+		}
+		f.suspended = append(f.suspended, name)
+		return f.suspendErr
+	}
+	sys.resumeDev = func(devNo uint64) error {
+		f.resumedDevs = append(f.resumedDevs, devNo)
+		name, err := f.nameOfDev("DM_DEV_SUSPEND", devNo)
+		if err != nil {
+			return err
+		}
+		f.resumed = append(f.resumed, name)
+		return f.resumeErr
+	}
+	sys.loadDev = func(devNo uint64, targets ...dmpkg.CryptTarget) error {
+		f.loadedDevs = append(f.loadedDevs, devNo)
+		name, err := f.nameOfDev("DM_TABLE_LOAD", devNo)
+		if err != nil {
+			return err
+		}
+		tables := make([]devmapper.Table, 0, len(targets))
+		for _, c := range targets {
+			if _, err := c.Spec(); err != nil {
+				return err
+			}
+			tables = append(tables, devmapper.CryptTable{Start: c.Start, Length: c.Length, BackendDevice: c.BackendDevice,
+				BackendOffset: c.BackendOffset, Encryption: c.Cipher, KeyID: c.KeyID, IVTweak: c.IVOffset,
+				SectorSize: c.SectorSize, Flags: c.Flags})
+		}
+		f.loaded = append(f.loaded, tables...)
+		if f.onLoad != nil {
+			f.onLoad(name, f.targets[name], tables)
+		}
+		return f.loadErr
+	}
+	sys.pinDevice = func(_ context.Context, name string, info *devmapper.DeviceInfo) (io.Closer, error) {
+		if f.pinErr != nil {
+			return nil, f.pinErr
+		}
+		if f.pinned == nil {
+			f.pinned = map[uint64]int{}
+		}
+		f.pinned[info.DevNo]++
+		if f.onPin != nil {
+			f.onPin()
+		}
+		return &fakePin{f: f, devNo: info.DevNo}, nil
+	}
 	sys.waitReady = func(_ context.Context, _ string, info *devmapper.DeviceInfo) error {
 		f.readyInfo = info
 		return f.readyErr

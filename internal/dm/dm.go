@@ -502,6 +502,133 @@ func LoadIntegrityTable(name string, t IntegrityTable) error {
 	return controlIoctl(unix.DM_TABLE_LOAD, "DM_TABLE_LOAD", buf)
 }
 
+// CryptTarget is one dm-crypt target of a table loaded by device number.
+// Its key is a keyring reference only (KeyID, as ":32:logon:desc"): this
+// package never formats key bytes into a table. Start, Length and
+// BackendOffset are in bytes, whole 512-byte sectors; IVOffset is the IV
+// offset in 512-byte sectors.
+type CryptTarget struct {
+	Start, Length uint64
+	BackendDevice string
+	BackendOffset uint64
+	Cipher        string
+	KeyID         string
+	IVOffset      uint64
+	SectorSize    uint64
+	Flags         []string
+}
+
+// Spec is the target's dm-crypt parameter string, as
+// devmapper.CryptTable.buildSpec formats it: cipher, key, IV offset,
+// device, device sector, the number of optional parameters and the
+// parameters, sector_size last when it is not 512.
+func (c CryptTarget) Spec() (string, error) {
+	if !strings.HasPrefix(c.KeyID, ":") {
+		return "", &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-crypt table: the key must be a keyring reference"}
+	}
+	if c.Length == 0 || c.Start%512 != 0 || c.Length%512 != 0 || c.BackendOffset%512 != 0 {
+		return "", &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-crypt table: a target that is not whole 512-byte sectors"}
+	}
+	flags := append([]string{}, c.Flags...)
+	if c.SectorSize != 0 && c.SectorSize != 512 {
+		flags = append(flags, "sector_size:"+strconv.FormatUint(c.SectorSize, 10))
+	}
+	args := []string{c.Cipher, c.KeyID, strconv.FormatUint(c.IVOffset, 10), c.BackendDevice,
+		strconv.FormatUint(c.BackendOffset/512, 10), strconv.Itoa(len(flags))}
+	args = append(args, flags...)
+	spec := strings.Join(args, " ")
+	if strings.IndexByte(spec, 0) >= 0 {
+		return "", &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-crypt table: a NUL in the parameters"}
+	}
+	return spec, nil
+}
+
+// udevPrimarySource is DM_UDEV_PRIMARY_SOURCE_FLAG in the event_nr field,
+// as libdevmapper (and devmapper.Resume) set it on a resume.
+const udevPrimarySource = 0x0040 << 16
+
+// devRequest is a dm_ioctl addressed by device number alone: name and UUID
+// stay empty, so the kernel looks the device up by devNo (dm-ioctl's
+// find_device), and a rename or a new mapping under the old name cannot
+// redirect the call. targets are the table's (type "crypt") for a load.
+func devRequest(devNo uint64, flags, eventNr uint32, targets []CryptTarget) ([]byte, error) {
+	if devNo == 0 {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm ioctl: no device number"}
+	}
+	specs := make([]string, len(targets))
+	total := unix.SizeofDmIoctl
+	for i, t := range targets {
+		spec, err := t.Spec()
+		if err != nil {
+			return nil, err
+		}
+		specs[i] = spec
+		total += unix.SizeofDmTargetSpec + (len(spec)+1+7)&^7
+		if total > maxDmIoctlData {
+			return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-crypt table: request too large"}
+		}
+	}
+	var req unix.DmIoctl
+	req.Version = [3]uint32{4, 0, 0}
+	req.Data_size = uint32(total)
+	req.Data_start = unix.SizeofDmIoctl
+	req.Target_count = uint32(len(targets))
+	req.Flags = flags
+	req.Event_nr = eventNr
+	req.Dev = devNo
+	var buf bytes.Buffer
+	buf.Grow(total)
+	if err := binary.Write(&buf, binary.NativeEndian, &req); err != nil {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm ioctl: marshal dm_ioctl", Err: err}
+	}
+	for i, t := range targets {
+		next := unix.SizeofDmTargetSpec + (len(specs[i])+1+7)&^7
+		spec := unix.DmTargetSpec{Sector_start: t.Start / 512, Length: t.Length / 512, Next: uint32(next)}
+		copy(spec.Target_type[:len(spec.Target_type)-1], "crypt")
+		if err := binary.Write(&buf, binary.NativeEndian, &spec); err != nil {
+			return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm ioctl: marshal dm_target_spec", Err: err}
+		}
+		buf.WriteString(specs[i])
+		buf.Write(make([]byte, next-unix.SizeofDmTargetSpec-len(specs[i])))
+	}
+	out := make([]byte, total)
+	copy(out, buf.Bytes())
+	return out, nil
+}
+
+// SuspendDevice suspends the mapping whose device number is devNo; the
+// kernel flushes the I/O in flight first.
+func SuspendDevice(devNo uint64) error {
+	buf, err := devRequest(devNo, unix.DM_SUSPEND_FLAG, 0, nil)
+	if err != nil {
+		return err
+	}
+	return controlIoctl(unix.DM_DEV_SUSPEND, "DM_DEV_SUSPEND", buf)
+}
+
+// ResumeDevice resumes the mapping whose device number is devNo, making its
+// inactive table live when one is loaded.
+func ResumeDevice(devNo uint64) error {
+	buf, err := devRequest(devNo, 0, udevPrimarySource, nil)
+	if err != nil {
+		return err
+	}
+	return controlIoctl(unix.DM_DEV_SUSPEND, "DM_DEV_SUSPEND", buf)
+}
+
+// LoadCryptTable loads targets as the inactive table of the mapping whose
+// device number is devNo, read-write.
+func LoadCryptTable(devNo uint64, targets ...CryptTarget) error {
+	if len(targets) == 0 {
+		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-crypt table: no target"}
+	}
+	buf, err := devRequest(devNo, 0, 0, targets)
+	if err != nil {
+		return err
+	}
+	return controlIoctl(unix.DM_TABLE_LOAD, "DM_TABLE_LOAD", buf)
+}
+
 // tableStatusInitialSize is the first reply buffer TableDevices offers the
 // kernel; a table that does not fit doubles it, up to maxDmIoctlData.
 const tableStatusInitialSize = 16 << 10

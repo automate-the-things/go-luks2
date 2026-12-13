@@ -570,7 +570,7 @@ type reencryptRunner struct {
 // ctx is checked between hot zones; a canceled run returns ctx.Err() with the
 // header at the last checkpoint, and resumes from it. The caller holds the
 // device lock.
-func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, opts reencryptRunOptions) error {
+func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, opts reencryptRunOptions) (runErr error) {
 	r, err := loadReencryptRunner(dev, oldKey, newKey, opts)
 	if err != nil {
 		return err
@@ -593,6 +593,14 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 		if r.live, err = r.openLive(ctx, opts.mapping); err != nil {
 			return err
 		}
+		// The driver holds the mapping open for the run, so its device
+		// number cannot pass to another mapping; released however the run
+		// ends.
+		defer func() {
+			if cerr := r.live.Close(); cerr != nil {
+				runErr = errors.Join(runErr, &errs.Error{Kind: errs.KindOf(cerr, errs.ErrIO), Detail: "release the mapping", Err: cerr})
+			}
+		}()
 	}
 	if prog.InHotzone || r.live != nil {
 		// An online resume also reloads the mapping here: after a crash of
