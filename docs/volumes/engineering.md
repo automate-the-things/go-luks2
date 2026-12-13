@@ -703,8 +703,8 @@ does not change.
 
 | Mode | Stored before the data write | Recovery of a hot zone | Hot zone length |
 |---|---|---|---|
-| checksum (default) | sha256 of each block of old ciphertext | per block: old if the checksum matches, else new | area / hash size × block |
-| journal | the zone's old ciphertext itself | decrypt the journal with the old key, write under the new | the keyslot area size |
+| checksum | sha256 of each block of old ciphertext | per block: old if the checksum matches, else new | area / hash size × block |
+| journal (default) | the zone's old ciphertext itself | decrypt the journal with the old key, write under the new | the keyslot area size |
 | none | nothing, and no hot zone header | none: a crash mid-zone loses that zone | 32 MiB |
 
 All three cap the zone at 1 GiB and align it as below. Under none a crash
