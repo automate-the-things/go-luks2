@@ -600,3 +600,26 @@ func (m *Metadata) CheckRequirementsImplemented() error {
 	}
 	return nil
 }
+
+// CheckRequirementsImplementedInReencryption is CheckRequirementsImplemented
+// for the writer of a container in reencryption: the one online-reencrypt
+// requirement the run itself carries is exempt, and every other mandatory
+// entry must be implemented. A stale copy declaring another requirement
+// (inline-hw-tags, an unknown flag) is refused, never rewritten.
+func (m *Metadata) CheckRequirementsImplementedInReencryption() error {
+	if m == nil || m.Config == nil || m.Config.Requirements == nil {
+		return nil
+	}
+	flag, in := m.onlineReencryptRequirement()
+	mandatory := m.Config.Requirements.Mandatory
+	for _, requirement := range mandatory {
+		if in && requirement == flag {
+			in = false // exempt once: a second copy of the flag is not the run's
+			continue
+		}
+		if !implementedRequirements[requirement] {
+			return &UnsupportedRequirementError{Requirement: requirement, Mandatory: mandatory}
+		}
+	}
+	return nil
+}
