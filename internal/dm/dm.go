@@ -591,8 +591,11 @@ func liveTableOnce(name string, size int) (table LiveTable, full bool, err error
 }
 
 // protectedBuffer maps size bytes of anonymous memory, locked so it is
-// never swapped and marked MADV_DONTDUMP so no core dump holds it. release
-// zeroes and unmaps it.
+// never swapped, marked MADV_DONTDUMP so no core dump holds it and
+// MADV_DONTFORK so no child forked while it holds a reply inherits a copy
+// (outside the parent's lock, beyond the reach of its wipe). Every advice
+// is applied before the buffer is returned, so before any ioctl fills it.
+// release zeroes and unmaps it.
 func protectedBuffer(size int) (buf []byte, release func(), err error) {
 	buf, err = unix.Mmap(-1, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_ANON|unix.MAP_PRIVATE)
 	if err != nil {
@@ -602,6 +605,10 @@ func protectedBuffer(size int) (buf []byte, release func(), err error) {
 	if err := unix.Madvise(buf, unix.MADV_DONTDUMP); err != nil {
 		unmap()
 		return nil, nil, &errs.Error{Kind: errs.ErrIO, Detail: "dm table status: keep the reply buffer out of core dumps", Err: err}
+	}
+	if err := unix.Madvise(buf, unix.MADV_DONTFORK); err != nil {
+		unmap()
+		return nil, nil, &errs.Error{Kind: errs.ErrIO, Detail: "dm table status: keep the reply buffer out of forked children", Err: err}
 	}
 	if err := unix.Mlock(buf); err != nil {
 		unmap()
