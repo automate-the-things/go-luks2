@@ -572,7 +572,11 @@ func devRequest(devNo uint64, flags, eventNr uint32, targets []CryptTarget) ([]b
 	req.Version = [3]uint32{4, 0, 0}
 	req.Data_size = uint32(total)
 	req.Data_start = unix.SizeofDmIoctl
-	req.Target_count = uint32(len(targets))
+	count := len(targets)
+	if count < 0 || count > maxDmIoctlData {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-crypt table: request too large"}
+	}
+	req.Target_count = uint32(count)
 	req.Flags = flags
 	req.Event_nr = eventNr
 	req.Dev = devNo
@@ -583,6 +587,9 @@ func devRequest(devNo uint64, flags, eventNr uint32, targets []CryptTarget) ([]b
 	}
 	for i, t := range targets {
 		next := unix.SizeofDmTargetSpec + (len(specs[i])+1+7)&^7
+		if next < 0 || next > maxDmIoctlData {
+			return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-crypt table: request too large"}
+		}
 		spec := unix.DmTargetSpec{Sector_start: t.Start / 512, Length: t.Length / 512, Next: uint32(next)}
 		copy(spec.Target_type[:len(spec.Target_type)-1], "crypt")
 		if err := binary.Write(&buf, binary.NativeEndian, &spec); err != nil {

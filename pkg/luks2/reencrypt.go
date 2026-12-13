@@ -716,7 +716,7 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 	}
 	if offset < r.dataSize {
 		// The zones still to write get a write protection the device
-		// can honour, before the first of them.
+		// can honor, before the first of them.
 		if err := r.protectWrites(context.WithoutCancel(ctx), offset); err != nil {
 			return err
 		}
