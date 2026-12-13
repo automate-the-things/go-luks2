@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """code-review.yml v5.20.6 tests (owner ruling 1993): the blocking set is a repository variable.
 
 REVIEW_BLOCKING (vars) names the priorities whose findings make the Codex verdict
