@@ -28,6 +28,10 @@ var ErrCheckFailed = errors.New("consumer check failed")
 // whose binary does not report the tag.
 var ErrBadAssets = errors.New("release assets")
 
+// ErrUnknownProgram is returned for a command naming a program consumercheck
+// does not run.
+var ErrUnknownProgram = errors.New("unknown program")
+
 // StepError is one failed step of the check, with the tail of its output.
 type StepError struct {
 	Step   string

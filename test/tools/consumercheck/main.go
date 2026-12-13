@@ -53,6 +53,9 @@ const maxEntryBytes = 512 << 20
 // consumerModule is the consumer's own module path.
 const consumerModule = "example.com/consumercheck"
 
+// consumerBinary is the built consumer, run from the consumer directory.
+const consumerBinary = "./consumer"
+
 // consumerProgram is the consumer's main package. The method expressions
 // are compile-only: each needs root or a block device to call.
 const consumerProgram = `// Package main is a consumer of the released library, built by consumercheck.
@@ -233,7 +236,7 @@ func (c checker) check(tag, assets string) error {
 		return fmt.Errorf("%w: %s\n%w", ErrCheckFailed, tag, errors.Join(failures...))
 	}
 
-	gomod, err := os.ReadFile(filepath.Join(exportDir, "go.mod"))
+	gomod, err := readIn(exportDir, "go.mod")
 	if err != nil {
 		return failed("export go.mod", err)
 	}
@@ -245,7 +248,7 @@ func (c checker) check(tag, assets string) error {
 		return failed("write consumer", err)
 	}
 
-	bin := filepath.Join(consumerDir, "consumer")
+	bin := filepath.Join(consumerDir, consumerBinary)
 	steps := []struct {
 		name  string
 		argv  []string
@@ -254,7 +257,7 @@ func (c checker) check(tag, assets string) error {
 		{"go mod tidy", []string{"go", "mod", "tidy"}, true},
 		{"go build -mod=mod ./...", []string{"go", "build", "-mod=mod", "-o", bin, "./..."}, true},
 		{"go vet -mod=mod ./...", []string{"go", "vet", "-mod=mod", "./..."}, false},
-		{"run consumer", []string{bin}, false},
+		{"run consumer", []string{consumerBinary}, false},
 	}
 	for _, step := range steps {
 		out, err := c.exec(consumerDir, true, step.argv...)
@@ -280,6 +283,16 @@ func (c checker) check(tag, assets string) error {
 // strippedAtPublish lists the export's paths the releasability gate strips.
 func strippedAtPublish(entries []labstrings.Entry) []labstrings.FileFinding {
 	return labstrings.StripAtPublish(entries, labstrings.DefaultStripAtPublish)
+}
+
+// readIn reads name through an os.Root on dir, so the read cannot leave dir.
+func readIn(dir, name string) (_ []byte, rerr error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { rerr = errors.Join(rerr, root.Close()) }()
+	return root.ReadFile(name)
 }
 
 // moduleInfo reads the module path and go version of a go.mod.
@@ -388,7 +401,7 @@ func extract(r io.Reader, dir string) (_ []labstrings.Entry, rerr error) {
 			if err := root.MkdirAll(parent, 0o755); err != nil {
 				return nil, err
 			}
-			f, err := root.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o755|0o600)
+			f, err := root.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o755)|0o600)
 			if err != nil {
 				return nil, err
 			}
@@ -450,7 +463,10 @@ func consumerEnv() []string {
 
 // systemExec runs argv as a process in dir with the consumer environment.
 func systemExec(dir string, combined bool, argv ...string) ([]byte, error) {
-	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd, err := command(argv)
+	if err != nil {
+		return nil, err
+	}
 	cmd.Dir = dir
 	cmd.Env = consumerEnv()
 	if combined {
@@ -463,6 +479,36 @@ func systemExec(dir string, combined bool, argv ...string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
+}
+
+// command maps argv onto the programs consumercheck runs, so the program
+// of every process is a constant and never a value read at run time.
+func command(argv []string) (*exec.Cmd, error) {
+	if len(argv) == 0 {
+		return nil, fmt.Errorf("%w: empty command", ErrUnknownProgram)
+	}
+	return programCommand(argv[0], argv[1:])
+}
+
+// programCommand starts program with args, for the programs consumercheck
+// runs only.
+func programCommand(program string, args []string) (*exec.Cmd, error) {
+	var cmd *exec.Cmd
+	switch program {
+	case "git":
+		cmd = exec.Command("git")
+	case "go":
+		cmd = exec.Command("go")
+	case consumerBinary:
+		cmd = exec.Command(consumerBinary)
+	case releaseProgram:
+		cmd = exec.Command(releaseProgram)
+	default:
+		return nil, fmt.Errorf("%w: %q", ErrUnknownProgram, program)
+	}
+	// The arguments are data for the fixed program: no shell reads them.
+	cmd.Args = append(cmd.Args, args...)
+	return cmd, nil
 }
 
 // git runs git in dir and returns its standard output.

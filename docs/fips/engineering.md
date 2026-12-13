@@ -137,6 +137,43 @@ nothing about the on-disk shape is FIPS-specific. The crash-safety properties
 (durable write order, torn-primary refusal, cache-staleness check) are listed
 in [architecture.md](architecture.md#interrupted-imports).
 
+## Authenticated segments (integrity)
+
+`internal/integrity` holds the closed set of segment `encryption` and
+`integrity.type` combinations this module supports, with the sizes cryptsetup
+uses for each (`crypt_parse_integrity_mode` in its `lib/utils_crypt.c`):
+
+| Encryption | Integrity | Cipher key | Integrity key | Tag | FIPS mode |
+|---|---|---|---|---|---|
+| `aes-xts-plain64` | `hmac(sha256)` (default) | 32 or 64 | 32 | 32 | approved |
+| `aes-xts-plain64` | `hmac(sha512)` | 32 or 64 | 64 | 64 | approved |
+| `aes-gcm-random` | `aead` | 32 | none | 28 | refused |
+
+Sizes are bytes. The volume key is the cipher key followed by the integrity
+key, the authenc layout dm-crypt splits itself, so it stays one locked buffer;
+cryptsetup's 64- and 96-byte `hmac-sha256` volume keys are 32+32 and 64+32.
+`aes-gcm-random` with `aead` is refused in FIPS mode with
+`fips.ErrNotApproved`: random-IV AES-GCM under one key across every sector of
+a disk exceeds the SP 800-38D invocation bound for random IVs. It is not
+silently replaced. Anything else -- `crc32c`, `crc32`, `xxhash64`, `poly1305`,
+`none`, a journal other than `none` -- is `ErrUnsupported` in either mode.
+
+Both refusals happen at unlock, before the KDF runs and before any
+device-mapper call: `Volume.Unlock` selects the segment through
+`integrity.FromSegment` under the process's FIPS mode, and the error keeps
+its kind (`fips.ErrNotApproved` or `ErrUnsupported`). The volume key size the
+bound keyslot records must equal the combination's, and `Volume.Target`
+checks the derived key again before it fills `Target.Integrity`. Keyslot
+screening admits the integrity volume key sizes (32, 64, 96, 128) beside the
+AES data-cipher sizes; any other size is still refused.
+
+Format applies the same selection to `FormatParams.Integrity`:
+`FormatParams.Validate` runs `integrity.Select` with the cipher, the cipher
+key size and the FIPS mode, so an unknown combination is `ErrUnsupported` and
+`aead` in FIPS mode is `fips.ErrNotApproved`, both before the device is
+opened. The keyslot area key of an authenticated volume is 512 bits (AES-256
+XTS), as cryptsetup writes it, whatever the combined volume key size.
+
 ## Test strategy
 
 CI's `FIPS` job (`.github/workflows/ci.yml`, full tier: every push to `main`,

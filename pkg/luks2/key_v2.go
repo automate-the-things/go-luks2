@@ -43,6 +43,25 @@ type Target struct {
 	IVOffset       uint64
 	SectorSize     int
 	Flags          []string
+	// Integrity is set when the segment is authenticated by dm-integrity
+	// (cryptsetup --integrity): the mapping is then a dm-integrity device
+	// over Offset..Offset+Length with a dm-crypt device on top of it.
+	// Nil for a plain dm-crypt segment.
+	Integrity *TargetIntegrity
+}
+
+// TargetIntegrity carries the dm-integrity parameters of an authenticated
+// segment, as cryptsetup loads them.
+type TargetIntegrity struct {
+	// TagBytes is the per-sector tag dm-integrity stores.
+	TagBytes int
+	// Cipher is the dm-crypt cipher string over the integrity device, e.g.
+	// "capi:authenc(hmac(sha256),xts(aes))-plain64"; it replaces
+	// Target.Cipher in the dm-crypt table.
+	Cipher string
+	// Arg is the dm-crypt optional argument naming the tag, e.g.
+	// "integrity:32:aead".
+	Arg string
 }
 
 // unlockHeader takes the shared lock, reads the primary header, checks requirements and selects the crypt segment; the caller unlocks the result.
@@ -71,7 +90,7 @@ func (v *Volume) unlockHeader(ctx context.Context, op string) (*device.Locked, s
 			Detail: "activate the volume: " + detail + "; the container must be finished or recovered with the tool that set the requirement (for an interrupted reencryption: cryptsetup reencrypt --resume-only) before it can be activated"})
 	}
 
-	segmentID, _, err := activationSegment(metadata)
+	segmentID, _, err := activationSegmentWithFIPS(metadata, v.sys.fipsMode)
 	if err != nil {
 		_ = locked.Unlock()
 		return nil, "", nil, errAt(op, v.path, err)
@@ -222,6 +241,11 @@ func (v *Volume) Target(ctx context.Context, key *Key) (*Target, error) {
 	f := locked.File()
 	segment := metadata.Segments[segmentID]
 
+	targetIntegrity, err := segmentTargetIntegrity(segment, key.Size(), v.sys.fipsMode())
+	if err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+
 	params, err := header.CryptTableParams(metadata, segmentID, segment)
 	if err != nil {
 		return nil, errAt(op, v.path, err)
@@ -276,5 +300,6 @@ func (v *Volume) Target(ctx context.Context, key *Key) (*Target, error) {
 		IVOffset:   params.IVTweak,
 		SectorSize: sectorSize,
 		Flags:      params.Flags,
+		Integrity:  targetIntegrity,
 	}, nil
 }

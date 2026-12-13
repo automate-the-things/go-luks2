@@ -49,6 +49,7 @@ coverage.html
 .github/workflows/code-review.yml
 .github/workflows/code-review-on-ci.yml
 .github/workflows/code-review-claude.yml
+.github/workflows/CHANGELOG-code-review.md
 .github/workflows/scans.yml
 .github/workflows/toolchain-image.yml
 .github/workflows/failure-issue.yml

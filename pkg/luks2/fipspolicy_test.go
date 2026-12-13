@@ -296,7 +296,7 @@ func TestKeyslotRefusedByFIPSIsComputed(t *testing.T) {
 	forced := forceFIPSPolicy(t)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := keyslotRefusedByFIPS("0", tc.keyslot, tc.digests, forced, tc.failure); got != tc.want {
+			if got := keyslotRefusedByFIPS("0", tc.keyslot, tc.digests, nil, forced, tc.failure); got != tc.want {
 				t.Fatalf("keyslotRefusedByFIPS = %v, want %v", got, tc.want)
 			}
 		})
@@ -304,7 +304,7 @@ func TestKeyslotRefusedByFIPSIsComputed(t *testing.T) {
 
 	// Outside the policy nothing is a FIPS refusal.
 	notFIPS := func() fips.Mode { return false }
-	if keyslotRefusedByFIPS("0", argon2(approved.KDF.Salt), digests, notFIPS, nil) {
+	if keyslotRefusedByFIPS("0", argon2(approved.KDF.Salt), digests, nil, notFIPS, nil) {
 		t.Fatal("outside FIPS mode an Argon2 keyslot was classified as a FIPS refusal")
 	}
 }

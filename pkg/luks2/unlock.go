@@ -7,17 +7,20 @@ package luks2
 import (
 	"context"
 	"fmt"
-	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"io"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/jeremyhahn/go-enclave"
 	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-luks2/internal/af"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
+	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/integrity"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 )
 
@@ -53,8 +56,10 @@ func statBlockDeviceOf(f *os.File) (uint64, error) {
 	return uint64(st.Rdev), nil //nolint:unconvert // Rdev is not uint64 on every GOARCH
 }
 
-// activationSegment returns the one segment a mapping is built from; a header activates only with exactly one segment, a crypt segment.
-func activationSegment(metadata *header.Metadata) (string, *header.Segment, error) {
+// activationSegmentWithFIPS returns the one segment a mapping is built from; a
+// header activates only with exactly one segment, a crypt segment. fipsMode is
+// the volume's FIPS seam, so both modes are tested in one process.
+func activationSegmentWithFIPS(metadata *header.Metadata, fipsMode func() fips.Mode) (string, *header.Segment, error) {
 	if len(metadata.Segments) != 1 {
 		return "", nil, &errs.Error{Kind: ErrUnsupported,
 			Detail: fmt.Sprintf("select the segment to activate: the header declares %d segments; activation maps exactly one crypt segment", len(metadata.Segments))}
@@ -63,10 +68,14 @@ func activationSegment(metadata *header.Metadata) (string, *header.Segment, erro
 		if segment == nil || segment.Type != "crypt" {
 			continue
 		}
-		// A segment on dm-integrity is refused before any key is derived; its keyslots stay manageable.
+		// A segment on dm-integrity is admitted only as a supported
+		// combination, with the volume key size its keyslots record, and
+		// in FIPS mode only an approved one; all before any key is derived.
 		if segment.HasIntegrity() {
-			return "", nil, &errs.Error{Kind: ErrUnsupported,
-				Detail: "select the segment to activate: " + segmentLabel(id) + " is authenticated by dm-integrity (cryptsetup --integrity), which this package does not implement; open it with cryptsetup"}
+			if _, err := integrity.FromSegment(segment, segmentVolumeKeyBytes(metadata, id), fipsMode()); err != nil {
+				return "", nil, &errs.Error{Kind: errs.KindOf(err, ErrUnsupported),
+					Detail: "select the segment to activate: " + segmentLabel(id) + " is authenticated by dm-integrity", Err: err}
+			}
 		}
 		return id, segment, nil
 	}
@@ -74,23 +83,67 @@ func activationSegment(metadata *header.Metadata) (string, *header.Segment, erro
 		Detail: "select the segment to activate: the header declares no crypt segment, so there is nothing to map"}
 }
 
+// segmentVolumeKeyBytes returns the volume key size the keyslots bound to
+// segmentID record, from the lowest-numbered such keyslot; 0 when none does.
+func segmentVolumeKeyBytes(metadata *header.Metadata, segmentID string) int {
+	ids := make([]string, 0, len(metadata.Keyslots))
+	for id := range metadata.Keyslots {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		ai, aerr := strconv.Atoi(a)
+		bi, berr := strconv.Atoi(b)
+		if aerr != nil || berr != nil {
+			return strings.Compare(a, b)
+		}
+		return ai - bi
+	})
+	for _, id := range ids {
+		keyslot := metadata.Keyslots[id]
+		if keyslot != nil && keyslot.KeySize > 0 && keyslotBoundToSegment(metadata, id, segmentID) {
+			return keyslot.KeySize
+		}
+	}
+	return 0
+}
+
+// segmentTargetIntegrity returns the dm-integrity parameters of segment for
+// a volume key of keyBytes, or nil for a segment without integrity. The key
+// size is held to what the combination takes before any device-mapper call.
+func segmentTargetIntegrity(segment *header.Segment, keyBytes int, mode fips.Mode) (*TargetIntegrity, error) {
+	if segment == nil || !segment.HasIntegrity() {
+		return nil, nil
+	}
+	p, err := integrity.FromSegment(segment, keyBytes, mode)
+	if err != nil {
+		return nil, &errs.Error{Kind: errs.KindOf(err, ErrUnsupported),
+			Detail: "map the authenticated segment", Err: err}
+	}
+	if p.VolumeKeyBytes() != keyBytes {
+		return nil, &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
+			"map the authenticated segment: a %d-byte volume key where %s with %s integrity takes %d",
+			keyBytes, p.Combination().Encryption, p.Combination().Type, p.VolumeKeyBytes())}
+	}
+	return &TargetIntegrity{TagBytes: p.TagBytes(), Cipher: p.DMCryptCipher(), Arg: p.DMCryptIntegrityArg()}, nil
+}
+
 // unlockKeyslot unlocks keyslotID with the passphrase and returns the master key in protected memory; every intermediate secret is destroyed on every path.
-func unlockKeyslot(ctx context.Context, device string, keyslotID string, passphrase []byte, keyslot *header.Keyslot, digests map[string]*header.Digest, sys volumeSys) (enclave.ByteAccess, error) {
+func unlockKeyslot(ctx context.Context, device string, keyslotID string, passphrase []byte, keyslot *header.Keyslot, digests map[string]*header.Digest, segments map[string]*header.Segment, sys volumeSys) (enclave.ByteAccess, error) {
 	f, err := openDevice("read the keyslot area", device, os.O_RDONLY, sys)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
-	return unlockKeyslotFrom(ctx, f, keyslotID, passphrase, keyslot, digests, sys)
+	return unlockKeyslotFrom(ctx, f, keyslotID, passphrase, keyslot, digests, segments, sys)
 }
 
 // unlockKeyslotFrom is unlockKeyslot reading the keyslot area through dev, a
 // descriptor the caller already holds -- the locked one, for a keyslot operation
 // pinned to the device it locked (A10).
-func unlockKeyslotFrom(ctx context.Context, dev io.ReaderAt, keyslotID string, passphrase []byte, keyslot *header.Keyslot, digests map[string]*header.Digest, sys volumeSys) (enclave.ByteAccess, error) {
+func unlockKeyslotFrom(ctx context.Context, dev io.ReaderAt, keyslotID string, passphrase []byte, keyslot *header.Keyslot, digests map[string]*header.Digest, segments map[string]*header.Segment, sys volumeSys) (enclave.ByteAccess, error) {
 	// screenKeyslot makes every passphrase-free rejection, shared with the removal guard; applied here too for constructed keyslots.
-	plan, err := screenKeyslot(keyslotID, keyslot, digests, sys.fipsMode)
+	plan, err := screenKeyslot(keyslotID, keyslot, digests, segments, sys.fipsMode)
 	if err != nil {
 		return nil, err
 	}

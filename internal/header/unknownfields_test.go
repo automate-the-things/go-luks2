@@ -236,7 +236,10 @@ func TestLuks2KeyslotStillRequiresItsAfAndKdf(t *testing.T) {
 		{
 			name: "reencrypt with neither is fine",
 			keyslot: &Keyslot{Type: "reencrypt", KeySize: 1,
-				Area: &KeyslotArea{Type: "datashift-checksum", Offset: "32768", Size: "4096"}},
+				Area: &KeyslotArea{Type: "datashift-checksum", Offset: "32768", Size: "4096", unknown: unknownFields{
+					"hash": json.RawMessage(`"sha256"`), "sector_size": json.RawMessage(`512`), "shift_size": json.RawMessage(`"1048576"`),
+				}},
+				unknown: reencryptMembers()},
 			wantErr: false,
 		},
 	}
@@ -810,5 +813,65 @@ func TestUnmodeledMembersAreDroppedWhenTheObjectIsReplaced(t *testing.T) {
 
 	if strings.Contains(string(encoded), "vendor") {
 		t.Errorf("a freshly built token invented an unmodeled member: %s", encoded)
+	}
+}
+
+func TestSegmentReEncodesTheMembersItWasReadWith(t *testing.T) {
+	tests := []struct {
+		name, in, want string
+	}{
+		{
+			name: "linear as cryptsetup writes it",
+			in:   `{"type":"linear","offset":"0","size":"dynamic","flags":["backup-final"]}`,
+			want: `{"type":"linear","offset":"0","size":"dynamic","flags":["backup-final"]}`,
+		},
+		{
+			name: "linear carrying some crypt members keeps exactly those",
+			in:   `{"type":"linear","offset":"0","size":"512","sector_size":512}`,
+			want: `{"type":"linear","offset":"0","size":"512","sector_size":512}`,
+		},
+		{
+			name: "crypt without its members still writes them",
+			in:   `{"type":"crypt","offset":"0","size":"dynamic"}`,
+			want: `{"type":"crypt","offset":"0","size":"dynamic","iv_tweak":"","encryption":"","sector_size":0}`,
+		},
+		{
+			name: "opal without its members still writes them",
+			in:   `{"type":"hw-opal","offset":"0","size":"dynamic"}`,
+			want: `{"type":"hw-opal","offset":"0","size":"dynamic","iv_tweak":"","encryption":"","sector_size":0}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var s Segment
+			if err := json.Unmarshal([]byte(tt.in), &s); err != nil {
+				t.Fatal(err)
+			}
+			got, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("encode = %s, want %s", got, tt.want)
+			}
+		})
+	}
+
+	// A segment whose type changes to crypt writes every crypt member.
+	var s Segment
+	if err := json.Unmarshal([]byte(`{"type":"linear","offset":"0","size":"dynamic"}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	s.Type = "crypt"
+	if got, err := json.Marshal(s); err != nil || !strings.Contains(string(got), `"sector_size":0`) {
+		t.Errorf("crypt encode = %s, %v; want every crypt member", got, err)
+	}
+}
+
+func TestDropMembersRefusesWhatIsNotAnObject(t *testing.T) {
+	for _, in := range []string{``, `{"a"`, `{"a":}`, `{1:2}`} {
+		if _, err := dropMembers([]byte(in), segmentMemberIVTweak, metadataObjectSegment); err == nil {
+			t.Errorf("dropMembers(%q) succeeded", in)
+		}
 	}
 }

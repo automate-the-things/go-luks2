@@ -874,8 +874,8 @@ func TestUnitTiers(t *testing.T) {
 		t.Errorf("the lint job lacks %q", want)
 	}
 	race := job(t, ci, "test-race")
-	if !strings.Contains(race, `run: make ci-toolchain-run CMD="make test-unit UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out`+"\n") {
-		t.Error("Race does not run make test-unit and the coverage gate on its profiles in the toolchain image")
+	if !strings.Contains(race, `run: make ci-toolchain-run CMD="make test-unit-shard RACE_SHARD=${{ matrix.shard }} UNIT_TEST_FLAGS=-v" CI_OUT=coverage.out`+"\n") {
+		t.Error("Race does not run make test-unit-shard (test-unit and the coverage gate over its shard) in the toolchain image")
 	}
 	mk := readFile(t, "Makefile")
 	for _, want := range []string{

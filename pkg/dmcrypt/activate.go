@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/anatol/devmapper.go"
@@ -87,7 +88,130 @@ func Activate(ctx context.Context, v *luks2.Volume, key *luks2.Key, name string)
 		return nil, errs.At(pkgName, op, "", err)
 	}
 
+	if target.Integrity != nil {
+		sb, err := integritySuperblock(v.Path(), target)
+		if err != nil {
+			return nil, errs.At(pkgName, op, "", err)
+		}
+		return activateIntegrityTarget(ctx, name, mappingUUID(header.UUID(), name), integrityUUID(header.UUID(), name), target, sb, key)
+	}
 	return activateTarget(ctx, name, mappingUUID(header.UUID(), name), target, key)
+}
+
+// integritySuffix names the dm-integrity device under an authenticated
+// mapping: <name>_dif, as cryptsetup names it (lib/setup.c).
+const integritySuffix = "_dif"
+
+// integrityUUID is the dm UUID cryptsetup gives the dm-integrity device of
+// a LUKS2 mapping: CRYPT-SUBDEV-<header uuid without dashes>-<name>_dif
+// (dm_prepare_uuid with type CRYPT_SUBDEV), cut like mappingUUID.
+func integrityUUID(headerUUID, name string) string {
+	uuid := "CRYPT-SUBDEV-" + strings.ReplaceAll(headerUUID, "-", "") + "-" + name + integritySuffix
+	if len(uuid) > dmUUIDMaxLength {
+		uuid = uuid[:dmUUIDMaxLength]
+	}
+	return uuid
+}
+
+// integritySuperblock reads and checks the dm-integrity superblock at the
+// start of target's segment: its tag and block size must be the segment's,
+// and the data it provides must fit the segment.
+func integritySuperblock(path string, target *luks2.Target) (dmpkg.IntegritySuperblock, error) {
+	devNo := unix.Mkdev(target.Major, target.Minor)
+	if err := sys.dropCachedSuperblock(path, devNo, target.Offset); err != nil {
+		return dmpkg.IntegritySuperblock{}, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "drop the cached dm-integrity superblock of " + path, Err: err}
+	}
+	b, err := sys.readIntegritySuperblock(path, devNo, target.Offset)
+	if err != nil {
+		return dmpkg.IntegritySuperblock{}, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "read the dm-integrity superblock of " + path, Err: err}
+	}
+	sb, err := dmpkg.ParseIntegritySuperblock(b, target.Length/dmSectorSize)
+	if err != nil {
+		return dmpkg.IntegritySuperblock{}, err
+	}
+	if int(sb.TagBytes) != target.Integrity.TagBytes || int(sb.BlockSize()) != target.SectorSize {
+		return dmpkg.IntegritySuperblock{}, &errs.Error{Kind: errs.ErrInvalidHeader, Detail: fmt.Sprintf(
+			"the dm-integrity superblock records a %d-byte tag and %d-byte blocks; the segment takes a %d-byte tag and %d-byte sectors",
+			sb.TagBytes, sb.BlockSize(), target.Integrity.TagBytes, target.SectorSize)}
+	}
+	return sb, nil
+}
+
+// dmSectorSize is the 512-byte unit device-mapper tables count in.
+const dmSectorSize = 512
+
+// activateIntegrityTarget activates an authenticated segment the way
+// cryptsetup stacks it: <name>_dif, a dm-integrity device over the segment
+// exposing the superblock's provided_data_sectors, then <name>, the
+// dm-crypt device over <name>_dif at offset 0 with the authenticated cipher
+// and its integrity argument. A failure at either step removes both.
+func activateIntegrityTarget(ctx context.Context, name, uuid, difUUID string, target *luks2.Target, sb dmpkg.IntegritySuperblock, key *luks2.Key) (*Mapping, error) {
+	const op = "Activate"
+	difName := name + integritySuffix
+	// The integrity layer's name is four bytes longer: a name that fits
+	// MaxNameLength alone can still leave no room for the suffix.
+	if err := ValidateName(difName); err != nil {
+		return nil, errs.At(pkgName, op, "", err)
+	}
+
+	difNo, created, err := activateIntegrityLayer(ctx, difName, difUUID, target, sb)
+	if err != nil {
+		if !created {
+			return nil, errs.At(pkgName, op, "", err)
+		}
+		return nil, errs.At(pkgName, op, "", errors.Join(err, rollback(context.WithoutCancel(ctx), difName, difUUID, difNo)))
+	}
+
+	top := *target
+	top.Major, top.Minor = unix.Major(difNo), unix.Minor(difNo)
+	top.Offset = 0
+	top.Length = sb.ProvidedDataSectors * dmSectorSize
+	top.Cipher = target.Integrity.Cipher
+	top.Flags = append(append([]string(nil), target.Flags...), target.Integrity.Arg)
+	top.Integrity = nil
+
+	m, err := activateTarget(ctx, name, uuid, &top, key)
+	if err != nil {
+		// activateTarget has already rolled back <name>; <name>_dif goes too.
+		return nil, errors.Join(err, rollback(context.WithoutCancel(ctx), difName, difUUID, difNo))
+	}
+	return m, nil
+}
+
+// activateIntegrityLayer creates difName, loads its dm-integrity table and
+// resumes it. created reports whether the device exists for rollback.
+func activateIntegrityLayer(ctx context.Context, difName, difUUID string, target *luks2.Target, sb dmpkg.IntegritySuperblock) (devNo uint64, created bool, err error) {
+	devNo, err = sys.create(ctx, difName, difUUID)
+	if err != nil {
+		if errors.Is(err, unix.EBUSY) {
+			return 0, false, &errs.Error{Kind: ErrActive,
+				Detail: fmt.Sprintf("the device-mapper name %q was taken by another activation (%v)", difName, err)}
+		}
+		return 0, false, &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "failed to create the dm-integrity device", Err: err}
+	}
+	table := dmpkg.IntegrityTable{
+		Length:        sb.ProvidedDataSectors,
+		BackendDevice: fmt.Sprintf("%d:%d", target.Major, target.Minor),
+		BackendOffset: target.Offset / dmSectorSize,
+		TagBytes:      target.Integrity.TagBytes,
+		BlockSize:     target.SectorSize,
+		AllowDiscards: slices.Contains(target.Flags, "allow_discards"),
+		FixPadding:    sb.Flags&dmpkg.IntegrityFlagFixedPadding != 0,
+		FixHMAC:       sb.Flags&dmpkg.IntegrityFlagFixedHMAC != 0,
+	}
+	if err := confirmCreated(difName, difUUID, devNo); err != nil {
+		return devNo, true, err
+	}
+	if err := sys.loadIntegrity(difName, table); err != nil {
+		return devNo, true, &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "failed to load the dm-integrity table", Err: err}
+	}
+	if err := confirmCreated(difName, difUUID, devNo); err != nil {
+		return devNo, true, err
+	}
+	if err := sys.resume(difName); err != nil {
+		return devNo, true, &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "failed to resume the dm-integrity device", Err: err}
+	}
+	return devNo, true, nil
 }
 
 // activateTarget creates, keys, loads, resumes and verifies the target, rolling it back uncancellably on any failure after the create.
@@ -331,5 +455,51 @@ func Deactivate(ctx context.Context, name string) error {
 	// state behind.
 	removeMappingNodes(ctx, name, info)
 
+	// An authenticated mapping sits on <name>_dif; it goes after the crypt
+	// mapping that held it, as cryptsetup close removes it.
+	if err := removeIntegrityLayer(ctx, name, info.UUID); err != nil {
+		return errs.At(pkgName, op, "", err)
+	}
+	return nil
+}
+
+// removeIntegrityLayer removes <name>_dif when it is the dm-integrity
+// device of the crypt mapping whose UUID was cryptUUID; a device of that
+// name with another UUID is not ours and stays.
+func removeIntegrityLayer(ctx context.Context, name, cryptUUID string) error {
+	rest, ok := strings.CutPrefix(cryptUUID, "CRYPT-LUKS2-")
+	if !ok {
+		return nil
+	}
+	headerHex, _, _ := strings.Cut(rest, "-")
+	difName, difUUID := name+integritySuffix, integrityUUID(headerHex, name)
+
+	var info *devmapper.DeviceInfo
+	notOurs := false
+	attempts, err := retryWhileBusy(ctx, func() error {
+		current, err := sys.infoByName(difName)
+		if err != nil {
+			if dmpkg.IsNoSuchDevice(err) {
+				notOurs = true
+				return nil
+			}
+			return err
+		}
+		if current.UUID != difUUID {
+			notOurs = true
+			return nil
+		}
+		info = current
+		return sys.remove(difName)
+	})
+	if notOurs {
+		return nil
+	}
+	if err != nil {
+		return &errs.Error{Kind: ErrStillLive, Detail: fmt.Sprintf(
+			"the dm-integrity device %q under %q could not be removed after %d attempt(s) (%v); remove it with: dmsetup remove %s",
+			difName, name, attempts, err, difName), Err: err}
+	}
+	removeMappingNodes(ctx, difName, info)
 	return nil
 }

@@ -36,11 +36,23 @@ cryptsetup-formatted volumes go-luks2 opens, maps and adds keyslots to
 data cipher, persistent `--allow-discards --perf-*` flags, and LUKS1
 containers converted with `cryptsetup convert`.
 
+Authenticated segments (`--integrity`) interoperate both ways for
+`aes-xts-plain64` with `hmac(sha256)` (256- and 512-bit cipher keys) and
+`hmac(sha512)`. A volume cryptsetup formatted unlocks and opens here as
+`<name>_dif` (dm-integrity) under `<name>` (dm-crypt), with cryptsetup's tables
+(`TestCompatIntegrityVolumeOpensOverDmIntegrity`). A volume go-luks2 formatted
+with `FormatParams.Integrity` (or `luks2 create --integrity`) opens in
+cryptsetup with the same `dmsetup table` lines, cryptsetup reads back what
+go-luks2 wrote and every other sector, and a byte flipped on the medium reads
+back as an I/O error (`TestCompatOurIntegrityVolumeOpensInCryptsetup`). The
+format writes the superblock and zero pass as luksFormat does
+(`INTEGRITY_format` in lib/integrity/integrity.c, `crypt_wipe_device` in
+lib/setup.c); `--integrity-no-wipe` has no equivalent.
+
 Out of scope, refused with a typed error and nothing written:
 
 | Container | go-luks2 | Test |
 |---|---|---|
-| `--integrity` (dm-integrity) | `Volume.Unlock` (and so `AddKeyslot`'s key recovery) and activation: `ErrUnsupported`, whatever the volume key size; the container is untouched, open it with cryptsetup | `TestCompatIntegrityVolumeIsRefusedForActivation` |
 | `--integrity` with `integrity.key_size` (LUKS2 1.1.4; written by hand, cryptsetup 2.7.5 cannot) | Read and re-encoded byte for byte, also after cryptsetup's own rewrite; `Volume.Unlock`: `ErrUnsupported` | `TestCompatIntegrityKeySizeSurvivesBothTools` |
 | `inline-hw-tags` requirement (LUKS2 1.1.4; written by hand, cryptsetup 2.7.5 cannot) | Read with the flag kept; `Volume.Unlock` and `AddKeyslot`: `ErrUnsupportedRequirement` naming `inline-hw-tags`, device unchanged. cryptsetup 2.7.5 refuses it as an unknown requirement | `TestCompatInlineHWTagsIsKeptAndRefusedByBothTools` |
 | Mid-reencryption (`cryptsetup reencrypt`) | `Volume.Unlock`: `ErrUnsupportedRequirement` | `test/integration/dmcrypt` `TestAnInterruptedCryptsetupReencryptIsRefusedForActivation` |

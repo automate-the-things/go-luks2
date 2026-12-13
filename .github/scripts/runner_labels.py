@@ -1257,8 +1257,10 @@ def check(path):
 
 
 # Resume 15: every entry under the workflows directory, dotfiles too: a
-# .yml or .yaml name in any case is checked, anything else fails (z).
+# .yml or .yaml name in any case is checked, anything else fails (z),
+# save the code-review template's changelog (CR_CHANGELOG, below).
 WF = ".github/workflows"
+CR_CHANGELOG = "CHANGELOG-code-review.md"
 files, bad = [], []
 try:
     entries = sorted(os.listdir(WF))
@@ -1269,6 +1271,13 @@ for n in entries:
     p = f"{WF}/{n}"
     if os.path.islink(p) or not os.path.isfile(p):
         bad.append(f"{p}: (z) is not a regular file; {WF} may hold only .yml or .yaml workflow files")
+    elif n == CR_CHANGELOG:
+        # The code-review template ships its version history beside
+        # code-review.yml, and the template's own suites read it there; it is
+        # not a workflow, so it is skipped from the workflow checks. Only this
+        # exact name as a regular file (a link or directory fails above);
+        # every other non-.yml or .yaml entry still fails closed.
+        continue
     elif not n.lower().endswith((".yml", ".yaml")):
         bad.append(f"{p}: (z) is not a .yml or .yaml file; {WF} may hold only workflow files, so the check fails closed")
     else:

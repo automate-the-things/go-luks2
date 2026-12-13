@@ -403,7 +403,7 @@ func verifyFIPSOpen(ctx context.Context, dev *keyslotDevice, passphrase []byte, 
 		}
 	}
 
-	got, err := unlockKeyslotFrom(ctx, dev.reader(), id, passphrase, keyslot, approved, sys)
+	got, err := unlockKeyslotFrom(ctx, dev.reader(), id, passphrase, keyslot, approved, metadata.Segments, sys)
 	if err != nil {
 		return fipsRefusal(errFIPSMigrationVerification, "keyslot "+id+" does not open through FIPS-approved KDFs", err)
 	}
@@ -688,7 +688,7 @@ func sortedDigestIDs(digests map[string]*header.Digest) []string {
 }
 
 // keyslotRefusedByFIPS reports whether a keyslot was refused only by FIPS mode, by re-screening it with approved stand-ins for the refused KDFs.
-func keyslotRefusedByFIPS(id string, keyslot *header.Keyslot, digests map[string]*header.Digest, fipsMode func() fips.Mode, failure error) bool {
+func keyslotRefusedByFIPS(id string, keyslot *header.Keyslot, digests map[string]*header.Digest, segments map[string]*header.Segment, fipsMode func() fips.Mode, failure error) bool {
 	if !fipsMode() || keyslot == nil || keyslot.Type != "luks2" {
 		return false
 	}
@@ -698,7 +698,7 @@ func keyslotRefusedByFIPS(id string, keyslot *header.Keyslot, digests map[string
 	}
 
 	// A later failure with all-approved names counts as FIPS only when it is strict mode's derivation error.
-	if _, err := screenKeyslot(id, keyslot, digests, fipsMode); err == nil {
+	if _, err := screenKeyslot(id, keyslot, digests, segments, fipsMode); err == nil {
 		switch {
 		case !keyslotFIPSApproved(keyslot):
 			// The passphrase derivation runs first and is what strict mode
@@ -737,7 +737,7 @@ func keyslotRefusedByFIPS(id string, keyslot *header.Keyslot, digests map[string
 		return false
 	}
 
-	_, err := screenKeyslot(id, standIn, standInDigests, fipsMode)
+	_, err := screenKeyslot(id, standIn, standInDigests, segments, fipsMode)
 	return err == nil
 }
 

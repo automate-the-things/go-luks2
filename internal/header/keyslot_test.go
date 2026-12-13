@@ -41,7 +41,8 @@ func TestValidateKeyslot(t *testing.T) {
 			k.Area.Size = "100"
 		}, wantErr: "runs past the end"},
 		{name: "reencrypt type skips luks2 checks", mutate: func(k *Keyslot) {
-			k.Type, k.KDF, k.AF = "reencrypt", nil, nil
+			k.Type, k.KDF, k.AF, k.KeySize = "reencrypt", nil, nil, 1
+			k.Area.Type, k.unknown = ReencryptResilienceNone, reencryptMembers()
 		}},
 		{name: "no kdf", mutate: func(k *Keyslot) { k.KDF = nil }, wantErr: "no kdf object"},
 		{name: "no af", mutate: func(k *Keyslot) { k.AF = nil }, wantErr: "no anti-forensic object"},

@@ -71,7 +71,7 @@ func TestCoverageArtifactsTravelOnlyOnGitHub(t *testing.T) {
 func TestIntegrationCoverageOnTheForgeRequiresTheIntegrationLeg(t *testing.T) {
 	cov := job(t, readFile(t, ".github/workflows/ci.yml"), "integration-coverage")
 	for _, name := range []string{
-		"Download the unit profile",
+		"Download the unit profiles",
 		"Download the shard profiles",
 		"Combined coverage gate, unit and three shards (toolchain image)",
 	} {

@@ -9,6 +9,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
 func TestSegmentUnknownMemberHelpers(t *testing.T) {
@@ -60,6 +62,113 @@ func TestSegmentIntegrityKeySize(t *testing.T) {
 				t.Errorf("the segment did not round-trip byte for byte\n got: %s\nwant: %s", out, tt.in)
 			}
 		})
+	}
+}
+
+// cryptsetupIntegritySegment is the data segment cryptsetup 2.7.5 writes for
+// luksFormat --integrity hmac-sha256, in this package's member order.
+const cryptsetupIntegritySegment = `{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":512,` +
+	`"integrity":{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"none"}}`
+
+func TestSegmentIntegrityView(t *testing.T) {
+	keySized := `{"type":"crypt","offset":"16777216","size":"dynamic","iv_tweak":"0","encryption":"aes-xts-plain64","sector_size":4096,` +
+		`"integrity":{"type":"hmac(sha512)","journal_encryption":"none","journal_integrity":"none","key_size":64}}`
+	tests := []struct {
+		name    string
+		in      string
+		want    SegmentIntegrity
+		keySize int64
+	}{
+		{"cryptsetup hmac-sha256", cryptsetupIntegritySegment,
+			SegmentIntegrity{Type: "hmac(sha256)", JournalEncryption: "none", JournalIntegrity: "none"}, -1},
+		{"key_size declared", keySized,
+			SegmentIntegrity{Type: "hmac(sha512)", JournalEncryption: "none", JournalIntegrity: "none"}, 64},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var s Segment
+			if err := json.Unmarshal([]byte(tt.in), &s); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			got, ok, err := s.Integrity()
+			if err != nil || !ok {
+				t.Fatalf("Integrity() = %+v, %v, %v", got, ok, err)
+			}
+			if got.Type != tt.want.Type || got.JournalEncryption != tt.want.JournalEncryption || got.JournalIntegrity != tt.want.JournalIntegrity {
+				t.Errorf("Integrity() = %+v, want %+v", got, tt.want)
+			}
+			switch {
+			case tt.keySize < 0 && got.KeySize != nil:
+				t.Errorf("KeySize = %d, want nil", *got.KeySize)
+			case tt.keySize >= 0 && (got.KeySize == nil || *got.KeySize != tt.keySize):
+				t.Errorf("KeySize = %v, want %d", got.KeySize, tt.keySize)
+			}
+			out, err := MarshalCanonicalJSON(&s)
+			if err != nil {
+				t.Fatalf("MarshalCanonicalJSON: %v", err)
+			}
+			if string(out) != tt.in {
+				t.Errorf("the segment did not round-trip byte for byte\n got: %s\nwant: %s", out, tt.in)
+			}
+
+			// SetIntegrity from the view rebuilds the same bytes.
+			var built Segment
+			if err := json.Unmarshal([]byte(tt.in), &built); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			built.ClearUnknownMembers()
+			built.SetIntegrity(got)
+			out, err = MarshalCanonicalJSON(&built)
+			if err != nil {
+				t.Fatalf("MarshalCanonicalJSON: %v", err)
+			}
+			if string(out) != tt.in {
+				t.Errorf("SetIntegrity did not write cryptsetup's object\n got: %s\nwant: %s", out, tt.in)
+			}
+		})
+	}
+}
+
+func TestSegmentSetIntegrityLiteral(t *testing.T) {
+	var s Segment
+	s.SetIntegrity(SegmentIntegrity{Type: "hmac(sha256)", JournalEncryption: "none", JournalIntegrity: "none"})
+	const want = `{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"none"}`
+	if got := string(s.unknown["integrity"]); got != want {
+		t.Errorf("SetIntegrity wrote %s, want %s", got, want)
+	}
+	size := int64(32)
+	s.SetIntegrity(SegmentIntegrity{Type: "hmac(sha256)", JournalEncryption: "none", JournalIntegrity: "none", KeySize: &size})
+	const wantSized = `{"type":"hmac(sha256)","journal_encryption":"none","journal_integrity":"none","key_size":32}`
+	if got := string(s.unknown["integrity"]); got != wantSized {
+		t.Errorf("SetIntegrity wrote %s, want %s", got, wantSized)
+	}
+}
+
+func TestSegmentIntegrityMalformed(t *testing.T) {
+	tests := []struct{ name, raw, wantErr string }{
+		{"not an object", `"hmac(sha256)"`, "not an object"},
+		{"null", `null`, "not an object"},
+		{"missing journal_integrity", `{"type":"hmac(sha256)","journal_encryption":"none"}`, "journal_integrity"},
+		{"empty type", `{"type":"","journal_encryption":"none","journal_integrity":"none"}`, "declare type"},
+		{"key_size a string", `{"type":"aead","journal_encryption":"none","journal_integrity":"none","key_size":"32"}`, "integer key_size"},
+		{"key_size a fraction", `{"type":"aead","journal_encryption":"none","journal_integrity":"none","key_size":32.5}`, "integer key_size"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var s Segment
+			s.SetUnknownMember("integrity", json.RawMessage(tt.raw))
+			_, ok, err := s.Integrity()
+			if !ok || !errors.Is(err, errs.ErrInvalidHeader) || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Integrity() ok=%v err=%v, want ErrInvalidHeader naming %q", ok, err, tt.wantErr)
+			}
+			if size, present := s.IntegrityKeySize(); present || size != 0 {
+				t.Errorf("IntegrityKeySize() = %d, %v on a malformed object", size, present)
+			}
+		})
+	}
+	var none Segment
+	if _, ok, err := none.Integrity(); ok || err != nil {
+		t.Errorf("Integrity() on a segment without one = %v, %v", ok, err)
 	}
 }
 

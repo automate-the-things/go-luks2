@@ -97,7 +97,8 @@ than the Go API and this process. See [api.md](api.md).
 ## create
 
 ```
-luks2 create [--key-file <path>] [KDF options] [--batch-mode | --yes] [--force]
+luks2 create [--key-file <path>] [KDF options] [keyslot cipher options]
+             [--batch-mode | --yes] [--force]
              <path> [size] [filesystem]
 ```
 
@@ -167,6 +168,28 @@ device, keeps the container file and exits with the failure's status. If either 
 says so and prints the `luks2 close` or `losetup -d` command to finish. Whatever
 mkfs wrote may be partial.
 
+### Authenticated volumes
+
+`--integrity <type>` formats an authenticated segment as cryptsetup's
+`luksFormat --integrity` does: dm-integrity under dm-crypt, with the data
+area written once with zeros so every sector carries a valid tag. `<type>` is
+`hmac-sha256` or `hmac-sha512` (cryptsetup's spelling); the cipher is
+`aes-xts-plain64`. It needs a block device: a file volume with `--integrity`
+exits 1 before the file is made. The zero pass covers the whole device, so
+`create` takes as long as writing it. cryptsetup opens the result, and
+`luks2 open` opens volumes cryptsetup formatted this way.
+
+A modified sector then fails to read (`EIO`) instead of returning altered
+data, in every integrity mode. A sector, or the whole device, written back
+to an older authentic copy of itself is not detected in any mode: the older
+data reads back. "Authenticated" protects against modification, not
+rollback. The per-mode table is in
+[dm-crypt-activation/architecture.md](../dm-crypt-activation/architecture.md#what-an-authenticated-segment-detects).
+
+```bash
+sudo luks2 create --integrity hmac-sha256 /dev/sdb1
+```
+
 ### KDF options
 
 Named as cryptsetup names them. Also accepted by
@@ -205,6 +228,27 @@ sudo luks2 create --key-file /root/new.key /srv/data.luks 100M
 
 A new passphrase typed at a terminal is asked for twice. One from `--key-file`
 or a pipe is not, and no label is asked for.
+
+### Keyslot cipher options
+
+Named as cryptsetup names them. Also accepted by
+[`addkey`](../keyslots/cli.md#addkey). See
+[keyslot-parameters/api.md](../keyslot-parameters/api.md).
+
+| Option | Meaning |
+|---|---|
+| `--keyslot-cipher <spec>` | Cipher of the new keyslot's area: `aes-xts-plain64` (default), `aes-xts-plain`, `aes-cbc-essiv:sha256`, `aes-cbc-plain64` or `aes-cbc-plain` |
+| `--keyslot-key-size <bits>` | Key size of that area. Default: the volume key's size for XTS (512 at the default), 256 for CBC |
+
+A spec outside the list, an empty value, or a key size that is not a whole
+number of bytes above zero exits 1 before the passphrase prompt and before any
+file is made. A key size the cipher cannot use, and in FIPS 140-3 mode an
+AES-CBC spec or an XTS key of 384 bits (`ErrFIPSNotApproved`), are refused by
+the library before the device is written.
+
+```bash
+sudo luks2 create --keyslot-cipher aes-cbc-essiv:sha256 --keyslot-key-size 256 /dev/sdb1
+```
 
 ## open
 

@@ -68,6 +68,17 @@ cause it can act on and fall back to either umbrella.
 - A dm UUID is `CRYPT-LUKS2-<header uuid, dashes removed>-<name>`, cut to 128
   bytes. It is cut once, at creation, because the kernel cuts it and every
   later identity check compares against the stored value.
+- An authenticated segment (`Target.Integrity` set) is two mappings:
+  `<name>_dif` (dm-integrity, UUID `CRYPT-SUBDEV-<uuid>-<name>_dif`) is
+  created and resumed first, then `<name>` (dm-crypt over it at offset 0).
+  `<name>_dif` must itself pass `ValidateName`, so such a name has four
+  bytes less room. The dm-integrity superblock is read and checked (magic,
+  version, tag and block size against the header, data size within the
+  segment) before any device-mapper call.
+- A failure at either layer rolls back both: the crypt rollback above, then
+  the `<name>_dif` this call created. `Deactivate` removes `<name>` first,
+  then `<name>_dif` only when its UUID names the same volume; a `_dif` that
+  will not go is `ErrStillLive`.
 
 ## Name rules
 
@@ -146,7 +157,13 @@ to resume.
 - Unit tests drive `Activate`, `Deactivate` and `Lookup` through two seams in
   the package (`sys`): a fake device-mapper and a fake keyring. These cover the
   create race, the replaced-target cases, the rollback, the release failure and
-  cancellation during rollback, without root.
+  cancellation during rollback, without root. The same seams carry the
+  dm-integrity load and superblock read, so the stacked order, both
+  rollbacks and the teardown order are unit-tested too.
+- `TestCompatIntegrityVolumeOpensOverDmIntegrity` (interop suite) formats
+  with `cryptsetup --integrity hmac-sha256` at 256- and 512-bit keys, reads
+  back through this package what cryptsetup wrote and the reverse, and
+  compares both `dmsetup table` lines with cryptsetup's own open.
 - `errorshape_test.go` pins that `Error` is the module error shape and that
   the sentinels carry the package prefix.
 - `activate_integration_test.go` runs against the real kernel and needs root;

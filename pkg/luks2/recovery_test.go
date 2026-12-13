@@ -207,7 +207,7 @@ func keyslotOpenedBy(t *testing.T, device string, passphrase []byte) string {
 
 	opened := ""
 	for _, id := range header.KeyslotIDsInScanOrder(metadata.Keyslots) {
-		key, err := unlockKeyslot(context.Background(), device, id, passphrase, metadata.Keyslots[id], metadata.Digests, testVolumeSys())
+		key, err := unlockKeyslot(context.Background(), device, id, passphrase, metadata.Keyslots[id], metadata.Digests, metadata.Segments, testVolumeSys())
 		if err != nil {
 			continue
 		}

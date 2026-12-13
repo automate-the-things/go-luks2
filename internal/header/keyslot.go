@@ -105,6 +105,9 @@ func ValidateKeyslot(id string, keyslot *Keyslot) error {
 		}
 	}
 
+	if keyslot.Type == "reencrypt" {
+		return validateReencryptKeyslot(id, keyslot)
+	}
 	if keyslot.Type != "luks2" {
 		return nil
 	}

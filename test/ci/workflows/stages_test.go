@@ -141,11 +141,15 @@ func TestImageJobRunsNoSeparateMakeTest(t *testing.T) {
 		t.Error("the image job lost the no-race PBKDF2 calibration step (#52 is invisible under -race)")
 	}
 	race := job(t, ci, "test-race")
-	if !strings.Contains(race, `CMD="make test-unit UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out`) {
-		t.Error("Race does not run the unit legs and the coverage gate that write coverage-unit")
+	if !strings.Contains(race, `CMD="make test-unit-shard RACE_SHARD=${{ matrix.shard }} UNIT_TEST_FLAGS=-v" CI_OUT=coverage.out`) {
+		t.Error("Race does not run its shard's unit legs and coverage gate that write coverage-unit-<shard>")
 	}
-	if !strings.Contains(race, "          name: coverage-unit\n          path: coverage.out\n") {
-		t.Error("Race does not upload coverage.out as coverage-unit")
+	if !strings.Contains(race, "          name: coverage-unit-${{ matrix.shard }}   # CUSTOMIZE (go-luks2, #613): one artifact per race shard\n          path: coverage.out\n") {
+		t.Error("Race does not upload coverage.out as coverage-unit-<shard>")
+	}
+	// #613: three disjoint race shards; a failing shard never cancels the others.
+	if !strings.Contains(race, "    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1, 2, 3]\n") {
+		t.Error("Race is not the three-shard matrix (fail-fast: false, shard: [1, 2, 3])")
 	}
 }
 
@@ -522,9 +526,9 @@ func TestIntegrationCoverageGatesUnitAndEveryShard(t *testing.T) {
 		t.Error("integration-coverage still waits for the image job, which uploads no unit profile")
 	}
 	for _, want := range []string{
-		"          name: coverage-unit\n",
+		"          pattern: coverage-unit-*   # CUSTOMIZE (go-luks2, #613): one profile per race shard\n",
 		"          pattern: coverage-integration-*\n",
-		`run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/unit/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"` + "\n",
+		`run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/coverage-unit-1/coverage.out profiles/coverage-unit-2/coverage.out profiles/coverage-unit-3/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"` + "\n",
 	} {
 		if !strings.Contains(cov, want) {
 			t.Errorf("integration-coverage lacks %q", want)

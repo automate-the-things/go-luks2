@@ -55,6 +55,7 @@ var structureChecks = []struct {
 	{validateConfigStructure, false},
 	{validateKeyslotAreasStructure, true},
 	{validateKeyslotAssignmentStructure, true},
+	{validateReencryptDigestsStructure, false},
 }
 
 func runStructureChecks(hdrSize int, metadata *Metadata, perEntry bool) error {
