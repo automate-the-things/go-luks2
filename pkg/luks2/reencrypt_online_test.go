@@ -126,8 +126,8 @@ func TestReencryptOnlineSuspendsAndReloadsEachZone(t *testing.T) {
 // table maps it: the mapping is reloaded with the table for the zone's start.
 func TestReencryptOnlineFailureBeforeTheDataWriteReloadsBefore(t *testing.T) {
 	for _, tc := range []struct{ res, op string }{
-		{ReencryptResilienceJournal, "write the hot zone header"},
-		{ReencryptResilienceNone, "write the hot zone data"},
+		{ReencryptResilienceJournal, "store the hot zone journal"},
+		{ReencryptResilienceChecksum, "store the hot zone checksums"},
 	} {
 		t.Run(tc.res, func(t *testing.T) {
 			f := rotFixture(t, 512)
@@ -175,6 +175,134 @@ func TestReencryptOnlineFailureAfterTheDataWriteStaysSuspended(t *testing.T) {
 		t.Fatalf("mapping calls = %v, want a final suspend with no reload after it", calls)
 	}
 	checkZoneCalls(t, calls[:len(calls)-1], 0, f.zone, n*f.zone)
+}
+
+// A failure of the hot-zone header write itself leaves the mapping
+// suspended: the header may be durable, and a write let through now would be
+// undone by the zone's recovery on resume.
+func TestReencryptOnlineHotHeaderFailureStaysSuspended(t *testing.T) {
+	f := rotFixture(t, 512)
+	live := &fakeLive{}
+	live.install(t)
+	const n = 1
+	v := rotOpen(t, f.path, onlineSys(crashSys("write the hot zone header", n)))
+	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceJournal, Keyslots: rotSlot0(t), Mapping: "vol"})
+	if !errors.Is(err, errReencTestCrash) || !strings.Contains(err.Error(), "left suspended") {
+		t.Fatalf("Reencrypt = %v, want the injected crash with the mapping left suspended", err)
+	}
+	calls := live.calls
+	if len(calls) == 0 || calls[len(calls)-1].op != "suspend" {
+		t.Fatalf("mapping calls = %v, want a final suspend with no reload after it", calls)
+	}
+}
+
+// A crash after the last post-zone header, before the finalization, leaves
+// a header whose done range is dynamic (length 0) and complete: the online
+// resume reloads the whole mapped length under the new key first and goes
+// straight to the finalization, never back under the old key.
+func TestResumeReencryptOnlineAfterTheLastZoneReloadsAllNew(t *testing.T) {
+	f := rotFixture(t, 512)
+	crash := &fakeLive{}
+	crash.install(t)
+	sys := onlineSys(reencTestSys())
+	zoned := false
+	sys.keyslotWriteStep = func(ctx context.Context, _ *keyslotDevice, op string) error {
+		switch op {
+		case "write the post-zone header", "write the hot zone header", "store the hot zone checksums", "store the hot zone journal", "write the hot zone data":
+			zoned = true
+			return ctx.Err()
+		}
+		if zoned {
+			return errReencTestCrash
+		}
+		return ctx.Err()
+	}
+	var total uint64
+	v := rotOpen(t, f.path, sys)
+	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol",
+		Progress: func(p ReencryptProgress) { total = p.Total }}); !errors.Is(err, errReencTestCrash) {
+		t.Fatalf("Reencrypt: %v, want the injected crash in the finalization", err)
+	}
+	if last := crash.calls[len(crash.calls)-1]; last != (liveCall{op: "reload", done: total}) {
+		t.Fatalf("the crashed run's last mapping call = %v, want reload(%d)", last, total)
+	}
+	_, m, err := readHeaderForTest(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, in, err := m.ReencryptState()
+	if err != nil || !in {
+		t.Fatalf("the crashed header is not in reencryption (%v)", err)
+	}
+	if p, err := state.Progress(m); err != nil || !p.Complete || p.InHotzone {
+		t.Fatalf("progress = %+v, %v; want complete, no hot zone", p, err)
+	}
+
+	live := &fakeLive{}
+	live.install(t)
+	v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	nk, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"})
+	if err != nil {
+		t.Fatalf("ResumeReencrypt online: %v", err)
+	}
+	defer nk.Destroy()
+	rotCheck(t, f, rotKeyBytes(t, nk), conformancePassphrase)
+	want := []liveCall{{op: "suspend"}, {op: "reload", done: total}}
+	if fmt.Sprint(live.calls) != fmt.Sprint(want) {
+		t.Fatalf("resume mapping calls = %v, want %v", live.calls, want)
+	}
+}
+
+// A volume whose device ends with a partial encryption sector (4096-byte
+// sectors, 512 bytes over) rotates online over the whole sectors only: the
+// mapping, the checksums and the progress share one aligned length.
+func TestReencryptOnlinePartialTrailingSector(t *testing.T) {
+	f := rotFixture(t, 4096)
+	img, err := os.OpenFile(f.path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := img.Stat()
+	if err == nil {
+		err = img.Truncate(st.Size() + 512)
+	}
+	if cerr := img.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := &fakeLive{}
+	live.install(t)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	var total uint64
+	nk, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceChecksum, Keyslots: rotSlot0(t), Mapping: "vol",
+		Progress: func(p ReencryptProgress) { total = p.Total }})
+	if err != nil {
+		t.Fatalf("Reencrypt online: %v", err)
+	}
+	defer nk.Destroy()
+	rotCheck(t, f, rotKeyBytes(t, nk), conformancePassphrase)
+	if total%4096 != 0 || live.layout.Length != total || len(live.checked) == 0 || live.checked[0].Length != total {
+		t.Fatalf("total %d, mapped %d, checked %v; want one 4096-aligned length", total, live.layout.Length, live.checked)
+	}
+}
+
+// Online rotation with resilience none is refused before the header
+// changes: a crash inside a zone could not be recovered.
+func TestReencryptOnlineRefusesResilienceNone(t *testing.T) {
+	f := rotFixture(t, 512)
+	before := readFileBytes(t, f.path)
+	live := &fakeLive{}
+	live.install(t)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceNone, Keyslots: rotSlot0(t), Mapping: "vol"})
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Reencrypt online with resilience none = %v, want ErrUnsupported", err)
+	}
+	if !bytes.Equal(readFileBytes(t, f.path), before) || live.opened != 0 || len(live.calls) != 0 {
+		t.Fatal("a refused online rotation changed the volume or touched the mapping")
+	}
 }
 
 // A reload failure is reported, and no zone runs after it.

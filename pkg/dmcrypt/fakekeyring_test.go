@@ -50,6 +50,12 @@ type fakeKeyring struct {
 
 	added   []string
 	revoked []int
+
+	// session, when not 0, is the session keyring after joinSession;
+	// joined counts the joins and joinErr fails them.
+	session int
+	joined  int
+	joinErr error
 }
 
 func (f *fakeKeyring) seam() keyringpkg.Syscalls {
@@ -65,9 +71,10 @@ func (f *fakeKeyring) seam() keyringpkg.Syscalls {
 func (f *fakeKeyring) install(t *testing.T) {
 	t.Helper()
 
-	previous := sys.keyring
-	t.Cleanup(func() { sys.keyring = previous })
+	previous, prevJoin := sys.keyring, sys.joinSessionRing
+	t.Cleanup(func() { sys.keyring, sys.joinSessionRing = previous, prevJoin })
 	sys.keyring = f.seam()
+	sys.joinSessionRing = f.joinSession
 }
 
 func (f *fakeKeyring) init() {
@@ -86,7 +93,25 @@ func (f *fakeKeyring) sessionRing() (int, error) {
 		return 0, f.ringErr
 	}
 	f.init()
+	if f.session != 0 {
+		return f.session, nil
+	}
 	return memorySessionRing, nil
+}
+
+// joinSession gives the caller a new, empty session keyring, as
+// KEYCTL_JOIN_SESSION_KEYRING with a NULL name does.
+func (f *fakeKeyring) joinSession() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.joinErr != nil {
+		return f.joinErr
+	}
+	f.init()
+	f.joined++
+	f.nextID++
+	f.session = f.nextID
+	return nil
 }
 
 func (f *fakeKeyring) add(keyType, description string, payload []byte, ring int) (int, error) {

@@ -86,6 +86,9 @@ func Open(ctx context.Context, name, headerUUID string, l Layout) (Mapping, erro
 type Target struct {
 	// Major and Minor name the block device that holds the data.
 	Major, Minor uint32
+	// Offset is the data segment's byte offset on that device: every
+	// target must map its logical extent to the same extent of the segment.
+	Offset uint64
 	// Length is the mapped length in bytes the run will reload.
 	Length uint64
 }

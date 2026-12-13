@@ -38,6 +38,15 @@ type fakeDeviceMapper struct {
 	// in sectors liveTable reports per name; tableErr fails it.
 	tableDevs    map[string][]string
 	tableSectors map[string]uint64
+	// tableBase is the device sector the table's logical sector 0 maps to;
+	// tableTargets, when set for a name, replaces the targets derived from
+	// tableDevs (one equal share each, contiguous from tableBase); and
+	// tableReadOnly marks a read-only live table.
+	tableBase     map[string]uint64
+	// resumed lists every mapping resumed.
+	resumed []string
+	tableTargets  map[string][]dmpkg.LiveTarget
+	tableReadOnly map[string]bool
 	tableErr     error
 	// holderOf is the holder list holders reports per "major:minor";
 	// holdersErr fails it.
@@ -132,7 +141,20 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 		if f.tableErr != nil {
 			return dmpkg.LiveTable{}, f.tableErr
 		}
-		return dmpkg.LiveTable{Devices: f.tableDevs[name], Sectors: f.tableSectors[name]}, nil
+		devs, sectors := f.tableDevs[name], f.tableSectors[name]
+		targets, ok := f.tableTargets[name]
+		if !ok {
+			var start uint64
+			for i, d := range devs {
+				length := sectors / uint64(len(devs))
+				if i == len(devs)-1 {
+					length = sectors - start
+				}
+				targets = append(targets, dmpkg.LiveTarget{Start: start, Length: length, Device: d, Offset: f.tableBase[name] + start})
+				start += length
+			}
+		}
+		return dmpkg.LiveTable{Devices: devs, Targets: targets, Sectors: sectors, ReadOnly: f.tableReadOnly[name]}, nil
 	}
 	sys.holders = func(major, minor uint32) ([]string, error) {
 		if f.holdersErr != nil {
@@ -156,7 +178,10 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 		return f.superblock, f.superblockErr
 	}
 	sys.dropCachedSuperblock = func(string, uint64, uint64) error { return nil }
-	sys.resume = func(string) error { return f.resumeErr }
+	sys.resume = func(name string) error {
+		f.resumed = append(f.resumed, name)
+		return f.resumeErr
+	}
 	sys.infoByName = func(name string) (*devmapper.DeviceInfo, error) {
 		f.inspects++
 		if f.infoErr != nil {
