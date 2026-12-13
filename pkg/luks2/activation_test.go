@@ -13,15 +13,13 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 )
 
-// TestActivationHoldKeepsTheSharedLockThroughInstall checks that the hold
-// pkg/dmcrypt's Activate installs its table through keeps the volume's
+// TestWithTargetKeepsTheSharedLockThroughInstall checks that WithTarget,
+// which pkg/dmcrypt's Activate installs its table through, keeps the volume's
 // device lock from reading the target until the table is installed: a
 // writer, an online rotation among them, cannot take the lock in between.
-func TestActivationHoldKeepsTheSharedLockThroughInstall(t *testing.T) {
+func TestWithTargetKeepsTheSharedLockThroughInstall(t *testing.T) {
 	path := formattedVolumeImage(t, "hold.img", "", "")
 	v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
 	if err != nil {
@@ -45,12 +43,8 @@ func TestActivationHoldKeepsTheSharedLockThroughInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hold, ok := reencryptlive.ActivationAs[func(context.Context, *Volume, *Key, func(string, *Target) error) error]()
-	if !ok {
-		t.Fatal("pkg/luks2 registered no activation hold of the type pkg/dmcrypt reads")
-	}
 	installed := errors.New("installed")
-	err = hold(context.Background(), v, key, func(uuid string, got *Target) error {
+	err = v.WithTarget(context.Background(), key, func(uuid string, got *Target) error {
 		if probe := foreignExclusiveProbe(path); !errors.Is(probe, unix.EWOULDBLOCK) {
 			t.Errorf("a writer's LOCK_EX during install = %v, want EWOULDBLOCK", probe)
 		}
@@ -60,16 +54,16 @@ func TestActivationHoldKeepsTheSharedLockThroughInstall(t *testing.T) {
 		return installed
 	})
 	if !errors.Is(err, installed) {
-		t.Fatalf("hold = %v, want install's error", err)
+		t.Fatalf("WithTarget = %v, want install's error", err)
 	}
 	if probe := foreignExclusiveProbe(path); probe != nil {
-		t.Fatalf("a writer's LOCK_EX after the hold = %v, want nil", probe)
+		t.Fatalf("a writer's LOCK_EX after WithTarget = %v, want nil", probe)
 	}
 }
 
-// TestActivationHoldRefusesAWrongKey checks that the hold verifies the key
+// TestWithTargetRefusesAWrongKey checks that WithTarget verifies the key
 // as Target does and never calls install with an unverified key.
-func TestActivationHoldRefusesAWrongKey(t *testing.T) {
+func TestWithTargetRefusesAWrongKey(t *testing.T) {
 	path := formattedVolumeImage(t, "hold-wrong.img", "", "")
 	v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
 	if err != nil {
@@ -90,8 +84,21 @@ func TestActivationHoldRefusesAWrongKey(t *testing.T) {
 	}
 	defer key.Destroy()
 	called := false
-	err = holdForActivation(context.Background(), v, key, func(string, *Target) error { called = true; return nil })
+	err = v.WithTarget(context.Background(), key, func(string, *Target) error { called = true; return nil })
 	if !errors.Is(err, ErrWrongKey) || called {
-		t.Fatalf("hold with another volume's key = %v (install called %v), want ErrWrongKey", err, called)
+		t.Fatalf("WithTarget with another volume's key = %v (install called %v), want ErrWrongKey", err, called)
+	}
+}
+
+// TestWithTargetRefusesANilInstall checks the argument check.
+func TestWithTargetRefusesANilInstall(t *testing.T) {
+	path := formattedVolumeImage(t, "hold-nil.img", "", "")
+	v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = v.Close() }()
+	if err := v.WithTarget(context.Background(), &Key{}, nil); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("WithTarget with no install = %v, want ErrInvalidArgument", err)
 	}
 }

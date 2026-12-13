@@ -119,26 +119,6 @@ func TestCheckRunsTheRegisteredChecker(t *testing.T) {
 	}
 }
 
-func TestActivationAsReadsBackTheRegisteredHold(t *testing.T) {
-	type hold func(int) int
-	prev := SetActivation(nil)
-	t.Cleanup(func() { SetActivation(prev) })
-	if _, ok := ActivationAs[hold](); ok {
-		t.Fatal("ActivationAs with no hold registered reported one")
-	}
-	SetActivation(hold(func(n int) int { return n + 1 }))
-	h, ok := ActivationAs[hold]()
-	if !ok || h(1) != 2 {
-		t.Fatal("ActivationAs did not return the registered hold")
-	}
-	if _, ok := ActivationAs[func() error](); ok {
-		t.Fatal("ActivationAs returned the hold as another type")
-	}
-	if p := SetActivation(nil); p == nil {
-		t.Fatal("SetActivation did not return the hold it replaced")
-	}
-}
-
 func TestSetDriverAndOpenAreSafeConcurrently(t *testing.T) {
 	withDriver(t, nil)
 	d := Driver(func(context.Context, string, string, Layout) (Mapping, error) {

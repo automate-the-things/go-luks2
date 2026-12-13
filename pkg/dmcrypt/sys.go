@@ -21,6 +21,7 @@ import (
 	dmpkg "github.com/jeremyhahn/go-luks2/internal/dm"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	keyringpkg "github.com/jeremyhahn/go-luks2/internal/keyring"
+	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
 
 // seams is this package's substitutable state: dm and keyring mechanism, device directory, node stat and clock.
@@ -65,10 +66,13 @@ type seams struct {
 	// joinSessionRing gives the calling (discarded) thread a private
 	// session keyring before an online rotation's table load.
 	joinSessionRing func() error
-	devDir          string
-	blockNodeRdev   func(path string) (uint64, error)
-	makeBlockNode   func(path string, devNo uint64) error
-	clock           clock.Clock
+	// withTarget is (*luks2.Volume).WithTarget: Activate reads its target
+	// and installs its table inside it, under the volume's shared lock.
+	withTarget    func(ctx context.Context, v *luks2.Volume, key *luks2.Key, install func(headerUUID string, t *luks2.Target) error) error
+	devDir        string
+	blockNodeRdev func(path string) (uint64, error)
+	makeBlockNode func(path string, devNo uint64) error
+	clock         clock.Clock
 }
 
 // sys is the live seam, set in init to avoid an initialization cycle; tests substitute it and restore it with t.Cleanup.
@@ -99,10 +103,13 @@ func liveSeams() seams {
 
 		keyring:         keyringpkg.Live(),
 		joinSessionRing: joinAnonymousSessionRing,
-		devDir:          "/dev",
-		blockNodeRdev:   statBlockRdev,
-		makeBlockNode:   makeBlockNodeDefault,
-		clock:           clock.System{},
+		withTarget: func(ctx context.Context, v *luks2.Volume, key *luks2.Key, install func(string, *luks2.Target) error) error {
+			return v.WithTarget(ctx, key, install)
+		},
+		devDir:        "/dev",
+		blockNodeRdev: statBlockRdev,
+		makeBlockNode: makeBlockNodeDefault,
+		clock:         clock.System{},
 	}
 }
 

@@ -8,29 +8,26 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-luks2/internal/device"
-	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
+	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
-// activationHold is the type pkg/dmcrypt reads the hold back as, through
-// reencryptlive.ActivationAs.
-type activationHold = func(ctx context.Context, v *Volume, key *Key, install func(headerUUID string, t *Target) error) error
-
-func init() {
-	reencryptlive.SetActivation(activationHold(holdForActivation))
-}
-
-// holdForActivation runs install with the volume's header UUID and target,
-// holding v's device lock shared from reading the header until install
-// returns. An online rotation holds that lock exclusively for its whole run
-// and checks the mapping's holders under it, so an activation either
-// installs its table before the rotation's holder check, which then sees
-// it, or reads its target after the rotation has ended.
-func holdForActivation(ctx context.Context, v *Volume, key *Key, install func(headerUUID string, t *Target) error) error {
+// WithTarget computes the volume's target as Target does and runs install
+// with it and the header's UUID, holding the volume's shared lock from
+// reading the header until install returns. pkg/dmcrypt's Activate installs
+// its table inside install. An online rotation holds the lock exclusively
+// for its whole run and checks the mapping's holders under it, so an
+// activation through WithTarget either installs its table before that
+// check, which then refuses the second holder, or reads its target after
+// the rotation has ended. install's error is returned as it is.
+func (v *Volume) WithTarget(ctx context.Context, key *Key, install func(headerUUID string, t *Target) error) error {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	const op = "Volume.Target"
+	const op = "Volume.WithTarget"
 	if err := v.checkOpen(op); err != nil {
 		return err
+	}
+	if install == nil {
+		return errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "install is required"})
 	}
 	locked, err := v.lockFor(ctx, device.LockShared)
 	if err != nil {
