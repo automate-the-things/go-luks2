@@ -81,6 +81,8 @@ func (f *fakeLive) install(t *testing.T) {
 // device, as an online run needs one.
 func onlineSys(sys volumeSys) volumeSys {
 	sys.blockDeviceOf = func(*os.File) (uint64, error) { return 0x0703, nil }
+	// A 4Kn device: checksum resilience over any sector size it formats.
+	sys.atomicWriteUnit = func(*os.File) (uint64, error) { return 4096, nil }
 	return sys
 }
 

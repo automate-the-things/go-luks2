@@ -56,6 +56,27 @@ func statBlockDeviceOf(f *os.File) (uint64, error) {
 	return uint64(st.Rdev), nil //nolint:unconvert // Rdev is not uint64 on every GOARCH
 }
 
+// logicalSectorSize is the unit f's device writes atomically: a block
+// device's logical sector size (BLKSSZGET), and 512 bytes for an image file,
+// whose filesystem promises no larger unit.
+func logicalSectorSize(f *os.File) (uint64, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return 0, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFBLK {
+		return 512, nil
+	}
+	n, err := unix.IoctlGetInt(int(f.Fd()), unix.BLKSSZGET)
+	if err != nil {
+		return 0, err
+	}
+	if n < 512 {
+		return 512, nil
+	}
+	return uint64(n), nil
+}
+
 // activationSegmentWithFIPS returns the one segment a mapping is built from; a
 // header activates only with exactly one segment, a crypt segment. fipsMode is
 // the volume's FIPS seam, so both modes are tested in one process.
