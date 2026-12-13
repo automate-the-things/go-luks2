@@ -183,6 +183,18 @@ func TestInteropCryptsetupResumesOurs(t *testing.T) {
 			})
 			key.Destroy()
 			_ = v.Close()
+			// A fresh checksum run is refused: the write path guarantees no
+			// untorn block, so a crash could lose a zone. Nothing changes.
+			if res == luks2.ReencryptResilienceChecksum {
+				if !errors.Is(err, luks2.ErrUnsupported) {
+					t.Fatalf("Reencrypt under checksum: %v, want ErrUnsupported", err)
+				}
+				if inReencryption(t, loopDev) {
+					t.Fatal("the refused checksum rotation left the volume in reencryption")
+				}
+				assertCryptsetupReads(t, loopDev, plaintext, "reenc-cs-resumes-read-"+res, "cryptsetup, after this library refused a checksum rotation")
+				return
+			}
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("Reencrypt canceled part way: %v, want context.Canceled", err)
 			}

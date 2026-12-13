@@ -567,7 +567,6 @@ func TestReencryptCheckProgressRefusesInconsistentExtents(t *testing.T) {
 	}
 }
 
-
 // TestRecoverChecksumBlockTriesTheRewrittenBlockFirst pins that a wholly
 // rewritten checksum block, the common state after a crash, is recovered
 // without first enumerating every sector-wise mix: at 16 sectors a mask
