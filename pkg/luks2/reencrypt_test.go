@@ -60,6 +60,9 @@ func reencTestSys() volumeSys {
 		}
 		return enclave.NewMemoryCopy(out[:size])
 	}
+	// A 4Kn test device: checksum runs over every sector size the tests
+	// format. Tests of a device that writes less atomically set their own.
+	sys.atomicWriteUnit = func(*os.File) (uint64, error) { return 4096, nil }
 	return sys
 }
 
