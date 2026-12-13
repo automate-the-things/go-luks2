@@ -213,6 +213,9 @@ func TestTableStatusRequestLayout(t *testing.T) {
 	if ne.Uint32(buf[28:])&unix.DM_STATUS_TABLE_FLAG == 0 {
 		t.Fatal("request lacks DM_STATUS_TABLE_FLAG")
 	}
+	if ne.Uint32(buf[28:])&unix.DM_SECURE_DATA_FLAG == 0 {
+		t.Fatal("request lacks DM_SECURE_DATA_FLAG: the kernel would not wipe a reply holding a volume key")
+	}
 	if string(buf[48:52]) != "vol\x00" {
 		t.Fatalf("name = %q", buf[48:52])
 	}
