@@ -54,6 +54,28 @@ Rejected alternatives for the package split:
   a thing to configure per call, and migrating a volume into FIPS compliance
   is a `Volume` operation, not a separate subsystem.
 
+## Place in the stack
+
+go-luks2 is a Layer 0 library. It runs inside its consumer's process; the only binary, `cmd/luks2`, is a local command-line tool, and nothing serves it over a network. The whole stack is drawn in go-trusted-platform's [Stack Architecture](https://github.com/automate-the-things/go-trusted-platform/blob/main/docs/unified-architecture.md).
+
+```mermaid
+flowchart TB
+    tp["go-trusted-platform<br/>first boot, installer, LUKS storage"]
+    xk["go-xkms pkg/luks<br/>TPM-sealed volumes"]
+    xkey["xkey<br/>encrypted USB images"]
+    cli["cmd/luks2<br/>local CLI"]
+    luks["go-luks2 (Layer 0)<br/>pkg/luks2 · pkg/dmcrypt · pkg/loop · pkg/filesystem"]
+    enc["go-enclave (Layer 0)<br/>keys held in locked memory"]
+    kern["Linux kernel<br/>dm-crypt, keyring, loop"]
+
+    tp -->|"embedded"| luks
+    xk -->|"embedded"| luks
+    xkey -->|"embedded"| luks
+    cli --> luks
+    luks --> enc
+    luks --> kern
+```
+
 ## Component boundaries
 
 | Path | Role |
