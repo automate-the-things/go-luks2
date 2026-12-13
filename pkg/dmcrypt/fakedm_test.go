@@ -42,12 +42,12 @@ type fakeDeviceMapper struct {
 	// tableTargets, when set for a name, replaces the targets derived from
 	// tableDevs (one equal share each, contiguous from tableBase); and
 	// tableReadOnly marks a read-only live table.
-	tableBase     map[string]uint64
+	tableBase map[string]uint64
 	// resumed lists every mapping resumed.
-	resumed []string
+	resumed       []string
 	tableTargets  map[string][]dmpkg.LiveTarget
 	tableReadOnly map[string]bool
-	tableErr     error
+	tableErr      error
 	// holderOf is the holder list holders reports per "major:minor";
 	// holdersErr fails it.
 	holderOf   map[string][]string
