@@ -67,7 +67,7 @@ func logicalSectorSize(f *os.File) (uint64, error) {
 	if st.Mode&unix.S_IFMT != unix.S_IFBLK {
 		return 512, nil
 	}
-	n, err := unix.IoctlGetInt(int(f.Fd()), unix.BLKSSZGET)
+	n, err := blockLogicalSectorSize(f)
 	if err != nil {
 		return 0, err
 	}
