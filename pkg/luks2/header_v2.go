@@ -283,7 +283,11 @@ func repairHeaderCopies(d *keyslotDevice, cur *header.CurrentHeader) error {
 		// A volume in reencryption carries the online-reencrypt requirement
 		// the plain encoder refuses; its copy is repaired as the run's own
 		// checkpoints write it, so a crash between the two copy writes of a
-		// checkpoint does not stop ResumeReencrypt.
+		// checkpoint does not stop ResumeReencrypt. Only that requirement is
+		// exempt: any other unimplemented one refuses the repair.
+		if err := cur.Metadata.CheckRequirementsImplementedInReencryption(); err != nil {
+			return err
+		}
 		encode = header.EncodeMetadataIgnoringRequirements
 	}
 	jsonData, area, err := encode(cur.Header, cur.Metadata)

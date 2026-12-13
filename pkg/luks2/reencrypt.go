@@ -393,6 +393,9 @@ func writeReencryptHeader(ctx context.Context, dev *keyslotDevice, hdr *header.B
 	if err := dev.sys.keyslotWriteStep(ctx, dev, op); err != nil {
 		return err
 	}
+	if err := m.CheckRequirementsImplementedInReencryption(); err != nil {
+		return err
+	}
 	hdr.SequenceID++
 	jsonData, area, err := header.EncodeMetadataIgnoringRequirements(hdr, m)
 	if err != nil {
@@ -792,6 +795,11 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 	}
 	if !in {
 		return nil, &errs.Error{Kind: ErrInvalidArgument, Detail: "the volume is not in reencryption"}
+	}
+	// Refused before the run writes a checksum, a journal or a zone: only
+	// the run's own reencryption requirement is one this writer may carry.
+	if err := m.CheckRequirementsImplementedInReencryption(); err != nil {
+		return nil, err
 	}
 	final := m.Segments[state.BackupFinal]
 	if final == nil {
