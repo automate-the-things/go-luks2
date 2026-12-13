@@ -11,6 +11,7 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
+	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 	"github.com/jeremyhahn/go-luks2/internal/volkey"
@@ -227,7 +228,7 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if err := reencryptFromMedium(dev); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	hdr, m, err := readHeaderForRun(dev, p.Mapping)
+	hdr, m, err := readHeaderForRun(dev)
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
@@ -251,10 +252,6 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 		if err := checkLiveTarget(ctx, dev, hdr, m, segID, segID, resilience, p.Mapping); err != nil {
 			return nil, errAt(op, v.path, err)
 		}
-		// The mapping passed: only now may a stale header copy be repaired.
-		if _, _, err := dev.readHeader(); err != nil {
-			return nil, errAt(op, v.path, err)
-		}
 	}
 
 	oldKey, err := cloneKeyEnclave(op, v, key)
@@ -270,8 +267,8 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	if v.sys.fipsMode() && cipher != "aes-xts-plain64" {
-		return nil, errAt(op, v.path, &errs.Error{Kind: ErrUnsupported, Detail: cipher + " is not FIPS-approved for data encryption"})
+	if err := reencryptFIPSCipher(v.sys.fipsMode(), cipher); err != nil {
+		return nil, errAt(op, v.path, err)
 	}
 
 	if err := checkRebindCoverage(ctx, dev, m, segID, oldKey, p.Keyslots); err != nil {
@@ -368,15 +365,12 @@ func checkRebindCoverage(ctx context.Context, dev *keyslotDevice, m *header.Meta
 	return nil
 }
 
-// borrowPasses borrows every credential at once and hands them to fn.
 // readHeaderForRun reads the current header copy for a rotation's
-// preflight. An online run (mapping set) repairs nothing yet: the mapping is
-// checked first, and a refused mapping must leave the volume byte for byte as
-// it was, so a stale copy is repaired only after the check passes.
-func readHeaderForRun(dev *keyslotDevice, mapping string) (*header.BinaryHeader, *header.Metadata, error) {
-	if mapping == "" {
-		return dev.readHeader()
-	}
+// preflight and repairs nothing: the mapping, the key, the cipher and the
+// credentials are checked first, and a refused run must leave the volume
+// byte for byte as it was. A stale copy is repaired by the run's first write
+// step, after every check has passed.
+func readHeaderForRun(dev *keyslotDevice) (*header.BinaryHeader, *header.Metadata, error) {
 	cur, err := readCurrentHeader(dev.reader())
 	if err != nil {
 		return nil, nil, err
@@ -384,6 +378,16 @@ func readHeaderForRun(dev *keyslotDevice, mapping string) (*header.BinaryHeader,
 	return cur.Header, cur.Metadata, nil
 }
 
+// reencryptFIPSCipher refuses, in FIPS mode, a destination data cipher that
+// is not FIPS-approved for data encryption.
+func reencryptFIPSCipher(fipsMode fips.Mode, cipher string) error {
+	if fipsMode && cipher != "aes-xts-plain64" {
+		return &errs.Error{Kind: ErrUnsupported, Detail: cipher + " is not FIPS-approved for data encryption"}
+	}
+	return nil
+}
+
+// borrowPasses borrows every credential at once and hands them to fn.
 func borrowPasses(op string, slots []ReencryptKeyslot, acc []reencryptRebind, fn func([]reencryptRebind) error) error {
 	if len(acc) == len(slots) {
 		return fn(acc)
@@ -443,7 +447,7 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	if err := reencryptFromMedium(dev); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	hdr, m, err := readHeaderForRun(dev, p.Mapping)
+	hdr, m, err := readHeaderForRun(dev)
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
@@ -457,12 +461,19 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	if err := checkReencryptSupported(state.Keyslot, segmentEncryption(m, state.BackupFinal)); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	if p.Mapping != "" {
-		if err := checkLiveTarget(ctx, dev, hdr, m, state.BackupPrevious, state.BackupFinal, state.Keyslot.Resilience, p.Mapping); err != nil {
+	// A run started outside FIPS mode writes no non-approved ciphertext in
+	// a FIPS process: the recorded destination meets the policy a fresh
+	// rotation applies, before any repair, recovery or reload.
+	if err := reencryptFIPSCipher(v.sys.fipsMode(), segmentEncryption(m, state.BackupFinal)); err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+	if state.Keyslot.Resilience == ReencryptResilienceChecksum && state.Keyslot.SectorSize != 0 {
+		if err := reencryptChecksumBlockAtomic(dev, uint64(state.Keyslot.SectorSize)); err != nil {
 			return nil, errAt(op, v.path, err)
 		}
-		// The mapping passed: only now may a stale header copy be repaired.
-		if _, _, err := dev.readHeader(); err != nil {
+	}
+	if p.Mapping != "" {
+		if err := checkLiveTarget(ctx, dev, hdr, m, state.BackupPrevious, state.BackupFinal, state.Keyslot.Resilience, p.Mapping); err != nil {
 			return nil, errAt(op, v.path, err)
 		}
 	}

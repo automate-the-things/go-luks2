@@ -614,6 +614,79 @@ func TestReencryptOnlineRefusedMappingLeavesAStaleCopy(t *testing.T) {
 	}
 }
 
+// TestReencryptOnlineInvalidParametersLeaveAStaleCopy: with a mapping that
+// passes, a wrong keyslot credential or an unsupported cipher is refused
+// before any write, the stale header copy included.
+func TestReencryptOnlineInvalidParametersLeaveAStaleCopy(t *testing.T) {
+	for name, p := range map[string]func(t *testing.T) ReencryptParams{
+		"wrong credential": func(t *testing.T) ReencryptParams {
+			return ReencryptParams{Keyslots: []ReencryptKeyslot{{Slot: 0, Pass: txnPassphrase(t, "not it")}}}
+		},
+		"unsupported cipher": func(t *testing.T) ReencryptParams {
+			return ReencryptParams{Cipher: "serpent-xts-plain64", Keyslots: rotSlot0(t)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := rotFixture(t, 512)
+			secondary, _, err := readSecondaryHeaderForTest(f.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			area := int64(secondary.HeaderOffset) // #nosec G115 -- a legal header area size
+			staleCopyAt(func(area int64) int64 { return area })(t, f.path, area)
+			before := readFileBytes(t, f.path)
+			live := &fakeLive{}
+			live.install(t)
+			v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+			params := p(t)
+			params.Mapping = "vol"
+			if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), params); err == nil {
+				t.Fatal("Reencrypt with invalid parameters succeeded")
+			}
+			if !bytes.Equal(readFileBytes(t, f.path), before) {
+				t.Fatal("a refused online Reencrypt repaired the stale header copy")
+			}
+		})
+	}
+}
+
+// TestResumeReencryptOnlineWrongPassphraseLeavesAStaleCopy: with a mapping
+// that passes, a resume whose passphrase opens no keyslot is refused before
+// any write, the stale header copy included.
+func TestResumeReencryptOnlineWrongPassphraseLeavesAStaleCopy(t *testing.T) {
+	f := rotFixture(t, 512)
+	first := &fakeLive{}
+	first.install(t)
+	v := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 0)))
+	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+		t.Fatalf("Reencrypt: %v, want the injected crash", err)
+	}
+	secondary, _, err := readSecondaryHeaderForTest(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	area := int64(secondary.HeaderOffset) // #nosec G115 -- a legal header area size
+	stale := readAreaBytes(t, f.path, area, area)
+	again := &fakeLive{}
+	again.install(t)
+	v2 := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 1)))
+	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+		t.Fatalf("ResumeReencrypt: %v, want the injected crash", err)
+	}
+	writeBytesAt(t, f.path, area, stale)
+	before := readFileBytes(t, f.path)
+
+	live := &fakeLive{}
+	live.install(t)
+	v3 := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	if _, err := v3.ResumeReencrypt(context.Background(), txnPassphrase(t, "not it"), ReencryptParams{Mapping: "vol"}); err == nil {
+		t.Fatal("ResumeReencrypt with a wrong passphrase succeeded")
+	}
+	if !bytes.Equal(readFileBytes(t, f.path), before) {
+		t.Fatal("a refused online ResumeReencrypt repaired the stale header copy")
+	}
+}
+
 // TestResumeReencryptOnlineAfterAKillBetweenTheCopies resumes a run killed
 // after its primary checkpoint and before the secondary's: the secondary
 // still holds an earlier reencryption header. The resume repairs it with

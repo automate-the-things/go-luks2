@@ -454,6 +454,31 @@ func TestResumeReencryptCanceled(t *testing.T) {
 	}
 }
 
+// TestResumeReencryptRefusesANonApprovedDestinationInFIPSMode resumes, in a
+// FIPS process, a rotation to aes-cbc-essiv:sha256 started outside FIPS
+// mode: the recorded destination is refused before any repair, recovery or
+// write, as a fresh rotation to it is.
+func TestResumeReencryptRefusesANonApprovedDestinationInFIPSMode(t *testing.T) {
+	f := rotFixtureCipher(t, "aes", "xts-plain64", 512)
+	sys := crashSys("write the post-zone header", 1)
+	sys.fipsMode = func() fips.Mode { return fips.Mode(false) }
+	v := rotOpen(t, f.path, sys)
+	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Cipher: "aes-cbc-essiv:sha256", Keyslots: rotSlot0(t)})
+	if !errors.Is(err, errReencTestCrash) {
+		t.Fatalf("Reencrypt: %v, want the injected crash", err)
+	}
+	before := readFileBytes(t, f.path)
+	fipsSys := reencTestSys()
+	fipsSys.fipsMode = func() fips.Mode { return fips.Mode(true) }
+	v2 := rotOpen(t, f.path, fipsSys)
+	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("ResumeReencrypt to aes-cbc-essiv:sha256 in FIPS mode: %v, want ErrUnsupported", err)
+	}
+	if !bytes.Equal(readFileBytes(t, f.path), before) {
+		t.Fatal("a refused FIPS resume changed the volume")
+	}
+}
+
 func TestReencryptStillRefused(t *testing.T) {
 	f := rotFixture(t, 512)
 	ctx := context.Background()
