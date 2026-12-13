@@ -767,7 +767,9 @@ func tableStatusRequest(name string, size int) ([]byte, error) {
 	req.Version = [3]uint32{4, 0, 0}
 	req.Data_size = uint32(size)
 	req.Data_start = unix.SizeofDmIoctl
-	req.Flags = unix.DM_STATUS_TABLE_FLAG
+	// The table reply can hold an inline volume key: DM_SECURE_DATA_FLAG
+	// has the kernel wipe its ioctl buffer, as protectedBuffer wipes ours.
+	req.Flags = unix.DM_STATUS_TABLE_FLAG | unix.DM_SECURE_DATA_FLAG
 	copy(req.Name[:len(req.Name)-1], name)
 	var hdr bytes.Buffer
 	if err := binary.Write(&hdr, binary.NativeEndian, &req); err != nil {
