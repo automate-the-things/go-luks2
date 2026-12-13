@@ -10,8 +10,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -213,12 +216,42 @@ func TestProtectedBufferIsLockedAndReleased(t *testing.T) {
 	for i := range buf {
 		buf[i] = 0xa5
 	}
-	// A locked range unlocks again: Mlock succeeded on it.
-	if err := unix.Munlock(buf); err != nil {
-		t.Fatalf("the reply buffer was not a locked mapping: %v", err)
+	start := uintptr(unsafe.Pointer(&buf[0]))
+	// The kernel's own record of the mapping, read before anything changes
+	// it: lo is mlock, dd is MADV_DONTDUMP, dc is MADV_DONTFORK.
+	flags, found := mappingVmFlags(t, start)
+	if !found {
+		t.Fatalf("no mapping at %#x in /proc/self/smaps", start)
 	}
-	if err := unix.Mlock(buf); err != nil {
-		t.Fatalf("relock the reply buffer: %v", err)
+	for _, want := range []string{"lo", "dd", "dc"} {
+		if !slices.Contains(flags, want) {
+			t.Errorf("the reply buffer's VmFlags %v lack %q", flags, want)
+		}
 	}
 	release()
+	if _, found := mappingVmFlags(t, start); found {
+		t.Fatalf("release left the mapping at %#x in place", start)
+	}
+}
+
+// mappingVmFlags returns the VmFlags /proc/self/smaps reports for the
+// mapping that starts at start, and whether there is one.
+func mappingVmFlags(t *testing.T, start uintptr) ([]string, bool) {
+	t.Helper()
+	smaps, err := os.ReadFile("/proc/self/smaps")
+	if err != nil {
+		t.Skipf("no /proc/self/smaps: %v", err)
+	}
+	prefix := strconv.FormatUint(uint64(start), 16) + "-"
+	in := false
+	for _, line := range strings.Split(string(smaps), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && strings.Contains(fields[0], "-") && !strings.HasSuffix(fields[0], ":") {
+			in = strings.HasPrefix(fields[0], prefix)
+			continue
+		}
+		if in && strings.HasPrefix(line, "VmFlags:") {
+			return strings.Fields(strings.TrimPrefix(line, "VmFlags:")), true
+		}
+	}
+	return nil, false
 }
