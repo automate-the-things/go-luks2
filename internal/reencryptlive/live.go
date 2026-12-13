@@ -57,6 +57,8 @@ var sys struct {
 	mu      sync.RWMutex
 	driver  Driver
 	checker Checker
+	// activation is pkg/luks2's activation hold; see SetActivation.
+	activation any
 }
 
 // SetDriver registers the driver; pkg/dmcrypt calls it from init. It
@@ -117,4 +119,27 @@ func Check(ctx context.Context, name, headerUUID string, t Target) error {
 		return ErrNoDriver
 	}
 	return c(ctx, name, headerUUID, t)
+}
+
+// SetActivation registers how an activation reads its target and installs
+// its table under the volume's device lock; pkg/luks2 calls it from init.
+// The call goes from pkg/dmcrypt to pkg/luks2 without a public method:
+// pkg/luks2 registers a function of its own types, and pkg/dmcrypt, which
+// imports pkg/luks2, reads it back with ActivationAs. It returns the hold it
+// replaced.
+func SetActivation(hold any) any {
+	sys.mu.Lock()
+	defer sys.mu.Unlock()
+	prev := sys.activation
+	sys.activation = hold
+	return prev
+}
+
+// ActivationAs returns the registered activation hold as an F; ok is false
+// when none is registered or it is not an F.
+func ActivationAs[F any]() (hold F, ok bool) {
+	sys.mu.RLock()
+	defer sys.mu.RUnlock()
+	hold, ok = sys.activation.(F)
+	return hold, ok
 }
