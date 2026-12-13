@@ -396,6 +396,31 @@ func TestReencryptOnlineReadsZonesPastTheCache(t *testing.T) {
 			t.Fatalf("mapping calls %v do not end with a reload", calls)
 		}
 	})
+	t.Run("short", func(t *testing.T) {
+		// A device shrunk under the run: the direct read returns a
+		// sector-aligned prefix and no error. The zone is refused, never
+		// rewritten and checkpointed past what was read.
+		f := rotFixture(t, 512)
+		live := &fakeLive{}
+		live.install(t)
+		sys := onlineSys(reencTestSys())
+		real := sys.readDeviceDirect
+		sys.readDeviceDirect = func(ctx context.Context, path string, off int64, n int) ([]byte, error) {
+			b, err := real(ctx, path, off, n)
+			if len(b) > 512 {
+				b = b[:len(b)-512]
+			}
+			return b, err
+		}
+		v := rotOpen(t, f.path, sys)
+		_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+		if !errors.Is(err, ErrIO) || !strings.Contains(err.Error(), "short read") {
+			t.Fatalf("Reencrypt online over a short direct read: %v, want ErrIO", err)
+		}
+		if got := f.readPlain(t, "0", f.oldKey); !bytes.Equal(got, f.plain) {
+			t.Fatal("a short read rewrote data")
+		}
+	})
 }
 
 // A reload failure is reported, and no zone runs after it.
