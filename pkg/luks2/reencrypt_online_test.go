@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -458,6 +459,120 @@ func TestReencryptOnlineChecksTheRunsTarget(t *testing.T) {
 	want := reencryptlive.Target{Major: live.layout.Major, Minor: live.layout.Minor, Offset: live.layout.Offset, Length: live.layout.Length}
 	if len(live.checked) != 1 || live.checked[0] != want {
 		t.Fatalf("checker targets %+v, want one %+v", live.checked, want)
+	}
+}
+
+
+// TestReencryptOnlineRefusedMappingLeavesAStaleCopy checks that the online
+// preflight reads the header without repairing a stale copy: a refused
+// mapping leaves the volume byte for byte, its stale copy included.
+func TestReencryptOnlineRefusedMappingLeavesAStaleCopy(t *testing.T) {
+	f := rotFixture(t, 512)
+	secondary, _, err := readSecondaryHeaderForTest(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	area := int64(secondary.HeaderOffset) // #nosec G115 -- a legal header area size
+	staleCopyAt(func(area int64) int64 { return area })(t, f.path, area)
+	before := readFileBytes(t, f.path)
+	live := &fakeLive{checkErr: errors.New("the mapping is not the device's sole holder")}
+	live.install(t)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); !errors.Is(err, live.checkErr) {
+		t.Fatalf("Reencrypt with a refused mapping: %v, want the checker's error", err)
+	}
+	if !bytes.Equal(readFileBytes(t, f.path), before) {
+		t.Fatal("a refused online Reencrypt repaired the stale header copy")
+	}
+}
+
+// TestResumeReencryptOnlineAfterAKillBetweenTheCopies resumes a run killed
+// after its primary checkpoint and before the secondary's: the secondary
+// still holds an earlier reencryption header. The resume repairs it with
+// the reencryption requirement kept and finishes the run.
+func TestResumeReencryptOnlineAfterAKillBetweenTheCopies(t *testing.T) {
+	f := rotFixture(t, 512)
+	first := &fakeLive{}
+	first.install(t)
+	v := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 0)))
+	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+		t.Fatalf("Reencrypt: %v, want the injected crash", err)
+	}
+	secondary, _, err := readSecondaryHeaderForTest(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	area := int64(secondary.HeaderOffset) // #nosec G115 -- a legal header area size
+	stale := readAreaBytes(t, f.path, area, area)
+
+	again := &fakeLive{}
+	again.install(t)
+	v2 := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 1)))
+	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+		t.Fatalf("ResumeReencrypt: %v, want the injected crash", err)
+	}
+	writeBytesAt(t, f.path, area, stale)
+	primary, _, err := readHeaderForTest(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old, _, err := readSecondaryHeaderForTest(f.path); err != nil || old.SequenceID >= primary.SequenceID {
+		t.Fatalf("the secondary is not an earlier copy (%v)", err)
+	}
+
+	live := &fakeLive{}
+	live.install(t)
+	v3 := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	nk, err := v3.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"})
+	if err != nil {
+		t.Fatalf("ResumeReencrypt after a kill between the copies: %v", err)
+	}
+	defer nk.Destroy()
+	rotCheck(t, f, rotKeyBytes(t, nk), conformancePassphrase)
+	p, _, err := readHeaderForTest(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _, err := readSecondaryHeaderForTest(f.path); err != nil || s.SequenceID != p.SequenceID {
+		t.Fatalf("the copies differ after the resume (%v)", err)
+	}
+}
+
+// TestReencryptOnlineRefusesAShortFixedSegment checks that a fixed-length
+// segment shorter than the rest of the device is refused before any write:
+// the run's backup-final segment is dynamic and would map a longer length.
+func TestReencryptOnlineRefusesAShortFixedSegment(t *testing.T) {
+	f := rotFixture(t, 512)
+	hdr, m, err := readHeaderForTest(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg := m.Segments["0"]
+	offset, err := strconv.ParseUint(seg.Offset, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg.Size = strconv.FormatUint(uint64(st.Size())-offset-4096, 10) // #nosec G115 -- a test image size
+	if err := writeHeaderForTest(f.path, hdr, m); err != nil {
+		t.Fatal(err)
+	}
+	before := readFileBytes(t, f.path)
+	live := &fakeLive{}
+	live.install(t)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	_, err = v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "fixed-length") {
+		t.Fatalf("Reencrypt of a short fixed segment: %v, want ErrUnsupported", err)
+	}
+	if live.opened != 0 || len(live.checked) != 0 {
+		t.Fatalf("the mapping was checked %d and opened %d times", len(live.checked), live.opened)
+	}
+	if !bytes.Equal(readFileBytes(t, f.path), before) {
+		t.Fatal("a refused online Reencrypt changed the volume")
 	}
 }
 
