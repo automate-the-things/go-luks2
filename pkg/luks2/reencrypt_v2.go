@@ -145,8 +145,14 @@ func reencryptCipherChoice(cur string, curKeyBits int, p ReencryptParams) (strin
 // reencryption state, so an interrupted run resumes with ResumeReencrypt or
 // with cryptsetup reencrypt --resume-only.
 //
-// The volume must be inactive in this release; rotation of an open volume is
-// refused. Every parameter is validated before anything is written.
+// With p.Mapping empty the volume must be inactive. With p.Mapping naming
+// the volume's active dm-crypt mapping, the rotation runs online: the
+// mapping must be the device's sole holder, map the whole data segment and
+// be writable, and the resilience must be checksum or journal. The mapping
+// is suspended around each hot zone and reloaded at each checkpoint, and
+// if a run fails after a hot zone may be on disk it stays suspended until
+// ResumeReencrypt is called with the same Mapping. Every parameter, the
+// mapping included, is checked before anything is written.
 func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*Key, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -357,9 +363,14 @@ func borrowPasses(op string, slots []ReencryptKeyslot, acc []reencryptRebind, fn
 // ResumeReencrypt continues an interrupted key rotation, whether this
 // package or cryptsetup started it. pass opens a keyslot of the old and of
 // the new volume key, as cryptsetup reencrypt --resume-only requires. Only
-// p.Progress may be set; the run's parameters are the ones on disk.
+// p.Progress and p.Mapping may be set; the run's other parameters are the
+// ones on disk.
 //
-// The volume must be inactive in this release.
+// A run that was interrupted offline resumes with p.Mapping empty, on an
+// inactive volume. A run that was interrupted online, or a volume that is
+// open, resumes with p.Mapping naming its dm-crypt mapping: the mapping,
+// which may still be suspended, is checked as Reencrypt checks it, then
+// reloaded at the recorded progress before the run continues.
 func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p ReencryptParams) (*Key, error) {
 	const op = "Volume.ResumeReencrypt"
 	if p.Cipher != "" || p.KeySize != 0 || p.Resilience != "" || len(p.Keyslots) != 0 {
