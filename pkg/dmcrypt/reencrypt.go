@@ -277,7 +277,8 @@ func (m *liveMapping) Suspend(ctx context.Context) error {
 	t := layoutTarget(m.layout)
 	if err := errors.Join(checkLiveDevice(m.name, t), checkSoleHolder(m.name, info, t)); err != nil {
 		if wasSuspended {
-			return errs.At(pkgName, op, "", fmt.Errorf("%w (the mapping %q stays suspended: an interrupted run left it so)", err, m.name))
+			return errs.At(pkgName, op, "", &errs.Error{Kind: errs.KindOf(err, errs.ErrIO),
+				Detail: fmt.Sprintf("the mapping %q stays suspended: an interrupted run left it so", m.name), Err: err})
 		}
 		if rerr := sys.resumeDev(m.devNo); rerr != nil {
 			err = errors.Join(err, &errs.Error{Kind: dmKind(rerr, errs.ErrIO), Detail: "resume the mapping after the refusal", Err: rerr})
