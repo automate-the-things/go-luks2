@@ -198,3 +198,27 @@ func TestTableDevicesRefusesABadName(t *testing.T) {
 		t.Fatalf("ReadLiveTable with an oversized name = %v, want ErrNameTooLong", err)
 	}
 }
+
+// TestProtectedBufferIsLockedAndReleased: the DM_TABLE_STATUS reply buffer
+// is a locked, writable mapping of the asked size outside the Go heap, and
+// release zeroes and unmaps it.
+func TestProtectedBufferIsLockedAndReleased(t *testing.T) {
+	buf, release, err := protectedBuffer(16 << 10)
+	if err != nil {
+		t.Fatalf("protectedBuffer: %v", err)
+	}
+	if len(buf) != 16<<10 {
+		t.Fatalf("protectedBuffer length %d, want %d", len(buf), 16<<10)
+	}
+	for i := range buf {
+		buf[i] = 0xa5
+	}
+	// A locked range unlocks again: Mlock succeeded on it.
+	if err := unix.Munlock(buf); err != nil {
+		t.Fatalf("the reply buffer was not a locked mapping: %v", err)
+	}
+	if err := unix.Mlock(buf); err != nil {
+		t.Fatalf("relock the reply buffer: %v", err)
+	}
+	release()
+}
