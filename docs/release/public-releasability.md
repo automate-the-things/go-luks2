@@ -75,6 +75,7 @@ The strip-at-publish set is:
 | `.github/workflows/code-review.yml` | The internal code-review workflow |
 | `.github/workflows/code-review-on-ci.yml` | The internal workflow that restarts a review held for CI |
 | `.github/workflows/code-review-claude.yml` | The internal workflow that runs a Claude code review on a pull request |
+| `.github/workflows/CHANGELOG-code-review.md` | The changelog of the internal code-review workflow, carried beside it from the template |
 | `.github/workflows/scans.yml` | The internal scans workflow (a workflow_dispatch of main only) |
 | `.github/workflows/failure-issue.yml` | The internal failure-issue workflow (opens an issue when a scheduled main run fails) |
 | `.github/workflows/pr-closed.yml` | The internal pr-closed workflow (cancels a closed pull request's runs) |

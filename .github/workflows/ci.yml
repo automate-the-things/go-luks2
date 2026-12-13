@@ -132,11 +132,12 @@
 # takes the content hash from `make -s ci-image-cache-hash
 # IMAGE_FAMILY=toolchain` (ci-image-cache.sh v7's `hash toolchain`).
 # Selection scope: lint only (`make lint GO_LINT_PKGS=...`; unset, lint
-# follows GO_TEST_PKGS, #603). The unit tier (Race: make test-unit and its
+# follows GO_TEST_PKGS, #603). The unit tier (Race: make test-unit-shard,
+# three disjoint race shards whose union is every package, #613, and its
 # coverage legs, read by Integration coverage) is handed no selection in
 # this port, so it runs every package on every event (data unit_selection
 # false). No component, core tag set or integration shard map (the three
-# shards split by count). ci.yml has no schedule trigger (nightly.yml is
+# shards split by measured time, #613). ci.yml has no schedule trigger (nightly.yml is
 # the repository's nightly), so it carries no affected-audit job: the
 # audit could never run here (data schedule false).
 # v1.84.1 (Tenant Agent rollout order): SHELLCHECK 0.10.0 CLEAN. The hold
@@ -1817,6 +1818,18 @@ jobs:
       # pools, and only to hosted. Every self-hosted pool carries the
       # merge-queue label (the Infra Department's runners), so the queue
       # label appended below always names a pair some runner has.
+      # v1.86.1 (owner order 12-11, ruling 1959): the repository variable
+      # CI_RUNNER_POOL picks the pool with no workflow change: `hosted`
+      # (every job that can run hosted runs hosted, no count), `self-hosted`
+      # (every job that can run self-hosted runs there, no count, the caps
+      # unread) or `balanced` (overflow both ways: a hosted backlog at the
+      # share with the self-hosted pools under their caps goes self-hosted,
+      # a self-hosted backlog goes hosted, both pools full takes the shorter
+      # queue of this repository, otherwise hosted first). Any other value,
+      # unset included, fails preflight with an ::error::; under `balanced`
+      # so does a cap or share that is unset, 0 or not a whole number. A
+      # fork's pull request and an event the self-hosted runners refuse run
+      # hosted under every value; a job pinned in its runs-on keeps its pin.
       # It outputs `runner` and `runner_docker` as runs-on JSON:
       # `"ubuntu-latest"`, or `["self-hosted","linux","x64","bigdisk"]` and
       # `["self-hosted","linux","x64","bigdisk-docker"]`. A count it cannot
@@ -1933,10 +1946,20 @@ jobs:
             emit "$HOSTED" "$HOSTED"
             exit 0
           fi
-          # v1.64 (owner direction 12-01): hosted unless CI_RUNNER_POOL is
-          # `balanced`; then the v1.63 selection below, unchanged.
-          if [ "${POOL:-}" != balanced ]; then
-            echo "::notice::runner selection: every job of this run takes the GitHub-hosted default, ubuntu-latest (ci-template v1.64; CI_RUNNER_POOL=balanced restores the self-hosted balance)"
+          # v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL is the
+          # one switch, read here and nowhere in a runs-on: `hosted`,
+          # `self-hosted` or `balanced`. Any other value, unset or empty
+          # included, fails preflight: no pool is picked by default.
+          case "${POOL:-}" in
+            hosted | self-hosted | balanced) ;;
+            *)
+              shown=$(printf '%s' "${POOL:-}" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+              echo "::error::runner selection: CI_RUNNER_POOL='$shown' is not hosted, self-hosted or balanced; set the repository variable to one of the three (ci-template v1.86.1)"
+              exit 1 ;;
+          esac
+          # hosted: every job of the run on the GitHub-hosted default; no count.
+          if [ "$POOL" = hosted ]; then
+            echo "::notice::runner selection: CI_RUNNER_POOL=hosted; every job of this run takes the GitHub-hosted default, ubuntu-latest (ci-template v1.86.1)"
             emit "$HOSTED" "$HOSTED"
             exit 0
           fi
@@ -1984,17 +2007,29 @@ jobs:
               exit 0
             fi
           fi
+          # self-hosted (v1.86.1): every job that can run self-hosted runs
+          # on the pools, bigdisk and bigdisk-docker, whatever their load; no
+          # count, and the caps are not read. A fork's pull request and an
+          # event the self-hosted runners refuse stayed hosted above.
+          if [ "$POOL" = self-hosted ]; then
+            echo "::notice::runner selection: CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools (bigdisk, bigdisk-docker) and no count is made (ci-template v1.86.1)"
+            emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)"
+            exit 0
+          fi
+          # balanced: the caps and the hosted share are required. v1.86.1: a
+          # value that is unset, 0 or not a whole number fails preflight; it
+          # no longer sends the run hosted (C1, C2) or reads as 150 (HS).
           # whole <value>: a whole number above 0, at most 6 digits.
           whole() { [[ "$1" =~ ^[0-9]{1,6}$ ]] && [ "$((10#$1))" -gt 0 ]; }
-          whole "$C1" || hosted "CI_SELF_HOSTED_BIGDISK='$C1' is unset, 0 or not a whole number, so no bigdisk job can be placed (the Infra Department sets it)"
-          whole "$C2" || hosted "CI_SELF_HOSTED_BIGDISK_DOCKER='$C2' is unset, 0 or not a whole number, so no bigdisk-docker job can be placed (the Infra Department sets it)"
-          C1=$((10#$C1)) C2=$((10#$C2))
-          if whole "$HS"; then
-            HS=$((10#$HS))
-          else
-            echo "::warning::runner selection: CI_HOSTED_SHARE='$HS' is unset, 0 or not a whole number; HS=150 until the Infra Department sets it (ci-template v1.86.0)"
-            HS=150
-          fi
+          bad=
+          for v in "CI_SELF_HOSTED_BIGDISK=${C1:-}" "CI_SELF_HOSTED_BIGDISK_DOCKER=${C2:-}" "CI_HOSTED_SHARE=${HS:-}"; do
+            whole "${v#*=}" && continue
+            shown=$(printf '%s' "${v#*=}" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+            echo "::error::runner selection: CI_RUNNER_POOL=balanced needs ${v%%=*}, a whole number above 0; it is '$shown' (ci-template v1.86.1)"
+            bad=1
+          done
+          [ -z "$bad" ] || exit 1
+          C1=$((10#$C1)) C2=$((10#$C2)) HS=$((10#$HS))
           # get <url> <file>: 0 on a 200 reply, saved in <file>; the answer in
           # CODE. The token reaches curl as a header from a file descriptor.
           get() {
@@ -2076,10 +2111,13 @@ jobs:
           { [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1
           if [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
             why="two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past ${OW}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and no hosted job waits past it (oldest ${HW}s; hosted $H, CI_HOSTED_SHARE $HS)"
-          elif [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ]; then
-            # v1.86.0 (owner): never to the Dells on a hosted backlog; the
-            # hosted limit ramps only while hosted jobs wait.
-            why="hosted backlogged (v1.86.0): the oldest queued hosted job waited ${HW}s, past ${OW}s, and no self-hosted job waits past it; the run joins the hosted queue, whose limit ramps only while hosted jobs wait (hosted $H of $HS; bigdisk $S1 of $C1, bigdisk-docker $S2 of $C2)"
+          elif [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ] && [ "$sfull" = 0 ]; then
+            # v1.86.1 (owner order 12-11): overflow both ways. A hosted
+            # backlog at this repository's share, with the self-hosted pools
+            # under their caps and nothing of this repository queued there,
+            # sends the run self-hosted (v1.86.0 kept it hosted).
+            pick=self
+            why="hosted backlogged (v1.86.1): the oldest queued hosted job waited ${HW}s, past ${OW}s, at the hosted share (hosted $H of $HS), and the self-hosted pools are under their caps (bigdisk $S1 of $C1, bigdisk-docker $S2 and this run's $RUN_D of $C2, none queued)"
           elif [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
             [ "$SQ" -le "$HQ" ] && pick=self
             why="both pools full: hosted $HQ queued, self-hosted $SQ queued"
@@ -2463,6 +2501,12 @@ jobs:
       - name: Code review workflow tests (v5.19.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I test/ci/workflows/testdata/code-review-v5190-tests.py .github/workflows/code-review.yml
+      # code-review v5.20.1: review routing, the Claude fallback and the
+      # status comment, against code-review-claude.yml and the changelog
+      # beside the workflow.
+      - name: Code review workflow tests (v5.20.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I test/ci/workflows/testdata/code-review-v5200-tests.py .github/workflows/code-review.yml
       # CUSTOMIZE (go-luks2): held runs by behaviour (ci-template v1.69, v1.70):
       # the hold step against a fake PR read, the guard, the two chained, and
       # CI Gate's `Report a held run (v1.70)` and fail-closed steps, under bash,
@@ -4253,12 +4297,12 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
 
-      - name: Download the unit profile
+      - name: Download the unit profiles
         if: github.server_url == 'https://github.com'   # CUSTOMIZE: artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: coverage-unit
-          path: profiles/unit
+          pattern: coverage-unit-*   # CUSTOMIZE (go-luks2, #613): one profile per race shard
+          path: profiles
 
       - name: Download the shard profiles
         if: github.server_url == 'https://github.com'   # CUSTOMIZE: artifacts
@@ -4306,7 +4350,7 @@ jobs:
 
       - name: Combined coverage gate, unit and three shards (toolchain image)
         if: github.server_url == 'https://github.com'   # CUSTOMIZE: the shards' gate
-        run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/unit/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"
+        run: make ci-toolchain-run CMD="make coverage-combined-gate COVERAGE_COMBINED_PROFILES='profiles/coverage-unit-1/coverage.out profiles/coverage-unit-2/coverage.out profiles/coverage-unit-3/coverage.out profiles/coverage-integration-1/coverage-integration.out profiles/coverage-integration-2/coverage-integration.out profiles/coverage-integration-3/coverage-integration.out'"
 
       # CUSTOMIZE: no artifacts on the forge; its one unsharded integration
       # leg ran coverage-combined without SHARD, which gates unit plus
@@ -4690,9 +4734,17 @@ jobs:
   # `if:`); v1.24: on a docs-only PR its steps skip, as the image job's unit
   # runs do.
   test-race:
-    name: Race
+    name: Race   # CUSTOMIZE (go-luks2, #613): the matrix names each leg "Race (1)" to "Race (3)"
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0: the run's one toolchain image
+    # CUSTOMIZE (go-luks2, #613): the unit tier in three disjoint race shards
+    # (Makefile UNIT_RACE_SHARD1/2, shard 3 the rest; unit-race-shards-check
+    # proves every package is in exactly one). CI Gate and integration-coverage
+    # read the matrix's one result: any failed or skipped shard fails it.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     # v1.26: never on a draft. v1.30: only on the guard's `run`.
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) }}
     timeout-minutes: 60
@@ -4822,13 +4874,15 @@ jobs:
             ${{ steps.gocache.outputs.class }}
 
       # CUSTOMIZE (go-luks2, CI speed): the unit tier runs ONCE, here, under
-      # -race. Its legs write the per-package profiles and the coverage gate
-      # (COVERAGE_THRESHOLD plus coverage-floors.txt) reads them in the same
-      # container; coverage.out, the merged copy, is the coverage-unit
-      # artifact integration-coverage merges with the shards.
+      # -race, one shard per leg (#613). Its legs write the per-package
+      # profiles and the coverage gate (COVERAGE_THRESHOLD plus
+      # coverage-floors.txt) reads them in the same container over the
+      # shard's packages; coverage.out, the merged copy, is the
+      # coverage-unit-<shard> artifact integration-coverage merges with the
+      # integration shards.
       - name: Unit tests and coverage gate, -race (toolchain image)
         if: needs.preflight.outputs.docs_only != 'true'
-        run: make ci-toolchain-run CMD="make test-unit UNIT_TEST_FLAGS=-v && make coverage-gate" CI_OUT=coverage.out
+        run: make ci-toolchain-run CMD="make test-unit-shard RACE_SHARD=${{ matrix.shard }} UNIT_TEST_FLAGS=-v" CI_OUT=coverage.out
 
       # CUSTOMIZE (go-luks2): upload-artifact v4+ refuses any server that is
       # not github.com; the gate above has already run.
@@ -4836,7 +4890,7 @@ jobs:
         if: github.server_url == 'https://github.com' && needs.preflight.outputs.docs_only != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: coverage-unit
+          name: coverage-unit-${{ matrix.shard }}   # CUSTOMIZE (go-luks2, #613): one artifact per race shard
           path: coverage.out
 
       # v1.85.0: the save, on main only (a push or a schedule; a pull request
@@ -4845,9 +4899,13 @@ jobs:
       # hours) are dropped from this private copy, and an entry still over
       # CI_GO_CACHE_MAX_MB is not saved, so the classes stay within the
       # repository's 10 GB limit.
+      # CUSTOMIZE (go-luks2, #613): the race shards share the race class's
+      # entry; only shard 3 (every package but pkg/luks2 and the plumbing
+      # tests, so most of the build) saves it, so three legs never race to
+      # write one key and the class stays one entry under CI_GO_CACHE_MAX_MB.
       - name: Bound the hosted Go cache (v1.85.0)
         id: gobound
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        if: ${{ matrix.shard == 3 && steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         env:
           CI_GO_CACHE_MAX_MB: 1000   # CUSTOMIZE (go-luks2): five classes (lint, unit, race, fips, cover) x 2 toolchain generations x 1000 MB stay under 10 GB
         run: |
@@ -4862,7 +4920,7 @@ jobs:
           echo "Go cache: $mb MB"
 
       - name: Save the hosted Go cache (v1.85.0)
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.gobound.outputs.save == 'true' }}
+        if: ${{ matrix.shard == 3 && steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.gobound.outputs.save == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-cache

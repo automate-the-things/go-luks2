@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,10 @@ import (
 
 // checksumsFile is the checksum list release.yml attaches to a release.
 const checksumsFile = "checksums.txt"
+
+// releaseProgram is the name the linux/amd64 release binary runs under: a
+// link in a scratch directory, the process's working directory.
+const releaseProgram = "./luks2"
 
 // releaseArches are the linux architectures release.yml builds and publishes.
 var releaseArches = []string{"amd64", "arm64"}
@@ -48,8 +53,15 @@ func (c checker) checkAssets(dir, tag string) []error {
 // verifyChecksums verifies every line of dir/checksums.txt (sha256sum
 // format) against the files in dir, and that each binary release.yml
 // publishes for tag is listed. It returns the problems found, one a line.
-func verifyChecksums(dir, tag string) ([]string, error) {
-	data, err := os.ReadFile(filepath.Join(dir, checksumsFile))
+func verifyChecksums(dir, tag string) (_ []string, rerr error) {
+	// Every read goes through root, so a name in checksums.txt that would
+	// leave dir fails to open.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBadAssets, err)
+	}
+	defer func() { rerr = errors.Join(rerr, root.Close()) }()
+	data, err := root.ReadFile(checksumsFile)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBadAssets, err)
 	}
@@ -67,7 +79,7 @@ func verifyChecksums(dir, tag string) ([]string, error) {
 			continue
 		}
 		listed[name] = true
-		got, err := fileSHA256(filepath.Join(dir, name))
+		got, err := fileSHA256(root, name)
 		switch {
 		case err != nil:
 			problems = append(problems, fmt.Sprintf("%s: FAILED open or read", name))
@@ -107,12 +119,12 @@ func parseChecksumLine(line string) (sum, name string, ok bool) {
 }
 
 // fileSHA256 is the hex SHA-256 of the file at name.
-func fileSHA256(name string) (string, error) {
-	f, err := os.Open(name) // #nosec G304 -- a file listed in the release's checksums.txt, plain name in the assets directory
+func fileSHA256(root *os.Root, name string) (_ string, rerr error) {
+	f, err := root.Open(name)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { rerr = errors.Join(rerr, f.Close()) }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
@@ -122,12 +134,26 @@ func fileSHA256(name string) (string, error) {
 
 // checkVersion runs the linux/amd64 binary's version subcommand and fails
 // unless its output names tag.
-func (c checker) checkVersion(dir, tag string) error {
+func (c checker) checkVersion(dir, tag string) (rerr error) {
 	bin, err := filepath.Abs(filepath.Join(dir, releaseBinary(tag, "amd64")))
 	if err != nil {
 		return &StepError{Step: "release binary version", Err: err}
 	}
-	out, err := c.exec(dir, true, bin, "version")
+	// The binary runs as releaseProgram from a scratch directory that links
+	// that name to it, so the program a process starts is always a constant.
+	run, err := os.MkdirTemp(c.tmp, "consumercheck-bin-*")
+	if err != nil {
+		return &StepError{Step: "release binary version", Err: err}
+	}
+	defer func() {
+		if err := os.RemoveAll(run); err != nil && rerr == nil {
+			rerr = &StepError{Step: "release binary version", Err: err}
+		}
+	}()
+	if err := os.Symlink(bin, filepath.Join(run, releaseProgram)); err != nil {
+		return &StepError{Step: "release binary version", Err: err}
+	}
+	out, err := c.exec(run, true, releaseProgram, "version")
 	if err != nil {
 		return &StepError{Step: "release binary version", Output: tail(string(out), tailLines), Err: err}
 	}

@@ -13,8 +13,10 @@
 package dm
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -76,19 +78,39 @@ func CreateTarget(ctx context.Context, name, uuid string) (uint64, error) {
 	copy(req.Name[:len(req.Name)-1], name)
 	copy(req.Uuid[:len(req.Uuid)-1], uuid)
 
+	var buf bytes.Buffer
+	if err := binary.Write(&buf, binary.NativeEndian, &req); err != nil {
+		return 0, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm ioctl DM_DEV_CREATE: marshal dm_ioctl", Err: err}
+	}
+	out := buf.Bytes()
+	if err := controlIoctl(unix.DM_DEV_CREATE, "DM_DEV_CREATE", out); err != nil {
+		return 0, err
+	}
+	if err := binary.Read(bytes.NewReader(out), binary.NativeEndian, &req); err != nil {
+		return 0, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm ioctl DM_DEV_CREATE: unmarshal dm_ioctl", Err: err}
+	}
+	return req.Dev, nil
+}
+
+// controlIoctl issues one device-mapper ioctl on the control node. buf is a
+// marshaled struct dm_ioctl (req below) followed by its Data_size payload.
+func controlIoctl(cmd uintptr, op string, buf []byte) error {
+	if len(buf) < unix.SizeofDmIoctl {
+		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm ioctl " + op + ": short request"}
+	}
 	control, err := os.Open(ControlPath)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer func() { _ = control.Close() }()
 
 	// #nosec G103 -- the dm ioctl ABI takes a pointer to struct dm_ioctl, and
 	// req is exactly that struct (Data_size covers it and no more).
-	_, _, errno := unix.Syscall(unix.SYS_IOCTL, control.Fd(), unix.DM_DEV_CREATE, uintptr(unsafe.Pointer(&req)))
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, control.Fd(), cmd, uintptr(unsafe.Pointer(&buf[0])))
 	if errno != 0 {
-		return 0, os.NewSyscallError("dm ioctl DM_DEV_CREATE", errno)
+		return os.NewSyscallError("dm ioctl "+op, errno)
 	}
-	return req.Dev, nil
+	return nil
 }
 
 // RetryWhileBusy runs attempt until it stops reporting EBUSY or the budget is
@@ -300,4 +322,180 @@ func randomSuffix(n int) (string, error) {
 		return "", &errs.Error{Kind: errs.ErrIO, Detail: "failed to generate a random suffix", Err: err}
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// IntegritySuperblockSize is the bytes of the dm-integrity superblock read
+// at the start of its area: one 512-byte sector.
+const IntegritySuperblockSize = 512
+
+// integrityMagic is the dm-integrity superblock magic (the kernel's
+// SB_MAGIC, cryptsetup lib/integrity/integrity.h).
+const integrityMagic = "integrt\x00"
+
+// The dm-integrity superblock flags (kernel drivers/md/dm-integrity.c,
+// cryptsetup lib/integrity/integrity.h) cryptsetup turns into table args.
+const (
+	IntegrityFlagFixedPadding = 1 << 3 // SB_FLAG_FIXED_PADDING
+	IntegrityFlagFixedHMAC    = 1 << 4 // SB_FLAG_FIXED_HMAC
+)
+
+// integritySuperblockMaxVersion is the newest superblock layout the kernel
+// writes (SB_VERSION_6); a later one is not read.
+const integritySuperblockMaxVersion = 6
+
+// IntegritySuperblock is the part of the dm-integrity superblock activation
+// reads (struct superblock in drivers/md/dm-integrity.c, little-endian).
+type IntegritySuperblock struct {
+	Version             uint8
+	TagBytes            uint16 // integrity_tag_size
+	ProvidedDataSectors uint64 // provided_data_sectors: the data a mapping may expose
+	Flags               uint32
+	Log2SectorsPerBlock uint8 // block size = 512 << Log2SectorsPerBlock
+}
+
+// BlockSize returns the superblock's data block size in bytes.
+func (s IntegritySuperblock) BlockSize() uint32 { return 512 << s.Log2SectorsPerBlock }
+
+// ParseIntegritySuperblock decodes a dm-integrity superblock: magic
+// "integrt", version 1 to 6, a nonzero tag size, a block size of 512 bytes
+// to 4 KiB and a nonzero provided_data_sectors. maxDataSectors bounds
+// provided_data_sectors by the area it sits in; a superblock that claims
+// more than its area holds is refused, not mapped.
+func ParseIntegritySuperblock(b []byte, maxDataSectors uint64) (IntegritySuperblock, error) {
+	if len(b) < 32 {
+		return IntegritySuperblock{}, &errs.Error{Kind: errs.ErrInvalidHeader,
+			Detail: fmt.Sprintf("dm-integrity superblock: %d bytes, want at least 32", len(b))}
+	}
+	if string(b[:8]) != integrityMagic {
+		return IntegritySuperblock{}, &errs.Error{Kind: errs.ErrInvalidHeader,
+			Detail: "dm-integrity superblock: no \"integrt\" magic at the segment offset"}
+	}
+	sb := IntegritySuperblock{
+		Version:             b[8],
+		TagBytes:            binary.LittleEndian.Uint16(b[10:12]),
+		ProvidedDataSectors: binary.LittleEndian.Uint64(b[16:24]),
+		Flags:               binary.LittleEndian.Uint32(b[24:28]),
+		Log2SectorsPerBlock: b[28],
+	}
+	switch {
+	case sb.Version == 0 || sb.Version > integritySuperblockMaxVersion:
+		return IntegritySuperblock{}, &errs.Error{Kind: errs.ErrInvalidHeader,
+			Detail: fmt.Sprintf("dm-integrity superblock: version %d; versions 1 to %d are read", sb.Version, integritySuperblockMaxVersion)}
+	case sb.TagBytes == 0:
+		return IntegritySuperblock{}, &errs.Error{Kind: errs.ErrInvalidHeader, Detail: "dm-integrity superblock: a zero tag size"}
+	case sb.Log2SectorsPerBlock > 3:
+		return IntegritySuperblock{}, &errs.Error{Kind: errs.ErrInvalidHeader,
+			Detail: fmt.Sprintf("dm-integrity superblock: log2 sectors per block %d; 0 to 3 (512 bytes to 4 KiB) are read", sb.Log2SectorsPerBlock)}
+	case sb.ProvidedDataSectors == 0 || sb.ProvidedDataSectors > maxDataSectors:
+		return IntegritySuperblock{}, &errs.Error{Kind: errs.ErrInvalidHeader,
+			Detail: fmt.Sprintf("dm-integrity superblock: provided_data_sectors %d is outside 1..%d, the sectors of its area", sb.ProvidedDataSectors, maxDataSectors)}
+	}
+	return sb, nil
+}
+
+// IntegrityTable is a dm-integrity table line as cryptsetup loads it for a
+// LUKS2 authenticated segment: no internal hash (dm-crypt supplies the
+// tags), journal mode, and the device geometry. Lengths and offsets are in
+// 512-byte sectors.
+type IntegrityTable struct {
+	Length        uint64 // sectors mapped: the superblock's provided_data_sectors
+	BackendDevice string // "major:minor" of the device holding the segment
+	BackendOffset uint64 // the segment offset, in sectors
+	TagBytes      int
+	BlockSize     int // the segment sector size, in bytes
+	AllowDiscards bool
+	FixPadding    bool
+	FixHMAC       bool
+}
+
+// Params returns the target parameters, in the layout of cryptsetup's
+// get_dm_integrity_params (lib/libdevmapper.c):
+// "<dev> <offset> <tag_size> <mode> <#args> <args...>". cryptsetup's
+// _dm_target_integrity/dm_integrity_target_set for a LUKS2 segment set no
+// journal_sectors, interleave_sectors, buffer_sectors or internal_hash (the
+// kernel reads the journal geometry from the superblock); the mode is 'J'
+// (journal); block_size is the segment sector size; fix_padding and
+// fix_hmac follow the superblock flags.
+func (t IntegrityTable) Params() string {
+	args := []string{fmt.Sprintf("block_size:%d", t.BlockSize)}
+	if t.AllowDiscards {
+		args = append(args, "allow_discards")
+	}
+	if t.FixPadding {
+		args = append(args, "fix_padding")
+	}
+	if t.FixHMAC {
+		args = append(args, "fix_hmac")
+	}
+	return fmt.Sprintf("%s %d %d J %d %s", t.BackendDevice, t.BackendOffset, t.TagBytes, len(args), strings.Join(args, " "))
+}
+
+// integrityLoadRequest builds the DM_TABLE_LOAD buffer for one integrity
+// target: struct dm_ioctl, one struct dm_target_spec, and the parameter
+// string NUL-terminated and padded to 8 bytes, as libdevmapper lays it out.
+func integrityLoadRequest(name string, t IntegrityTable) ([]byte, error) {
+	var req unix.DmIoctl
+	if len(name) >= len(req.Name) || strings.IndexByte(name, 0) >= 0 {
+		return nil, ErrNameTooLong
+	}
+	if t.Length == 0 {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-integrity table: zero length"}
+	}
+	params := t.Params()
+	if strings.IndexByte(params, 0) >= 0 {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-integrity table: a NUL in the parameters"}
+	}
+	if len(params) > maxIntegrityParamLen {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-integrity table: parameter string too long"}
+	}
+	paramLen := (len(params) + 1 + 7) &^ 7
+	next := unix.SizeofDmTargetSpec + paramLen
+	total := unix.SizeofDmIoctl + next
+	if next < 0 || next > maxDmIoctlData || total < 0 || total > maxDmIoctlData {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-integrity table: request too large"}
+	}
+
+	req.Version = [3]uint32{4, 0, 0}
+	req.Data_size = uint32(total)
+	req.Data_start = unix.SizeofDmIoctl
+	req.Target_count = 1
+	copy(req.Name[:len(req.Name)-1], name)
+
+	spec := unix.DmTargetSpec{Sector_start: 0, Length: t.Length, Next: uint32(next)}
+	copy(spec.Target_type[:len(spec.Target_type)-1], "integrity")
+
+	var buf bytes.Buffer
+	buf.Grow(total)
+	if err := binary.Write(&buf, binary.NativeEndian, &req); err != nil {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-integrity table: marshal dm_ioctl", Err: err}
+	}
+	if err := binary.Write(&buf, binary.NativeEndian, &spec); err != nil {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-integrity table: marshal dm_target_spec", Err: err}
+	}
+	buf.WriteString(params)
+	out := make([]byte, total)
+	copy(out, buf.Bytes())
+	return out, nil
+}
+
+// maxIntegrityParamLen caps the dm-integrity parameter string. A real table
+// line is well under a hundred bytes; anything near this is a caller defect.
+const maxIntegrityParamLen = 4096
+
+// maxDmIoctlData caps a DM_TABLE_LOAD request (struct dm_ioctl, one
+// dm_target_spec and the parameter string), well inside the uint32
+// Data_size and Next fields.
+const maxDmIoctlData = 1 << 20
+
+// LoadIntegrityTable loads a dm-integrity table into the inactive slot of
+// the created, table-less device name (DM_TABLE_LOAD). The vendored
+// devmapper package has no integrity table and its Table methods are
+// unexported, so the ioctl is issued here the way CreateTarget issues
+// DM_DEV_CREATE; the device is then resumed like any other.
+func LoadIntegrityTable(name string, t IntegrityTable) error {
+	buf, err := integrityLoadRequest(name, t)
+	if err != nil {
+		return err
+	}
+	return controlIoctl(unix.DM_TABLE_LOAD, "DM_TABLE_LOAD", buf)
 }

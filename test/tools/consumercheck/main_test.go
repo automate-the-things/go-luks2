@@ -460,3 +460,39 @@ func TestSystemExecReportsStderr(t *testing.T) {
 		t.Fatalf("systemExec combined = %q, %v; want GOWORK=off", out, err)
 	}
 }
+
+func TestCommandRunsKnownProgramsOnly(t *testing.T) {
+	for _, argv := range [][]string{{"git", "-C", "dir", "archive"}, {"go", "env"}, {consumerBinary}, {releaseProgram, "version"}} {
+		cmd, err := command(argv)
+		if err != nil {
+			t.Fatalf("command(%q) err = %v", argv, err)
+		}
+		if strings.Join(cmd.Args, " ") != strings.Join(argv, " ") {
+			t.Errorf("command(%q).Args = %q", argv, cmd.Args)
+		}
+	}
+	for _, argv := range [][]string{nil, {"sh", "-c", "true"}, {"/usr/bin/git"}} {
+		if _, err := command(argv); !errors.Is(err, ErrUnknownProgram) {
+			t.Errorf("command(%q) err = %v, want ErrUnknownProgram", argv, err)
+		}
+	}
+	if _, err := systemExec(t.TempDir(), true, "sh", "-c", "true"); !errors.Is(err, ErrUnknownProgram) {
+		t.Errorf("systemExec(sh) err = %v, want ErrUnknownProgram", err)
+	}
+}
+
+func TestReadInStaysInDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module m\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readIn(dir, "go.mod"); err != nil || string(got) != "module m\n" {
+		t.Fatalf("readIn = %q, %v", got, err)
+	}
+	if _, err := readIn(filepath.Join(dir, "sub-missing"), "go.mod"); err == nil {
+		t.Error("readIn of a missing dir succeeded")
+	}
+	if _, err := readIn(dir, "../"+filepath.Base(dir)+"/go.mod"); err == nil {
+		t.Error("readIn left dir")
+	}
+}

@@ -700,7 +700,7 @@ func TestTheScreenRefusesAnAreaKeySizeXTSCannotUse(t *testing.T) {
 	for _, size := range []int{0, 16, 63} {
 		keyslot := cloneKeyslot(metadata.Keyslots["0"])
 		keyslot.Area.KeySize = size
-		if _, err := screenKeyslot("0", keyslot, metadata.Digests, fips.Probe); !errors.Is(err, ErrKeyslotNotFound) {
+		if _, err := screenKeyslot("0", keyslot, metadata.Digests, metadata.Segments, fips.Probe); !errors.Is(err, ErrKeyslotNotFound) {
 			t.Errorf("area.key_size %d screened as %v, want ErrInvalidKeyslot", size, err)
 		}
 	}

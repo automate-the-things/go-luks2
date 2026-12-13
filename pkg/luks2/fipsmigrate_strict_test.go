@@ -321,7 +321,7 @@ func TestMigrateToFIPSCarriesTheVolumeKeyNotAnUnboundKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadHeader failed: %v", err)
 	}
-	got, err := unlockKeyslot(context.Background(), device, "2", migrationPassphrase, metadata.Keyslots["2"], metadata.Digests, testVolumeSys())
+	got, err := unlockKeyslot(context.Background(), device, "2", migrationPassphrase, metadata.Keyslots["2"], metadata.Digests, metadata.Segments, testVolumeSys())
 	if err != nil {
 		t.Fatalf("the migrated keyslot does not open: %v", err)
 	}

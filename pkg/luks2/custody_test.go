@@ -277,7 +277,7 @@ func TestUnlockKeyslotRefusesAnAbsurdKeyslotArea(t *testing.T) {
 			keyslot.Area.Size = size
 			defer func() { keyslot.Area.Size = original }()
 
-			key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, testVolumeSys())
+			key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, metadata.Segments, testVolumeSys())
 			if err == nil {
 				mustDestroy(t, key)
 				t.Fatalf("unlockKeyslot accepted a keyslot area of %s bytes", size)

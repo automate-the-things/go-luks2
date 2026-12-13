@@ -74,7 +74,7 @@ func TestUnlockKeyslotCancelledDuringThePassphraseKDFDestroysTheOutput(t *testin
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
-	key, err := unlockKeyslot(ctx, path, "0", passphrase, keyslot, metadata.Digests, testVolumeSys())
+	key, err := unlockKeyslot(ctx, path, "0", passphrase, keyslot, metadata.Digests, metadata.Segments, testVolumeSys())
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("unlockKeyslot canceled mid-derivation = %v, want context.DeadlineExceeded", err)
 	}

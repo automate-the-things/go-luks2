@@ -146,9 +146,12 @@ or allocation.
 
 The `area` must lie inside the keyslots area and clear of every data segment
 on the same device (a detached header's data, at offset 0 of another device,
-is not), or the keyslot is not opened and never wiped. Keyslots of a type
-this library does not implement, such as `reencrypt`, are never tried, and
-neither is a keyslot id outside 0–31.
+is not), or the keyslot is not opened and never wiped. A `reencrypt` keyslot
+is validated against cryptsetup's rules for it (`key_size` 1, a known mode,
+direction and resilience area) and is readable through `Keyslot.Reencrypt`,
+but it holds no wrapped volume key and is never tried as a passphrase slot.
+Keyslots of any other type this library does not implement are never tried
+either, and neither is a keyslot id outside 0–31.
 
 The work of one operation is bounded as a whole, not just per keyslot
 (`kdfbudget.go`):
@@ -188,8 +191,9 @@ next one from running.
 
 ## What this feature deliberately does not do
 
-No support for a keyslot type this library does not implement (`reencrypt`);
-such a keyslot is listed but never tried, and the header is otherwise usable.
+No unlocking through a keyslot type that is not a passphrase slot here
+(`reencrypt` included: it is validated and readable, never tried); such a
+keyslot is listed but never tried, and the header is otherwise usable.
 No unlock order of its own: a scan follows keyslot priority exactly as
 cryptsetup's does ([unlock order](#data-flow-unlock-order),
 [cryptsetup-interop](../cryptsetup-interop/architecture.md)).

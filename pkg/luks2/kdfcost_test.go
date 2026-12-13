@@ -104,7 +104,7 @@ func TestExcessiveKDFCostIsRefusedBeforeDeriving(t *testing.T) {
 			runtime.ReadMemStats(&before)
 
 			derivations = 0
-			key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, sys)
+			key, err := unlockKeyslot(context.Background(), path, "0", []byte(conformancePassphrase), keyslot, metadata.Digests, metadata.Segments, sys)
 
 			runtime.ReadMemStats(&after)
 

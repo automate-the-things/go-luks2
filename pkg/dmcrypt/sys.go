@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/anatol/devmapper.go"
@@ -31,6 +33,26 @@ type seams struct {
 	ensureNode func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
 	waitReady  func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
 
+	// loadIntegrity loads a dm-integrity table (the devmapper package has
+	// none); readIntegritySuperblock reads the dm-integrity superblock
+	// sector at offset of the block device at path, which must be devNo.
+	loadIntegrity           func(name string, table dmpkg.IntegrityTable) error
+	readIntegritySuperblock func(path string, devNo, offset uint64) ([]byte, error)
+
+	// dropCachedSuperblock evicts the host page cache over the superblock
+	// sectors at offset of the block device at path (devNo). The kernel
+	// writes the superblock through dm-integrity, under the device's page
+	// cache; a page cached before (the zeros Format wrote, or a readahead)
+	// would otherwise be what readIntegritySuperblock returns.
+	dropCachedSuperblock func(path string, devNo, offset uint64) error
+
+	// zeroIntegritySuperblock zeroes the superblock sectors at offset of the
+	// block device at path (devNo), so a dm-integrity table loaded next
+	// formats a fresh superblock; wipeDevice writes zeros over the whole
+	// device at path, honoring ctx between chunks, and syncs it.
+	zeroIntegritySuperblock func(path string, devNo, offset uint64) error
+	wipeDevice              func(ctx context.Context, path string) error
+
 	keyring       keyringpkg.Syscalls
 	devDir        string
 	blockNodeRdev func(path string) (uint64, error)
@@ -47,13 +69,20 @@ func init() {
 
 func liveSeams() seams {
 	return seams{
-		create:        createTarget,
-		load:          func(name string, table devmapper.Table) error { return devmapper.Load(name, 0, table) },
-		resume:        devmapper.Resume,
-		infoByName:    devmapper.InfoByName,
-		remove:        devmapper.Remove,
-		ensureNode:    ensureDeviceNode,
-		waitReady:     waitForDeviceReady,
+		create:     createTarget,
+		load:       func(name string, table devmapper.Table) error { return devmapper.Load(name, 0, table) },
+		resume:     devmapper.Resume,
+		infoByName: devmapper.InfoByName,
+		remove:     devmapper.Remove,
+		ensureNode: ensureDeviceNode,
+		waitReady:  waitForDeviceReady,
+
+		loadIntegrity:           dmpkg.LoadIntegrityTable,
+		readIntegritySuperblock: readIntegritySuperblock,
+		dropCachedSuperblock:    dropCachedSuperblock,
+		zeroIntegritySuperblock: zeroIntegritySuperblock,
+		wipeDevice:              wipeDevice,
+
 		keyring:       keyringpkg.Live(),
 		devDir:        "/dev",
 		blockNodeRdev: statBlockRdev,
@@ -80,10 +109,76 @@ func statBlockRdev(path string) (uint64, error) {
 	if err := unix.Stat(path, &st); err != nil {
 		return 0, err
 	}
+	return blockRdev(path, &st)
+}
+
+// blockRdev returns the device number a block device's stat names, and
+// refuses any other file type.
+func blockRdev(path string, st *unix.Stat_t) (uint64, error) {
 	if st.Mode&unix.S_IFMT != unix.S_IFBLK {
 		return 0, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "not a block device: " + path}
 	}
 	return uint64(st.Rdev), nil //nolint:unconvert // Rdev is not uint64 on every GOARCH
+}
+
+// readIntegritySuperblock reads the dm-integrity superblock sector at
+// offset of the block device at path, after confirming through the open
+// descriptor that it is the device devNo the verified Target names.
+func readIntegritySuperblock(path string, devNo, offset uint64) ([]byte, error) {
+	f, err := openVerifiedBlock(path, os.O_RDONLY, devNo)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if offset > math.MaxInt64 {
+		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "segment offset past the largest file offset"}
+	}
+	b := make([]byte, dmpkg.IntegritySuperblockSize)
+	if _, err := f.ReadAt(b, int64(offset)); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// dropCachedSuperblock evicts the page cache of the dm-integrity superblock
+// sectors at offset of the block device at path, which must be devNo. The
+// pages are clean (zeroIntegritySuperblock synced them), so eviction loses
+// nothing; the next read goes to the device and sees what the kernel wrote.
+func dropCachedSuperblock(path string, devNo, offset uint64) error {
+	f, err := openVerifiedBlock(path, os.O_RDONLY, devNo)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if offset > math.MaxInt64-integrityFormatSectors*dmSectorSize {
+		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "segment offset past the largest file offset"}
+	}
+	return unix.Fadvise(int(f.Fd()), int64(offset), integrityFormatSectors*dmSectorSize, unix.FADV_DONTNEED)
+}
+
+// openVerifiedBlock opens the volume's path and checks, on the opened file,
+// that it is still the block device devNo the target was read from, so a
+// path swapped since then is refused with ErrDeviceChanged.
+func openVerifiedBlock(path string, flag int, devNo uint64) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Clean(path), flag, 0)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	var rdev uint64
+	sys, ok := fi.Sys().(*syscall.Stat_t)
+	if ok {
+		rdev, err = blockRdev(path, &unix.Stat_t{Mode: sys.Mode, Rdev: sys.Rdev})
+	}
+	if !ok || err != nil || rdev != devNo {
+		_ = f.Close()
+		return nil, &errs.Error{Kind: ErrDeviceChanged, Detail: "the volume's path no longer names the device its target was read from: " + path}
+	}
+	return f, nil
 }
 
 // dmNodePath, mapperNodePath and mapperDir build the paths every node

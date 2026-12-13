@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
 
 // fastKDF is the cheapest KDFParams the library writes, the one
@@ -83,7 +85,7 @@ func TestCreateBlockDeviceFormatsSuccessfully(t *testing.T) {
 
 	e, _, _, stdout, _ := newTestEnv(bytes.NewBufferString("YES\n" + testPassphrase + "\n"))
 
-	if err := createBlockDevice(context.Background(), e, path, keySource{}, fastKDF, fastTestKDFLabel, false, false); err != nil {
+	if err := createBlockDevice(context.Background(), e, path, keySource{}, luks2.FormatParams{KDF: fastKDF}, fastTestKDFLabel, false, false); err != nil {
 		t.Fatalf("createBlockDevice: %v", err)
 	}
 	if !strings.Contains(stdout.String(), "created successfully") {
@@ -101,7 +103,7 @@ func TestCreateBlockDeviceRefusesExistingSignatureWithoutForce(t *testing.T) {
 
 	e, _, _, _, _ := newTestEnv(&bytes.Buffer{})
 
-	err := createBlockDevice(context.Background(), e, path, keySource{}, fastKDF, fastTestKDFLabel, true, false)
+	err := createBlockDevice(context.Background(), e, path, keySource{}, luks2.FormatParams{KDF: fastKDF}, fastTestKDFLabel, true, false)
 	if err == nil {
 		t.Fatal("createBlockDevice: want an error for an existing signature without --force")
 	}
@@ -120,7 +122,7 @@ func TestCreateBlockDeviceForceOverwritesExistingSignature(t *testing.T) {
 
 	e, _, _, stdout, _ := newTestEnv(bytes.NewBufferString(testPassphrase + "\n"))
 
-	if err := createBlockDevice(context.Background(), e, path, keySource{}, fastKDF, fastTestKDFLabel, true, true); err != nil {
+	if err := createBlockDevice(context.Background(), e, path, keySource{}, luks2.FormatParams{KDF: fastKDF}, fastTestKDFLabel, true, true); err != nil {
 		t.Fatalf("createBlockDevice: %v", err)
 	}
 	if !strings.Contains(stdout.String(), "created successfully") {
@@ -147,7 +149,7 @@ func TestCreateBlockDeviceRefusesWithoutConfirmation(t *testing.T) {
 
 	e, _, _, _, stderr := newTestEnv(&bytes.Buffer{})
 
-	if err := createBlockDevice(context.Background(), e, path, keySource{}, fastKDF, fastTestKDFLabel, false, false); err == nil {
+	if err := createBlockDevice(context.Background(), e, path, keySource{}, luks2.FormatParams{KDF: fastKDF}, fastTestKDFLabel, false, false); err == nil {
 		t.Fatal("createBlockDevice: want an error when nothing confirms the prompt")
 	}
 	if !strings.Contains(stderr.String(), "canceled") {
