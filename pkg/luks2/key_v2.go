@@ -223,7 +223,11 @@ func (v *Volume) Target(ctx context.Context, key *Key) (*Target, error) {
 	if err := v.checkOpen("Volume.Target"); err != nil {
 		return nil, err
 	}
+	return v.target(ctx, key)
+}
 
+// target is Target's body; the caller holds mu.
+func (v *Volume) target(ctx context.Context, key *Key) (*Target, error) {
 	const op = "Volume.Target"
 	locked, segmentID, metadata, err := v.unlockHeader(ctx, op)
 	if err != nil {
