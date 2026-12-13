@@ -901,6 +901,11 @@ func (r *reencryptRunner) readData(offset, length uint64) ([]byte, error) {
 		if err != nil {
 			return nil, &errs.Error{Kind: errs.KindOf(err, ErrIO), Detail: "failed to read the hot zone past the page cache", Err: err}
 		}
+		if uint64(len(buf)) != length {
+			// A device that shrank since the run began returns the prefix it
+			// still has: rewriting it would checkpoint bytes never rotated.
+			return nil, &errs.Error{Kind: ErrIO, Detail: fmt.Sprintf("a short read of the hot zone past the page cache: %d of %d bytes", len(buf), length)}
+		}
 		return buf, nil
 	}
 	buf := make([]byte, length)
