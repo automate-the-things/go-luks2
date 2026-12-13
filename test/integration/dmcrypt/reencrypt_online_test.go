@@ -282,8 +282,19 @@ func unmount(t *testing.T, dir string) {
 func verifyUnderNewKey(t *testing.T, loopDev string, hashes map[string][sha256.Size]byte) {
 	t.Helper()
 	name := runVolume(t, "online-verify")
-	cryptsetupRun(t, canonicalPassphrase, "open", "--type", "luks2", "--key-file", "-", loopDev, name)
-	defer cryptsetupRun(t, "", "close", name)
+	// cryptsetup creates this mapping, so it is recorded in the run ledger
+	// before the open: a run killed while it is mapped leaves it to the reaper.
+	if err := runSuite.Ledger.ActivateRecordedAhead(runSuite.Remover, loopDev, name, func() error {
+		cmd := exec.Command("cryptsetup", "open", "--type", "luks2", "--key-file", "-", loopDev, name) // #nosec G204 -- test device and run-scoped name
+		cmd.Stdin = strings.NewReader(canonicalPassphrase)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("cryptsetup open: %w\n%s", err, out)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("mapping the rotated volume through cryptsetup: %v", err)
+	}
+	defer releaseVolume(t, name)
 	path := "/dev/mapper/" + name
 	if err := harness.CheckFilesystem(path, harness.FilesystemExt4, false); err != nil {
 		t.Fatalf("fsck after the rotation: %v", err)
