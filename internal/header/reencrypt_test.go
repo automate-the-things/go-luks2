@@ -857,6 +857,61 @@ func TestReencryptCheckpointReproducesEachFixture(t *testing.T) {
 	}
 }
 
+// TestReencryptWithResilienceMovesAChecksumRunToJournal: the reencrypt
+// keyslot is rewritten with journal resilience over the same area, with
+// no hash or block size, and m is left as it was.
+func TestReencryptWithResilienceMovesAChecksumRunToJournal(t *testing.T) {
+	m := parseReencryptFixture(t, reencryptChecksumForward)
+	s := reencryptStateOf(t, m)
+	before := encodeReencryptFixture(t, m)
+	out, err := ReencryptWithResilience(m, s, ReencryptResilienceJournal)
+	if err != nil {
+		t.Fatalf("ReencryptWithResilience: %v", err)
+	}
+	if !bytes.Equal(encodeReencryptFixture(t, m), before) {
+		t.Fatal("the resilience change modified its input")
+	}
+	got := reencryptStateOf(t, out)
+	k := got.Keyslot
+	if k.Resilience != ReencryptResilienceJournal || k.Hash != "" || k.SectorSize != 0 {
+		t.Fatalf("keyslot = %+v, want journal with no hash or block", k)
+	}
+	if k.Mode != s.Keyslot.Mode || k.Direction != s.Keyslot.Direction || got.KeyslotID != s.KeyslotID {
+		t.Fatalf("keyslot %s %+v lost the run's mode or direction", got.KeyslotID, k)
+	}
+	oa, na := m.Keyslots[s.KeyslotID].Area, out.Keyslots[s.KeyslotID].Area
+	if oa.Offset != na.Offset || oa.Size != na.Size || m.Keyslots[s.KeyslotID].Priority != out.Keyslots[s.KeyslotID].Priority {
+		t.Fatal("the resilience change moved the area or changed the priority")
+	}
+}
+
+func TestReencryptWithResilienceRefusals(t *testing.T) {
+	m := parseReencryptFixture(t, reencryptChecksumForward)
+	s := reencryptStateOf(t, m)
+	if _, err := ReencryptWithResilience(nil, s, ReencryptResilienceJournal); err == nil {
+		t.Error("nil metadata accepted")
+	}
+	if _, err := ReencryptWithResilience(m, s, ReencryptResilienceChecksum); err == nil {
+		t.Error("a move to checksum accepted")
+	}
+	shift := parseReencryptFixture(t, reencryptDatashiftBackward)
+	if _, err := ReencryptWithResilience(shift, reencryptStateOf(t, shift), ReencryptResilienceJournal); err == nil {
+		t.Error("a datashift run changed its resilience")
+	}
+	for name, mutate := range map[string]func(*Keyslot){
+		"no area":    func(k *Keyslot) { k.Area = nil },
+		"bad offset": func(k *Keyslot) { k.Area.Offset = "x" },
+		"bad size":   func(k *Keyslot) { k.Area.Size = "-1" },
+	} {
+		c := parseReencryptFixture(t, reencryptChecksumForward)
+		cs := reencryptStateOf(t, c)
+		mutate(c.Keyslots[cs.KeyslotID])
+		if _, err := ReencryptWithResilience(c, cs, ReencryptResilienceNone); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestReencryptCheckpointRefusesMissingDigests(t *testing.T) {
 	tests := []struct {
 		name    string
