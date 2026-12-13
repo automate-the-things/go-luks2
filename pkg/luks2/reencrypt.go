@@ -746,8 +746,24 @@ func checkLiveTarget(ctx context.Context, dev *keyslotDevice, hdr *header.Binary
 		return &errs.Error{Kind: errs.KindOf(err, ErrInvalidArgument), Detail: "online reencryption needs a block device", Err: err}
 	}
 	major, minor := decodeDevNo(devNo)
+	crypt := func(id string) (reencryptlive.Crypt, []string, error) {
+		params, err := header.CryptTableParams(m, id, m.Segments[id])
+		if err != nil {
+			return reencryptlive.Crypt{}, nil, err
+		}
+		return reencryptlive.Crypt{Cipher: params.Encryption, IVTweak: params.IVTweak, SectorSize: params.SectorSize}, params.Flags, nil
+	}
+	oldCrypt, flags, err := crypt(prevID)
+	if err != nil {
+		return err
+	}
+	newCrypt, _, err := crypt(finalID)
+	if err != nil {
+		return err
+	}
 	err = reencryptlive.Check(ctx, name, trimmedField(hdr.UUID[:]), reencryptlive.Target{
-		Major: major, Minor: minor, Offset: final.offset, Length: reencryptAlignedSize(size, prev, final)})
+		Major: major, Minor: minor, Offset: final.offset, Length: reencryptAlignedSize(size, prev, final),
+		Old: oldCrypt, New: newCrypt, Flags: flags})
 	if errors.Is(err, reencryptlive.ErrNoDriver) {
 		return reencryptUnsupported("online reencryption without pkg/dmcrypt linked in")
 	}

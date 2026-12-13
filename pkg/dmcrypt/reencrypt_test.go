@@ -50,6 +50,9 @@ func liveFakes(t *testing.T, name string) (*fakeDeviceMapper, *fakeKeyring) {
 	f.tableDevs = map[string][]string{name: {"7:3"}}
 	f.tableSectors = map[string]uint64{name: liveLayout(t).Length / 512}
 	f.tableBase = map[string]uint64{name: liveLayout(t).Offset / 512}
+	// The table Activate loads: the old key's cipher, the segment's IV
+	// numbering and flags.
+	f.tableCrypt = map[string]dmpkg.LiveTarget{name: {Cipher: "aes-xts-plain64", Options: []string{"allow_discards"}}}
 	f.holderOf = map[string][]string{"7:3": {fmt.Sprintf("dm-%d", unix.Minor(fakeDefaultDevNo))}}
 	f.install(t)
 	k := &fakeKeyring{}
@@ -220,9 +223,10 @@ func TestOnlineRotationRefusesATableOnOtherSectors(t *testing.T) {
 			}
 		})
 	}
+	opts := []string{"allow_discards"}
 	f.tableTargets = map[string][]dmpkg.LiveTarget{"vol": {
-		{Start: 0, Length: n / 2, Device: "7:3", Offset: base},
-		{Start: n / 2, Length: n / 2, Device: "7:3", Offset: base + n/2},
+		{Start: 0, Length: n / 2, Device: "7:3", Offset: base, Cipher: "aes-xts-plain64", Options: opts},
+		{Start: n / 2, Length: n / 2, Device: "7:3", Offset: base + n/2, Cipher: "aes-xts-plain64", IVOffset: n / 2, Options: opts},
 	}}
 	if _, err := openLive(ctx, "vol", liveHeaderUUID, l); err != nil {
 		t.Fatalf("openLive of a split table in place: %v", err)
@@ -457,4 +461,41 @@ func TestOnlineRotationKeepsAnInterruptedRunSuspended(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestOnlineRotationRefusesAnotherCryptConfiguration: a live table over the
+// right extents but with another cipher, IV offset or option set is refused
+// before the first reload would replace it; a table already split between
+// the new and the old key at a zone boundary (an interrupted run) passes.
+func TestOnlineRotationRefusesAnotherCryptConfiguration(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]dmpkg.LiveTarget{
+		"cipher":          {Cipher: "aes-cbc-plain", Options: []string{"allow_discards"}},
+		"iv offset":       {Cipher: "aes-xts-plain64", IVOffset: 8, Options: []string{"allow_discards"}},
+		"missing option":  {Cipher: "aes-xts-plain64"},
+		"extra option":    {Cipher: "aes-xts-plain64", Options: []string{"allow_discards", "no_read_workqueue"}},
+		"other sector sz": {Cipher: "aes-xts-plain64", Options: []string{"allow_discards", "sector_size:4096"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := liveFakes(t, "vol")
+			f.tableCrypt["vol"] = c
+			if _, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t)); !errors.Is(err, errs.ErrInvalidArgument) {
+				t.Fatalf("openLive over another %s: %v, want ErrInvalidArgument", name, err)
+			}
+			if err := checkLive(ctx, "vol", liveHeaderUUID, layoutTarget(liveLayout(t))); !errors.Is(err, errs.ErrInvalidArgument) {
+				t.Fatalf("checkLive over another %s: %v, want ErrInvalidArgument", name, err)
+			}
+		})
+	}
+	t.Run("split", func(t *testing.T) {
+		f, _ := liveFakes(t, "vol")
+		half := liveLayout(t).Length / 512 / 2
+		f.tableTargets = map[string][]dmpkg.LiveTarget{"vol": {
+			{Start: 0, Length: half, Device: "7:3", Offset: f.tableBase["vol"], Cipher: "aes-cbc-essiv:sha256", Options: []string{"allow_discards"}},
+			{Start: half, Length: half, Device: "7:3", Offset: f.tableBase["vol"] + half, Cipher: "aes-xts-plain64", IVOffset: half, Options: []string{"allow_discards"}},
+		}}
+		if _, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t)); err != nil {
+			t.Fatalf("openLive over an interrupted run's split table: %v", err)
+		}
+	})
 }

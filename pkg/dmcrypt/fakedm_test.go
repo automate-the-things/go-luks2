@@ -47,7 +47,11 @@ type fakeDeviceMapper struct {
 	resumed       []string
 	tableTargets  map[string][]dmpkg.LiveTarget
 	tableReadOnly map[string]bool
-	tableErr      error
+	// tableCrypt is the crypt template of the derived targets: its cipher,
+	// options and the IV offset of sector 0 (each target's IV offset
+	// continues from it).
+	tableCrypt map[string]dmpkg.LiveTarget
+	tableErr   error
 	// holderOf is the holder list holders reports per "major:minor";
 	// holdersErr fails it.
 	holderOf   map[string][]string
@@ -152,7 +156,9 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 				if i == len(devs)-1 {
 					length = sectors - start
 				}
-				targets = append(targets, dmpkg.LiveTarget{Start: start, Length: length, Device: d, Offset: f.tableBase[name] + start})
+				c := f.tableCrypt[name]
+				targets = append(targets, dmpkg.LiveTarget{Start: start, Length: length, Device: d, Offset: f.tableBase[name] + start,
+					Cipher: c.Cipher, IVOffset: c.IVOffset + start, Options: c.Options})
 				start += length
 			}
 		}

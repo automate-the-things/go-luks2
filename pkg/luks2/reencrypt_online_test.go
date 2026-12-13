@@ -573,8 +573,12 @@ func TestReencryptOnlineChecksTheRunsTarget(t *testing.T) {
 		t.Fatalf("Reencrypt online: %v", err)
 	}
 	defer nk.Destroy()
-	want := reencryptlive.Target{Major: live.layout.Major, Minor: live.layout.Minor, Offset: live.layout.Offset, Length: live.layout.Length}
-	if len(live.checked) != 1 || live.checked[0] != want {
+	// Before the header changes the volume has one segment: the live table
+	// must map it under the old key, with the segment's flags.
+	l := live.layout
+	old := reencryptlive.Crypt{Cipher: l.Old.Cipher, IVTweak: l.Old.IVTweak, SectorSize: l.Old.SectorSize}
+	want := reencryptlive.Target{Major: l.Major, Minor: l.Minor, Offset: l.Offset, Length: l.Length, Old: old, New: old, Flags: l.Flags}
+	if len(live.checked) != 1 || fmt.Sprint(live.checked[0]) != fmt.Sprint(want) {
 		t.Fatalf("checker targets %+v, want one %+v", live.checked, want)
 	}
 }

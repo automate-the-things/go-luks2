@@ -515,6 +515,12 @@ type LiveTarget struct {
 	Device string
 	// Offset is the target's start on Device, in 512-byte sectors.
 	Offset uint64
+	// Cipher is the dm-crypt cipher specification and IVOffset the IV
+	// offset in 512-byte sectors; Options are the optional parameters
+	// (allow_discards, sector_size:4096, ...). The key field is never read.
+	Cipher   string
+	IVOffset uint64
+	Options  []string
 }
 
 // LiveTable is what ReadLiveTable keeps of a mapping's live table: no
@@ -693,9 +699,9 @@ func parseLiveTable(reply []byte) (table LiveTable, full bool, err error) {
 		if string(typ) != "crypt" {
 			return bad(fmt.Sprintf("target %d is a %q target, not dm-crypt", i, typ))
 		}
-		dev, devOffset, ok := cryptTableDevice(params)
+		tg, ok := cryptTableFields(params)
 		if !ok {
-			return bad(fmt.Sprintf("target %d has no major:minor backing device", i))
+			return bad(fmt.Sprintf("target %d is not a dm-crypt table line with a major:minor backing device", i))
 		}
 		if spec.Sector_start != table.Sectors {
 			return bad(fmt.Sprintf("target %d starts at sector %d, not where the table so far ends (%d)", i, spec.Sector_start, table.Sectors))
@@ -703,9 +709,10 @@ func parseLiveTable(reply []byte) (table LiveTable, full bool, err error) {
 		if spec.Length > math.MaxUint64-table.Sectors {
 			return bad("table length overflows")
 		}
-		table.Targets = append(table.Targets, LiveTarget{Start: spec.Sector_start, Length: spec.Length, Device: dev, Offset: devOffset})
+		tg.Start, tg.Length = spec.Sector_start, spec.Length
+		table.Targets = append(table.Targets, tg)
 		table.Sectors += spec.Length
-		table.Devices = append(table.Devices, dev)
+		table.Devices = append(table.Devices, tg.Device)
 		next := int(spec.Next)
 		if i+1 < hdr.Target_count && next <= off {
 			return bad("target offsets do not advance")
@@ -715,27 +722,42 @@ func parseLiveTable(reply []byte) (table LiveTable, full bool, err error) {
 	return table, false, nil
 }
 
-// cryptTableDevice returns the device field (the fourth) of a dm-crypt table
-// line when it is a "major:minor" pair, and the offset field (the fifth) in
-// 512-byte sectors. It copies nothing but those fields.
-func cryptTableDevice(params []byte) (string, uint64, bool) {
+// cryptTableFields reads a dm-crypt table line ("cipher key iv_offset
+// device offset [#opt opt...]"): the cipher, the IV offset, the device field
+// when it is a "major:minor" pair, the offset in 512-byte sectors and the
+// optional parameters. It never copies the key field.
+func cryptTableFields(params []byte) (LiveTarget, bool) {
 	fields := bytes.Fields(params)
 	if len(fields) < 5 {
-		return "", 0, false
+		return LiveTarget{}, false
 	}
 	dev := fields[3]
 	colon := bytes.IndexByte(dev, ':')
 	if colon <= 0 || colon == len(dev)-1 {
-		return "", 0, false
+		return LiveTarget{}, false
 	}
 	for j, c := range dev {
 		if j != colon && (c < '0' || c > '9') {
-			return "", 0, false
+			return LiveTarget{}, false
 		}
 	}
 	offset, err := strconv.ParseUint(string(fields[4]), 10, 64)
 	if err != nil {
-		return "", 0, false
+		return LiveTarget{}, false
 	}
-	return string(dev), offset, true
+	iv, err := strconv.ParseUint(string(fields[2]), 10, 64)
+	if err != nil {
+		return LiveTarget{}, false
+	}
+	tg := LiveTarget{Device: string(dev), Offset: offset, Cipher: string(fields[0]), IVOffset: iv}
+	if len(fields) > 5 {
+		n, err := strconv.Atoi(string(fields[5]))
+		if err != nil || n < 0 || n != len(fields)-6 {
+			return LiveTarget{}, false
+		}
+		for _, f := range fields[6:] {
+			tg.Options = append(tg.Options, string(f))
+		}
+	}
+	return tg, true
 }
