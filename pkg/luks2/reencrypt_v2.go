@@ -153,6 +153,11 @@ func reencryptCipherChoice(cur string, curKeyBits int, p ReencryptParams) (strin
 // if a run fails after a hot zone may be on disk it stays suspended until
 // ResumeReencrypt is called with the same Mapping. Every parameter, the
 // mapping included, is checked before anything is written.
+//
+// A data segment that carries integrity (dm-integrity under dm-crypt) is
+// refused with ErrUnsupported, online and offline, before any header write
+// or table load: a sector rewrite would destroy its tags, and cryptsetup
+// does not reencrypt such a segment either.
 func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*Key, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
