@@ -462,7 +462,6 @@ func TestReencryptOnlineChecksTheRunsTarget(t *testing.T) {
 	}
 }
 
-
 // TestReencryptOnlineRefusedMappingLeavesAStaleCopy checks that the online
 // preflight reads the header without repairing a stale copy: a refused
 // mapping leaves the volume byte for byte, its stale copy included.
