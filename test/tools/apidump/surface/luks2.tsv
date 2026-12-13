@@ -118,6 +118,7 @@ method	Volume.ResumeReencrypt	reencrypt_v2.go
 method	Volume.SecondaryHeader	header_v2.go
 method	Volume.SetToken	token.go
 method	Volume.Target	key_v2.go
+method	Volume.WithTarget	activation.go
 method	Volume.Unlock	key_v2.go
 method	Volume.UnlockKeyslot	key_v2.go
 method	Volume.UnlockWithProvider	provider.go
