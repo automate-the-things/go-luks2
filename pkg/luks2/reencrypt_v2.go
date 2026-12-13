@@ -190,7 +190,7 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if err := reencryptFromMedium(dev); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	hdr, m, err := dev.readHeader()
+	hdr, m, err := readHeaderForRun(dev, p.Mapping)
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
@@ -208,7 +208,11 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if p.Mapping != "" {
 		// The rotation keeps the sector size, so the one segment is both
 		// sides of the run's target.
-		if err := checkLiveTarget(ctx, dev, hdr, m, segID, segID, p.Mapping); err != nil {
+		if err := checkLiveTarget(ctx, dev, hdr, m, segID, segID, resilience, p.Mapping); err != nil {
+			return nil, errAt(op, v.path, err)
+		}
+		// The mapping passed: only now may a stale header copy be repaired.
+		if _, _, err := dev.readHeader(); err != nil {
 			return nil, errAt(op, v.path, err)
 		}
 	}
@@ -325,6 +329,21 @@ func checkRebindCoverage(ctx context.Context, dev *keyslotDevice, m *header.Meta
 }
 
 // borrowPasses borrows every credential at once and hands them to fn.
+// readHeaderForRun reads the current header copy for a rotation's
+// preflight. An online run (mapping set) repairs nothing yet: the mapping is
+// checked first, and a refused mapping must leave the volume byte for byte as
+// it was, so a stale copy is repaired only after the check passes.
+func readHeaderForRun(dev *keyslotDevice, mapping string) (*header.BinaryHeader, *header.Metadata, error) {
+	if mapping == "" {
+		return dev.readHeader()
+	}
+	cur, err := readCurrentHeader(dev.reader())
+	if err != nil {
+		return nil, nil, err
+	}
+	return cur.Header, cur.Metadata, nil
+}
+
 func borrowPasses(op string, slots []ReencryptKeyslot, acc []reencryptRebind, fn func([]reencryptRebind) error) error {
 	if len(acc) == len(slots) {
 		return fn(acc)
@@ -379,7 +398,7 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	if err := reencryptFromMedium(dev); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	hdr, m, err := dev.readHeader()
+	hdr, m, err := readHeaderForRun(dev, p.Mapping)
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
@@ -394,7 +413,11 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 		return nil, errAt(op, v.path, err)
 	}
 	if p.Mapping != "" {
-		if err := checkLiveTarget(ctx, dev, hdr, m, state.BackupPrevious, state.BackupFinal, p.Mapping); err != nil {
+		if err := checkLiveTarget(ctx, dev, hdr, m, state.BackupPrevious, state.BackupFinal, state.Keyslot.Resilience, p.Mapping); err != nil {
+			return nil, errAt(op, v.path, err)
+		}
+		// The mapping passed: only now may a stale header copy be repaired.
+		if _, _, err := dev.readHeader(); err != nil {
 			return nil, errAt(op, v.path, err)
 		}
 	}

@@ -278,7 +278,15 @@ func repairHeaderCopies(d *keyslotDevice, cur *header.CurrentHeader) error {
 		return err
 	}
 
-	jsonData, area, err := header.EncodeMetadata(cur.Header, cur.Metadata)
+	encode := header.EncodeMetadata
+	if _, in, err := cur.Metadata.ReencryptState(); err == nil && in {
+		// A volume in reencryption carries the online-reencrypt requirement
+		// the plain encoder refuses; its copy is repaired as the run's own
+		// checkpoints write it, so a crash between the two copy writes of a
+		// checkpoint does not stop ResumeReencrypt.
+		encode = header.EncodeMetadataIgnoringRequirements
+	}
+	jsonData, area, err := encode(cur.Header, cur.Metadata)
 	if err != nil {
 		return reclassifyMetadataTooLarge(err)
 	}

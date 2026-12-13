@@ -32,6 +32,24 @@ type liveMapping struct {
 	layout     reencryptlive.Layout
 }
 
+// layoutTarget is what the mapping of l must already be: the segment's device,
+// offset and mapped length.
+func layoutTarget(l reencryptlive.Layout) reencryptlive.Target {
+	return reencryptlive.Target{Major: l.Major, Minor: l.Minor, Offset: l.Offset, Length: l.Length}
+}
+
+// joinAnonymousSessionRing makes the calling thread join a new anonymous
+// session keyring (KEYCTL_JOIN_SESSION_KEYRING with a NULL name; a named one
+// could be shared). Credentials are per thread, so only a discarded thread
+// may call it.
+func joinAnonymousSessionRing() error {
+	_, _, errno := unix.Syscall(unix.SYS_KEYCTL, unix.KEYCTL_JOIN_SESSION_KEYRING, 0, 0)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
 // checkLive is the reencryptlive checker: it runs every check openLive runs
 // on the mapping, without a key, so a caller can refuse before it changes
 // the header.
@@ -52,7 +70,7 @@ func openLive(_ context.Context, name, headerUUID string, l reencryptlive.Layout
 		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrInvalidArgument,
 			Detail: fmt.Sprintf("a mapped length of %d bytes that is not a whole number of sectors", l.Length)})
 	}
-	info, err := inspectLive(name, headerUUID, reencryptlive.Target{Major: l.Major, Minor: l.Minor, Length: l.Length})
+	info, err := inspectLive(name, headerUUID, layoutTarget(l))
 	if err != nil {
 		return nil, err
 	}
@@ -119,14 +137,31 @@ func checkLiveDevice(name string, t reencryptlive.Target) error {
 		return &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "read the mapping's live table", Err: err}
 	}
 	want := fmt.Sprintf("%d:%d", t.Major, t.Minor)
-	if len(table.Devices) == 0 {
+	if len(table.Targets) == 0 {
 		return &errs.Error{Kind: errs.ErrInvalidArgument,
 			Detail: fmt.Sprintf("the mapping %q has an empty live table, not a mapping of device %s", name, want)}
 	}
-	for _, d := range table.Devices {
-		if d != want {
+	if table.ReadOnly {
+		// A reload loads its table read-write: refused rather than turning
+		// a read-only mapping writable.
+		return &errs.Error{Kind: errs.ErrInvalidArgument,
+			Detail: fmt.Sprintf("the mapping %q is read-only; online reencryption needs a read-write mapping", name)}
+	}
+	if t.Offset%dmSectorSize != 0 {
+		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: fmt.Sprintf("a data offset of %d bytes that is not a whole number of sectors", t.Offset)}
+	}
+	base := t.Offset / dmSectorSize
+	for i, tg := range table.Targets {
+		if tg.Device != want {
 			return &errs.Error{Kind: errs.ErrInvalidArgument,
-				Detail: fmt.Sprintf("the mapping %q maps device %s, not device %s being re-encrypted", name, d, want)}
+				Detail: fmt.Sprintf("the mapping %q maps device %s, not device %s being re-encrypted", name, tg.Device, want)}
+		}
+		// Each logical sector must sit on the segment's sector of the same
+		// number: a shifted or reordered table would move the filesystem
+		// onto other sectors at the first reload.
+		if tg.Start > math.MaxUint64-base || tg.Offset != base+tg.Start {
+			return &errs.Error{Kind: errs.ErrInvalidArgument,
+				Detail: fmt.Sprintf("target %d of the mapping %q maps logical sector %d to device sector %d, not to %d of the data segment", i, name, tg.Start, tg.Offset, base+tg.Start)}
 		}
 	}
 	if table.Sectors > math.MaxUint64/512 || table.Sectors*512 != t.Length {
@@ -157,14 +192,28 @@ func (m *liveMapping) verify() error {
 // Suspend suspends the mapping, after checking it is still the device the
 // rotation opened; the kernel flushes the I/O in flight first.
 func (m *liveMapping) Suspend(ctx context.Context) error {
+	const op = "Reencrypt"
 	if err := ctx.Err(); err != nil {
-		return errs.At(pkgName, "Reencrypt", "", err)
+		return errs.At(pkgName, op, "", err)
 	}
 	if err := m.verify(); err != nil {
-		return errs.At(pkgName, "Reencrypt", "", err)
+		return errs.At(pkgName, op, "", err)
 	}
 	if err := sys.suspend(m.name); err != nil {
-		return errs.At(pkgName, "Reencrypt", "", &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "suspend the mapping", Err: err})
+		return errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "suspend the mapping", Err: err})
+	}
+	// With the mapping's I/O stopped, the device must still have it as its
+	// sole holder and the live table must still map the segment as opened:
+	// a mapping stacked since the last zone would write old-key ciphertext
+	// over the zone this run is about to rewrite. Nothing is written yet, so
+	// a refusal resumes the mapping as it was.
+	info := &devmapper.DeviceInfo{DevNo: m.devNo}
+	t := layoutTarget(m.layout)
+	if err := errors.Join(checkLiveDevice(m.name, t), checkSoleHolder(m.name, info, t)); err != nil {
+		if rerr := sys.resume(m.name); rerr != nil {
+			err = errors.Join(err, &errs.Error{Kind: dmKind(rerr, errs.ErrIO), Detail: "resume the mapping after the refusal", Err: rerr})
+		}
+		return errs.At(pkgName, op, "", err)
 	}
 	return nil
 }
@@ -198,6 +247,13 @@ func (m *liveMapping) load(ctx context.Context, done uint64) (int, error) {
 	backend := fmt.Sprintf("%d:%d", l.Major, l.Minor)
 	var tables []devmapper.Table
 	err := keyringpkg.RunOnDiscardedThread(func() (err error) {
+		// A fresh anonymous session keyring for this thread alone: the keys
+		// added below die with the thread, or with the process if it is
+		// killed before their release, so no leftover entry in a shared
+		// session keyring blocks the next load under the same description.
+		if err := sys.joinSessionRing(); err != nil {
+			return classifyKeyringErr(keyringpkg.Failure("join a private session keyring for the table load", err))
+		}
 		var entries []*keyringpkg.VolumeKey
 		defer func() {
 			for _, e := range entries {

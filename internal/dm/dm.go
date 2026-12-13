@@ -24,6 +24,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -505,15 +506,31 @@ func LoadIntegrityTable(name string, t IntegrityTable) error {
 // kernel; a table that does not fit doubles it, up to maxDmIoctlData.
 const tableStatusInitialSize = 16 << 10
 
+// LiveTarget is one dm-crypt target of a live table, without its key or
+// cipher: its logical extent and the extent of the backing device it maps.
+type LiveTarget struct {
+	// Start and Length are the target's logical extent in 512-byte sectors.
+	Start, Length uint64
+	// Device is the backing device ("major:minor").
+	Device string
+	// Offset is the target's start on Device, in 512-byte sectors.
+	Offset uint64
+}
+
 // LiveTable is what ReadLiveTable keeps of a mapping's live table: no
-// parameter string, only each target's backing device and the mapped length.
+// parameter string, only each target's extent and backing device, the mapped
+// length and the access mode.
 type LiveTable struct {
 	// Devices is the backing device ("major:minor") of every target, in
 	// table order.
 	Devices []string
+	// Targets is every target, in table order.
+	Targets []LiveTarget
 	// Sectors is the table's total length in 512-byte sectors. The targets
 	// are contiguous from sector 0, so it is also the mapped device's size.
 	Sectors uint64
+	// ReadOnly reports a live table loaded read-only (DM_READONLY_FLAG).
+	ReadOnly bool
 }
 
 // ReadLiveTable returns the backing device ("major:minor") of every target in
@@ -555,15 +572,46 @@ func holdersIn(root string, major, minor uint32) ([]string, error) {
 // liveTableOnce issues one DM_TABLE_STATUS with a reply buffer of size
 // bytes; full reports a reply the kernel truncated.
 func liveTableOnce(name string, size int) (table LiveTable, full bool, err error) {
-	buf, err := tableStatusRequest(name, size)
+	req, err := tableStatusRequest(name, size)
 	if err != nil {
 		return LiveTable{}, false, err
 	}
-	defer clear(buf)
+	// The reply may carry an inline volume key: it lands in locked memory
+	// that is left out of core dumps, and is zeroed before it is unmapped.
+	buf, release, err := protectedBuffer(size)
+	if err != nil {
+		return LiveTable{}, false, err
+	}
+	defer release()
+	copy(buf, req)
 	if err := controlIoctl(unix.DM_TABLE_STATUS, "DM_TABLE_STATUS", buf); err != nil {
 		return LiveTable{}, false, err
 	}
 	return parseLiveTable(buf)
+}
+
+// protectedBuffer maps size bytes of anonymous memory, locked so it is
+// never swapped and marked MADV_DONTDUMP so no core dump holds it. release
+// zeroes and unmaps it.
+func protectedBuffer(size int) (buf []byte, release func(), err error) {
+	buf, err = unix.Mmap(-1, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_ANON|unix.MAP_PRIVATE)
+	if err != nil {
+		return nil, nil, &errs.Error{Kind: errs.ErrIO, Detail: "dm table status: map the reply buffer", Err: err}
+	}
+	unmap := func() { _ = unix.Munmap(buf) }
+	if err := unix.Madvise(buf, unix.MADV_DONTDUMP); err != nil {
+		unmap()
+		return nil, nil, &errs.Error{Kind: errs.ErrIO, Detail: "dm table status: keep the reply buffer out of core dumps", Err: err}
+	}
+	if err := unix.Mlock(buf); err != nil {
+		unmap()
+		return nil, nil, &errs.Error{Kind: errs.ErrIO, Detail: "dm table status: lock the reply buffer", Err: err}
+	}
+	return buf, func() {
+		clear(buf)
+		_ = unix.Munlock(buf)
+		unmap()
+	}, nil
 }
 
 // tableStatusRequest builds a DM_TABLE_STATUS request for the table (not the
@@ -610,6 +658,7 @@ func parseLiveTable(reply []byte) (table LiveTable, full bool, err error) {
 	if hdr.Flags&unix.DM_BUFFER_FULL_FLAG != 0 {
 		return LiveTable{}, true, nil
 	}
+	table.ReadOnly = hdr.Flags&unix.DM_READONLY_FLAG != 0
 	start, end := int(hdr.Data_start), int(hdr.Data_size)
 	if start < unix.SizeofDmIoctl || end > len(reply) || start > end {
 		return bad("reply bounds out of range")
@@ -637,7 +686,7 @@ func parseLiveTable(reply []byte) (table LiveTable, full bool, err error) {
 		if string(typ) != "crypt" {
 			return bad(fmt.Sprintf("target %d is a %q target, not dm-crypt", i, typ))
 		}
-		dev, ok := cryptTableDevice(params)
+		dev, devOffset, ok := cryptTableDevice(params)
 		if !ok {
 			return bad(fmt.Sprintf("target %d has no major:minor backing device", i))
 		}
@@ -647,6 +696,7 @@ func parseLiveTable(reply []byte) (table LiveTable, full bool, err error) {
 		if spec.Length > math.MaxUint64-table.Sectors {
 			return bad("table length overflows")
 		}
+		table.Targets = append(table.Targets, LiveTarget{Start: spec.Sector_start, Length: spec.Length, Device: dev, Offset: devOffset})
 		table.Sectors += spec.Length
 		table.Devices = append(table.Devices, dev)
 		next := int(spec.Next)
@@ -659,21 +709,26 @@ func parseLiveTable(reply []byte) (table LiveTable, full bool, err error) {
 }
 
 // cryptTableDevice returns the device field (the fourth) of a dm-crypt table
-// line when it is a "major:minor" pair. It copies nothing but that field.
-func cryptTableDevice(params []byte) (string, bool) {
+// line when it is a "major:minor" pair, and the offset field (the fifth) in
+// 512-byte sectors. It copies nothing but those fields.
+func cryptTableDevice(params []byte) (string, uint64, bool) {
 	fields := bytes.Fields(params)
 	if len(fields) < 5 {
-		return "", false
+		return "", 0, false
 	}
 	dev := fields[3]
 	colon := bytes.IndexByte(dev, ':')
 	if colon <= 0 || colon == len(dev)-1 {
-		return "", false
+		return "", 0, false
 	}
 	for j, c := range dev {
 		if j != colon && (c < '0' || c > '9') {
-			return "", false
+			return "", 0, false
 		}
 	}
-	return string(dev), true
+	offset, err := strconv.ParseUint(string(fields[4]), 10, 64)
+	if err != nil {
+		return "", 0, false
+	}
+	return string(dev), offset, true
 }

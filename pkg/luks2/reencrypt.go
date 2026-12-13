@@ -564,6 +564,12 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 	if prog.Done.Offset != 0 {
 		return &errs.Error{Kind: ErrInvalidHeader, Detail: "a forward reencryption whose done part does not start at 0"}
 	}
+	if !prog.InHotzone && (prog.Complete || prog.Done.Dynamic) {
+		// A dynamic done range runs to the end of the device and reports
+		// length 0: all the data is already under the new key, and only the
+		// finalization is left.
+		offset = r.dataSize
+	}
 	if opts.mapping != "" {
 		if r.live, err = r.openLive(ctx, opts.mapping); err != nil {
 			return err
@@ -677,11 +683,10 @@ func (r *reencryptRunner) openLive(ctx context.Context, name string) (reencryptl
 	if err != nil {
 		return nil, err
 	}
-	align := max(r.old.sectorBytes, r.new.sectorBytes)
 	layout := reencryptlive.Layout{
 		Major: major, Minor: minor,
 		Offset: r.new.offset,
-		Length: r.dataSize - r.dataSize%align,
+		Length: r.dataSize,
 		Flags:  flags,
 		Old:    oldSide,
 		New:    newSide,
@@ -703,7 +708,13 @@ func (r *reencryptRunner) openLive(ctx context.Context, name string) (reencryptl
 // another volume's mapping or a missing driver must be refused while the
 // header is still as it was. prevID and finalID are the segments under the
 // old and the new key; the target length is the one openLive maps.
-func checkLiveTarget(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, m *header.Metadata, prevID, finalID, name string) error {
+func checkLiveTarget(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, m *header.Metadata, prevID, finalID, resilience, name string) error {
+	if resilience == header.ReencryptResilienceNone {
+		// With none no hot-zone record is written before the zone is
+		// overwritten, so a crash inside the zone of a mounted volume
+		// cannot be recovered without data loss.
+		return reencryptUnsupported("online reencryption with resilience none; use checksum or journal")
+	}
 	prev, err := reencryptSideOf(m, prevID, dev.sys)
 	if err != nil {
 		return err
@@ -716,17 +727,42 @@ func checkLiveTarget(ctx context.Context, dev *keyslotDevice, hdr *header.Binary
 	if err != nil {
 		return err
 	}
+	if seg := m.Segments[prevID]; seg.Size != "dynamic" {
+		// The run's backup-final segment is dynamic (to the end of the
+		// device), so a fixed segment shorter than the rest of the device
+		// would map a different length after the header changes.
+		dynamic := *seg
+		dynamic.Size = "dynamic"
+		rest, err := reencryptDataSize(dev.file, &dynamic, prev.offset)
+		if err != nil {
+			return err
+		}
+		if reencryptAlignedSize(rest, prev, final) != reencryptAlignedSize(size, prev, final) {
+			return reencryptUnsupported("online reencryption of a fixed-length segment shorter than the device")
+		}
+	}
 	devNo, err := dev.sys.blockDeviceOf(dev.file)
 	if err != nil {
 		return &errs.Error{Kind: errs.KindOf(err, ErrInvalidArgument), Detail: "online reencryption needs a block device", Err: err}
 	}
 	major, minor := decodeDevNo(devNo)
-	align := max(prev.sectorBytes, final.sectorBytes)
-	err = reencryptlive.Check(ctx, name, trimmedField(hdr.UUID[:]), reencryptlive.Target{Major: major, Minor: minor, Length: size - size%align})
+	err = reencryptlive.Check(ctx, name, trimmedField(hdr.UUID[:]), reencryptlive.Target{
+		Major: major, Minor: minor, Offset: final.offset, Length: reencryptAlignedSize(size, prev, final)})
 	if errors.Is(err, reencryptlive.ErrNoDriver) {
 		return reencryptUnsupported("online reencryption without pkg/dmcrypt linked in")
 	}
 	return err
+}
+
+// reencryptAlignedSize is the length of a size-byte data segment the run
+// rewrites and the mapping maps: whole encryption sectors of both sides. A
+// trailing partial sector is never mapped by dm-crypt, so it is not data.
+func reencryptAlignedSize(size uint64, old, new reencryptSide) uint64 {
+	align := max(old.sectorBytes, new.sectorBytes)
+	if align == 0 {
+		return size
+	}
+	return size - size%align
 }
 
 func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, opts reencryptRunOptions) (*reencryptRunner, error) {
@@ -784,6 +820,9 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 	if r.dataSize, err = reencryptDataSize(dev.file, final, r.new.offset); err != nil {
 		return nil, err
 	}
+	// One length for the mapping, the checksums, the progress and every
+	// checkpoint: whole encryption sectors of both sides.
+	r.dataSize = reencryptAlignedSize(r.dataSize, r.old, r.new)
 
 	// reencrypt_length: for checksum one hash per checksum block fits the
 	// area; for journal the area holds the whole zone; for none the zone is
@@ -822,7 +861,7 @@ func (r *reencryptRunner) checksums(buf []byte) []byte {
 	var out []byte
 	for at := uint64(0); at < uint64(len(buf)); at += r.block {
 		h := r.sum()
-		h.Write(buf[at : at+r.block])
+		h.Write(buf[at:min(at+r.block, uint64(len(buf)))])
 		out = h.Sum(out)
 	}
 	return out
@@ -849,6 +888,20 @@ func (r *reencryptRunner) readData(offset, length uint64) ([]byte, error) {
 	pos, err := reencryptFileOffset(r.old.offset + offset)
 	if err != nil {
 		return nil, err
+	}
+	if r.live != nil {
+		// dm-crypt wrote the zone through its own path to the device: a
+		// page of this file's cache that survived eviction could hold an
+		// older copy, so a live zone is read with direct I/O, and a device
+		// that cannot read past its cache fails before the zone is rewritten.
+		if length > math.MaxInt {
+			return nil, &errs.Error{Kind: ErrInvalidHeader, Detail: "a hot zone larger than one read"}
+		}
+		buf, err := r.dev.sys.readDeviceDirect(context.Background(), r.dev.mediumPath(), pos, int(length))
+		if err != nil {
+			return nil, &errs.Error{Kind: errs.KindOf(err, ErrIO), Detail: "failed to read the hot zone past the page cache", Err: err}
+		}
+		return buf, nil
 	}
 	buf := make([]byte, length)
 	if _, err := r.dev.reader().ReadAt(buf, pos); err != nil {
@@ -902,6 +955,10 @@ func (r *reencryptRunner) step(ctx context.Context, offset, length uint64) error
 		}
 	}
 	if r.resilience != header.ReencryptResilienceNone {
+		// The hot-zone header may be durable even when its write reports a
+		// failure: from here a failure keeps an online mapping suspended,
+		// since writes let through now would be undone by the recovery.
+		r.touched = true
 		if err := r.checkpoint(ctx, offset, length, "write the hot zone header"); err != nil {
 			return err
 		}

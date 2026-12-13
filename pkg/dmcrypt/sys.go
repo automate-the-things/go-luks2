@@ -61,11 +61,14 @@ type seams struct {
 	zeroIntegritySuperblock func(path string, devNo, offset uint64) error
 	wipeDevice              func(ctx context.Context, path string) error
 
-	keyring       keyringpkg.Syscalls
-	devDir        string
-	blockNodeRdev func(path string) (uint64, error)
-	makeBlockNode func(path string, devNo uint64) error
-	clock         clock.Clock
+	keyring keyringpkg.Syscalls
+	// joinSessionRing gives the calling (discarded) thread a private
+	// session keyring before an online rotation's table load.
+	joinSessionRing func() error
+	devDir          string
+	blockNodeRdev   func(path string) (uint64, error)
+	makeBlockNode   func(path string, devNo uint64) error
+	clock           clock.Clock
 }
 
 // sys is the live seam, set in init to avoid an initialization cycle; tests substitute it and restore it with t.Cleanup.
@@ -94,11 +97,12 @@ func liveSeams() seams {
 		zeroIntegritySuperblock: zeroIntegritySuperblock,
 		wipeDevice:              wipeDevice,
 
-		keyring:       keyringpkg.Live(),
-		devDir:        "/dev",
-		blockNodeRdev: statBlockRdev,
-		makeBlockNode: makeBlockNodeDefault,
-		clock:         clock.System{},
+		keyring:         keyringpkg.Live(),
+		joinSessionRing: joinAnonymousSessionRing,
+		devDir:          "/dev",
+		blockNodeRdev:   statBlockRdev,
+		makeBlockNode:   makeBlockNodeDefault,
+		clock:           clock.System{},
 	}
 }
 

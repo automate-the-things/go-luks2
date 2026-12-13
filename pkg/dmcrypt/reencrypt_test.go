@@ -13,7 +13,9 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 	"golang.org/x/sys/unix"
 
+	dmpkg "github.com/jeremyhahn/go-luks2/internal/dm"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
+	keyringpkg "github.com/jeremyhahn/go-luks2/internal/keyring"
 	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 )
 
@@ -47,6 +49,7 @@ func liveFakes(t *testing.T, name string) (*fakeDeviceMapper, *fakeKeyring) {
 	// mapping alone.
 	f.tableDevs = map[string][]string{name: {"7:3"}}
 	f.tableSectors = map[string]uint64{name: liveLayout(t).Length / 512}
+	f.tableBase = map[string]uint64{name: liveLayout(t).Offset / 512}
 	f.holderOf = map[string][]string{"7:3": {fmt.Sprintf("dm-%d", unix.Minor(fakeDefaultDevNo))}}
 	f.install(t)
 	k := &fakeKeyring{}
@@ -192,6 +195,117 @@ func TestOnlineRotationRefusesALiveTableOnAnotherDevice(t *testing.T) {
 	}
 }
 
+// A table on the right device whose targets map other device sectors than
+// the data segment's (shifted, or two extents swapped) is refused: the first
+// reload would move the filesystem onto the header's offsets.
+func TestOnlineRotationRefusesATableOnOtherSectors(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	l := liveLayout(t)
+	base, n := l.Offset/512, l.Length/512
+	for name, targets := range map[string][]dmpkg.LiveTarget{
+		"shifted": {{Start: 0, Length: n, Device: "7:3", Offset: base + 8}},
+		"swapped": {
+			{Start: 0, Length: n / 2, Device: "7:3", Offset: base + n/2},
+			{Start: n / 2, Length: n / 2, Device: "7:3", Offset: base},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.tableTargets = map[string][]dmpkg.LiveTarget{"vol": targets}
+			if _, err := openLive(ctx, "vol", liveHeaderUUID, l); !errors.Is(err, errs.ErrInvalidArgument) {
+				t.Fatalf("openLive = %v, want ErrInvalidArgument", err)
+			}
+			if err := checkLive(ctx, "vol", liveHeaderUUID, layoutTarget(l)); !errors.Is(err, errs.ErrInvalidArgument) {
+				t.Fatalf("checkLive = %v, want ErrInvalidArgument", err)
+			}
+		})
+	}
+	f.tableTargets = map[string][]dmpkg.LiveTarget{"vol": {
+		{Start: 0, Length: n / 2, Device: "7:3", Offset: base},
+		{Start: n / 2, Length: n / 2, Device: "7:3", Offset: base + n/2},
+	}}
+	if _, err := openLive(ctx, "vol", liveHeaderUUID, l); err != nil {
+		t.Fatalf("openLive of a split table in place: %v", err)
+	}
+	if len(f.suspended) != 0 || len(f.loaded) != 0 {
+		t.Fatalf("a check suspended %d / loaded %d", len(f.suspended), len(f.loaded))
+	}
+}
+
+// A read-only mapping is refused: a reload would load it read-write. A
+// mapping made read-only during the run is refused at the next zone, and
+// resumed untouched.
+func TestOnlineRotationRefusesAReadOnlyMapping(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	l := liveLayout(t)
+	f.tableReadOnly = map[string]bool{"vol": true}
+	if _, err := openLive(ctx, "vol", liveHeaderUUID, l); !errors.Is(err, errs.ErrInvalidArgument) || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("openLive of a read-only mapping = %v, want ErrInvalidArgument", err)
+	}
+	f.tableReadOnly = nil
+	m, err := openLive(ctx, "vol", liveHeaderUUID, l)
+	if err != nil {
+		t.Fatalf("openLive: %v", err)
+	}
+	f.tableReadOnly = map[string]bool{"vol": true}
+	if err := m.Suspend(ctx); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("Suspend of a mapping turned read-only = %v, want ErrInvalidArgument", err)
+	}
+	if len(f.resumed) != 1 || len(f.loaded) != 0 {
+		t.Fatalf("a refused zone resumed %d times and loaded %d tables; want 1 resume, no load", len(f.resumed), len(f.loaded))
+	}
+}
+
+// A holder stacked on the device after the rotation opened is refused at
+// the next zone, with the mapping suspended so its I/O is stopped, before
+// anything is rewritten; the mapping is resumed as it was.
+func TestOnlineRotationRechecksTheSoleHolderAtEachZone(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	m, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t))
+	if err != nil {
+		t.Fatalf("openLive: %v", err)
+	}
+	f.holderOf["7:3"] = append(f.holderOf["7:3"], "dm-99")
+	if err := m.Suspend(ctx); !errors.Is(err, ErrBusy) {
+		t.Fatalf("Suspend with a second holder = %v, want ErrBusy", err)
+	}
+	if len(f.suspended) != 1 || len(f.resumed) != 1 || len(f.loaded) != 0 {
+		t.Fatalf("suspended %d, resumed %d, loaded %d; want 1, 1, 0", len(f.suspended), len(f.resumed), len(f.loaded))
+	}
+}
+
+// Each table load runs in a private session keyring, so an entry a killed
+// process left under the same description in the shared session keyring
+// does not block the load; a failure to join one fails the load.
+func TestOnlineRotationLoadsInAPrivateKeyring(t *testing.T) {
+	ctx := context.Background()
+	_, k := liveFakes(t, "vol")
+	l := liveLayout(t)
+	m, err := openLive(ctx, "vol", liveHeaderUUID, l)
+	if err != nil {
+		t.Fatalf("openLive: %v", err)
+	}
+	// The leftover of a process killed between key insertion and release.
+	uuid := mappingUUID(liveHeaderUUID, "vol")
+	for _, tag := range []string{"-old", "-new"} {
+		if _, err := k.add(keyringpkg.KeyType, keyringpkg.Description(uuid+tag), []byte{1}, memorySessionRing); err != nil {
+			t.Fatalf("seed a stale key: %v", err)
+		}
+	}
+	if err := m.Reload(ctx, l.Length/2); err != nil {
+		t.Fatalf("Reload with a stale key in the shared session keyring: %v", err)
+	}
+	if k.joined != 1 {
+		t.Fatalf("joined %d private keyrings, want 1", k.joined)
+	}
+	k.joinErr = errors.New("join refused")
+	if err := m.Reload(ctx, l.Length); err == nil {
+		t.Fatal("Reload hid a failure to join a private keyring")
+	}
+}
+
 func TestOnlineRotationCheckerRegistered(t *testing.T) {
 	prev := reencryptlive.SetChecker(nil)
 	reencryptlive.SetChecker(prev)
@@ -200,7 +314,7 @@ func TestOnlineRotationCheckerRegistered(t *testing.T) {
 	}
 	f, _ := liveFakes(t, "vol")
 	l := liveLayout(t)
-	target := reencryptlive.Target{Major: l.Major, Minor: l.Minor, Length: l.Length}
+	target := layoutTarget(l)
 	if err := reencryptlive.Check(context.Background(), "vol", liveHeaderUUID, target); err != nil {
 		t.Fatalf("Check of the volume's own mapping: %v", err)
 	}
