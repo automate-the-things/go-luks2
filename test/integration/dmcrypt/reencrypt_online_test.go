@@ -382,15 +382,33 @@ func TestOnlineReencryptUnderLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = pass.Destroy() }()
-	writtenBefore := 0
+	// At the first zone boundary before the last, the run waits (bounded)
+	// for a durable write through the live mapping: the test fails unless
+	// the writer makes progress between zones, not only before or after.
+	var synced bool
+	var syncErr error
 	nk, err := v.Reencrypt(context.Background(), key, luks2.ReencryptParams{
 		Resilience: luks2.ReencryptResilienceJournal,
 		Keyslots:   []luks2.ReencryptKeyslot{{Slot: 0, Pass: pass}},
 		Mapping:    name,
-		Progress: func(luks2.ReencryptProgress) {
-			if writtenBefore == 0 {
-				writtenBefore = w.count()
+		Progress: func(p luks2.ReencryptProgress) {
+			if synced || syncErr != nil || p.Done >= p.Total {
+				return
 			}
+			n := w.count()
+			deadline := time.After(2 * time.Minute)
+			for w.count() <= n {
+				select {
+				case <-w.done:
+					syncErr = fmt.Errorf("the file writer stopped after %d writes", w.count())
+					return
+				case <-deadline:
+					syncErr = errors.New("no durable write completed between zones within 2 minutes")
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			synced = true
 		},
 	})
 	if err != nil {
@@ -400,8 +418,11 @@ func TestOnlineReencryptUnderLoad(t *testing.T) {
 	nk.Destroy()
 	_ = v.Close()
 	hashes := w.finish(t)
-	if n := w.count(); n <= writtenBefore {
-		t.Fatalf("no file was written while the rotation ran (%d writes)", n)
+	if syncErr != nil {
+		t.Fatalf("write between zones: %v", syncErr)
+	}
+	if !synced {
+		t.Fatal("the rotation reported no zone boundary before its last zone")
 	}
 	closeOnline(t, name, dir)
 	verifyUnderNewKey(t, loopDev, hashes)

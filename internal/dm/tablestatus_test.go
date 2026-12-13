@@ -110,6 +110,28 @@ func TestParseLiveTableReturnsTheCryptParameters(t *testing.T) {
 	}
 }
 
+// TestParseLiveTableKeepsOnlyAKeyringReference: a key field naming a
+// keyring key comes back as KeyRef, so a caller can tell its own pending
+// table from another manager's; an inline key is never copied.
+func TestParseLiveTableKeepsOnlyAKeyringReference(t *testing.T) {
+	table, _, err := parseLiveTable(tableReply(t, 0,
+		replyTarget{"crypt", "aes-xts-plain64 :64:logon:luks2:abc 0 7:3 0"},
+		replyTarget{"crypt", "aes-xts-plain64 " + tableCipherField + " 0 7:3 8"},
+		replyTarget{"crypt", "aes-xts-plain64 : 0 7:3 16"},
+	))
+	if err != nil {
+		t.Fatalf("parseLiveTable: %v", err)
+	}
+	if got := table.Targets[0].KeyRef; got != ":64:logon:luks2:abc" {
+		t.Fatalf("keyring target KeyRef = %q", got)
+	}
+	for _, tg := range table.Targets[1:] {
+		if tg.KeyRef != "" {
+			t.Fatalf("an inline or empty key field left KeyRef %q", tg.KeyRef)
+		}
+	}
+}
+
 func TestParseTableDevicesReportsATruncatedReply(t *testing.T) {
 	devs, full, err := parseLiveTable(tableReply(t, unix.DM_BUFFER_FULL_FLAG))
 	if err != nil || !full || devs.Devices != nil || devs.Sectors != 0 {
