@@ -994,8 +994,15 @@ check("W the GPU review stays advisory: its job needs the route, and nothing rea
 check("W the runner job's one write scope is pull-requests: write, for the route step's notice (v5.20.2)",
       RUNNER.split("outputs:", 1)[0].count(": write") == 1 and "issues: write" not in RUNNER)
 size = len(WF.encode())
-check(f"W the workflow leaves room for a repository's local lines: {size} bytes, at most 450,000 (480,000 is GitHub's ceiling here)",
-      size <= 450_000)
+# The handbook's template is held to 450,000 bytes so that a repository's local
+# lines fit under the 480,000-byte ceiling (workflow-size-tests.py). A
+# repository's copy already carries those lines, so it is held to the ceiling.
+if HANDBOOK:
+    check(f"W the template leaves room for a repository's local lines: {size} bytes, at most 450,000 (480,000 is the ceiling)",
+          size <= 450_000)
+else:
+    check(f"W the repository's copy, with its local lines, is under the ceiling: {size} bytes, at most 480,000",
+          size <= 480_000)
 check("W the changelog beside the workflow has the v5.20.6 entry first, then v5.20.5, v5.20.4, v5.20.3, v5.20.2, v5.20.1 and v5.20.0",
       CHANGELOG.split("```text\n", 1)[-1].startswith("# v5.20.6 ") and "\n# v5.20.5 " in CHANGELOG and "\n# v5.20.4 " in CHANGELOG and "\n# v5.20.3 " in CHANGELOG and "\n# v5.20.2 " in CHANGELOG and "\n# v5.20.1 " in CHANGELOG and "\n# v5.20.0 " in CHANGELOG)
 if HANDBOOK:
