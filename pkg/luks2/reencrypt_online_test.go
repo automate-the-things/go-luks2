@@ -352,6 +352,50 @@ func TestReencryptOnlineRefusesIntegrity(t *testing.T) {
 	})
 }
 
+// A live zone is read with direct I/O on the backing device, past its page
+// cache; a device that cannot read past its cache fails the run before the
+// zone is rewritten, and the mapping is not left suspended.
+func TestReencryptOnlineReadsZonesPastTheCache(t *testing.T) {
+	t.Run("direct", func(t *testing.T) {
+		f := rotFixture(t, 512)
+		live := &fakeLive{}
+		live.install(t)
+		sys := onlineSys(reencTestSys())
+		real := sys.readDeviceDirect
+		reads := 0
+		sys.readDeviceDirect = func(ctx context.Context, path string, off int64, n int) ([]byte, error) {
+			reads++
+			return real(ctx, path, off, n)
+		}
+		v := rotOpen(t, f.path, sys)
+		if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); err != nil {
+			t.Fatalf("Reencrypt online: %v", err)
+		}
+		if reads == 0 {
+			t.Fatal("no live zone was read with direct I/O")
+		}
+	})
+	t.Run("refused", func(t *testing.T) {
+		f := rotFixture(t, 512)
+		live := &fakeLive{}
+		live.install(t)
+		sys := onlineSys(reencTestSys())
+		errDirect := errors.New("O_DIRECT refused")
+		sys.readDeviceDirect = func(context.Context, string, int64, int) ([]byte, error) { return nil, errDirect }
+		v := rotOpen(t, f.path, sys)
+		_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+		if !errors.Is(err, errDirect) {
+			t.Fatalf("Reencrypt online with no direct reads: %v, want the read's error", err)
+		}
+		if strings.Contains(err.Error(), "left suspended") {
+			t.Fatalf("a failed direct read before the data write left the mapping suspended: %v", err)
+		}
+		if calls := live.calls; len(calls) == 0 || calls[len(calls)-1].op != "reload" {
+			t.Fatalf("mapping calls %v do not end with a reload", calls)
+		}
+	})
+}
+
 // A reload failure is reported, and no zone runs after it.
 func TestReencryptOnlineReloadFailure(t *testing.T) {
 	f := rotFixture(t, 512)
