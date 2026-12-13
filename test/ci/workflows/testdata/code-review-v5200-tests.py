@@ -976,7 +976,7 @@ check("E the gate's step is unchanged: a skipped review job still reads the stan
       "skipped\n          # (no review asked by this event) still reads the standing verdict." in GATE)
 
 # ---- W: wiring and documentation ----------------------------------------------------------
-check("W code-review.yml is v5.20.5", WF.startswith("# code-review-template: v5.20.5 "), WF[:40])
+check("W code-review.yml is v5.20.6", WF.startswith("# code-review-template: v5.20.6 "), WF[:40])
 check("W code-review-claude.yml is v1.3.2", CLL.startswith("# code-review-claude-template: v1.3.2 "), CLL[:40])
 check("W the route step runs first and the probe is skipped on the route to Claude",
       RUNNER.index("id: route") < RUNNER.index("id: probe") and "        if: steps.route.outputs.reviewer != 'claude'\n" in RUNNER)
@@ -994,15 +994,22 @@ check("W the GPU review stays advisory: its job needs the route, and nothing rea
 check("W the runner job's one write scope is pull-requests: write, for the route step's notice (v5.20.2)",
       RUNNER.split("outputs:", 1)[0].count(": write") == 1 and "issues: write" not in RUNNER)
 size = len(WF.encode())
-check(f"W the workflow leaves room for a repository's local lines: {size} bytes, at most 450,000 (480,000 is GitHub's ceiling here)",
-      size <= 450_000)
-check("W the changelog beside the workflow has the v5.20.5 entry first, then v5.20.4, v5.20.3, v5.20.2, v5.20.1 and v5.20.0",
-      CHANGELOG.split("```text\n", 1)[-1].startswith("# v5.20.5 ") and "\n# v5.20.4 " in CHANGELOG and "\n# v5.20.3 " in CHANGELOG and "\n# v5.20.2 " in CHANGELOG and "\n# v5.20.1 " in CHANGELOG and "\n# v5.20.0 " in CHANGELOG)
+# The handbook's template is held to 450,000 bytes so that a repository's local
+# lines fit under the 480,000-byte ceiling (workflow-size-tests.py). A
+# repository's copy already carries those lines, so it is held to the ceiling.
+if HANDBOOK:
+    check(f"W the template leaves room for a repository's local lines: {size} bytes, at most 450,000 (480,000 is the ceiling)",
+          size <= 450_000)
+else:
+    check(f"W the repository's copy, with its local lines, is under the ceiling: {size} bytes, at most 480,000",
+          size <= 480_000)
+check("W the changelog beside the workflow has the v5.20.6 entry first, then v5.20.5, v5.20.4, v5.20.3, v5.20.2, v5.20.1 and v5.20.0",
+      CHANGELOG.split("```text\n", 1)[-1].startswith("# v5.20.6 ") and "\n# v5.20.5 " in CHANGELOG and "\n# v5.20.4 " in CHANGELOG and "\n# v5.20.3 " in CHANGELOG and "\n# v5.20.2 " in CHANGELOG and "\n# v5.20.1 " in CHANGELOG and "\n# v5.20.0 " in CHANGELOG)
 if HANDBOOK:
     root = HERE.parents[3]
     rd = (HERE.parent / "README.md").read_text()
-    check("W the README rows are v5.20.5 and v1.3.2 and it has the routing section",
-          "| `code-review.yml` | v5.20.5 |" in rd and "| `code-review-claude.yml` | v1.3.2 |" in rd
+    check("W the README rows are v5.20.6 and v1.3.2 and it has the routing section",
+          "| `code-review.yml` | v5.20.6 |" in rd and "| `code-review-claude.yml` | v1.3.2 |" in rd
           and "\n## Review routing\n" in rd and "CHANGELOG-code-review.md" in rd, "")
     check("V N6 the README's executor section requires runs of code-review-claude.yml on the default branch only",
           "(N6) the executor accepts a request only when its `run_id` is a run of" in rd)
