@@ -11,15 +11,24 @@
 - The run holds the mapping's device node open from start to end and suspends,
   loads and resumes it by device number, so a rename or a new mapping under the
   same name cannot receive the rotation's tables or resumes.
-- Checksum resilience is used only where an encryption sector cannot tear;
-  otherwise the default falls back to journal resilience, so a power loss
-  inside a sector is recovered without data loss.
+- The default resilience is journal: a logical sector size does not establish
+  that a block is written untorn across a power loss, and journal recovery does
+  not depend on it. Checksum resilience is used only when asked for and the
+  encryption sector is no larger than the device's logical sector; a resumed
+  checksum run is checked the same way, before recovery or any write.
 - Online rotation refuses: a live table whose cipher, IV offset, sector size or
   options a reload would not reproduce (such as `allow_discards` it would drop);
   a short read of a live zone, which is never checkpointed; a header that
   declares any unimplemented requirement besides the reencryption itself,
-  in repair as in every write; and resuming, after a failed check, a mapping
-  an interrupted run left suspended.
+  in repair as in every write, including an unknown reencryption version;
+  resuming, after a failed check, a mapping an interrupted run left suspended;
+  a mapping with a table pending in its inactive slot, which a resume would
+  activate; and, on a fresh start, a mapping an administrator suspended.
+- The rotation preflight writes nothing until the mapping, the key, the cipher
+  and the credentials pass: a stale header copy is repaired only after.
+- In FIPS mode, `ResumeReencrypt` refuses a recorded destination cipher a fresh
+  rotation refuses, such as `aes-cbc-essiv:sha256`.
+- Live-table reads ask the kernel to wipe its ioctl buffer (`DM_SECURE_DATA_FLAG`).
 - An interruption during online initialization no longer leaves orphan
   keyslots: the new-key keyslots are written by the reencryption's own init
   header write.
