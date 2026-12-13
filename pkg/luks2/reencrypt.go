@@ -811,10 +811,10 @@ func reencryptAlignedSize(size uint64, old, new reencryptSide) uint64 {
 }
 
 // reencryptChecksumBlockAtomic refuses a checksum run whose block the device
-// does not write atomically. Checksum recovery reads a block whose checksum
-// no longer matches the old ciphertext as wholly new; a power cut that tears
-// the block leaves old and new sectors in it, and recovery would commit it
-// corrupted.
+// does not write atomically. Recovery confirms a torn checksum block only
+// where it tore at encryption-sector boundaries (recoverChecksumBlock); a
+// sector torn inside matches no mix of old and new and leaves the volume
+// stuck in reencryption, so a fresh run is not started over one.
 func reencryptChecksumBlockAtomic(dev *keyslotDevice, block uint64) error {
 	unit, err := dev.sys.atomicWriteUnit(dev.file)
 	if err != nil {
@@ -908,15 +908,6 @@ func loadReencryptRunner(dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, 
 	}
 	if r.block == 0 {
 		r.block = alignment
-	}
-	if r.resilience == header.ReencryptResilienceChecksum {
-		// The recorded block may come from an earlier release or from
-		// cryptsetup: it is checked against this device before recovery
-		// reads a mismatching block as wholly new, which a torn write
-		// would make it only in part.
-		if err := reencryptChecksumBlockAtomic(dev, r.block); err != nil {
-			return nil, err
-		}
 	}
 	zone = min(zone, reencryptMaxHotzoneLength)
 	if opts.maxHotzone != 0 {
@@ -1055,10 +1046,10 @@ func (r *reencryptRunner) step(ctx context.Context, offset, length uint64) error
 	return r.checkpoint(ctx, offset+length, 0, "write the post-zone header")
 }
 
-// recoverZone is reencrypt_recover_segment for checksum resilience: a block
-// whose on-disk bytes still hash to the stored checksum is old ciphertext,
-// any other block is already new; both are brought to plaintext and the zone
-// is written again under the new key.
+// recoverZone is reencrypt_recover_segment for checksum resilience: each
+// block is brought to plaintext as recoverChecksumBlock confirms it (old, new
+// or torn between the two at a sector boundary), and only once every block is
+// confirmed is the zone written again under the new key.
 func (r *reencryptRunner) recoverZone(ctx context.Context, zone header.ReencryptRange) error {
 	if zone.Length == 0 || zone.Length%r.block != 0 {
 		return &errs.Error{Kind: ErrInvalidHeader, Detail: "the hot zone is not a whole number of checksum blocks"}
@@ -1091,17 +1082,12 @@ func (r *reencryptRunner) recoverZone(ctx context.Context, zone header.Reencrypt
 	if err != nil {
 		return err
 	}
+	// Every block is resolved before anything is written: a block that is
+	// neither confirmed old, confirmed new nor confirmed a tear of the two
+	// leaves the volume as it is.
 	for i := uint64(0); i < zone.Length/r.block; i++ {
-		block := buf[i*r.block : (i+1)*r.block]
-		h := r.sum()
-		h.Write(block)
 		rel := zone.Offset + i*r.block
-		if bytes.Equal(h.Sum(nil), stored[i*hashSize:(i+1)*hashSize]) {
-			err = r.old.crypt(r.oldKey, block, rel, true)
-		} else {
-			err = r.new.crypt(r.newKey, block, rel, true)
-		}
-		if err != nil {
+		if err := r.recoverChecksumBlock(buf[i*r.block:(i+1)*r.block], rel, stored[i*hashSize:(i+1)*hashSize]); err != nil {
 			return err
 		}
 	}
@@ -1109,6 +1095,96 @@ func (r *reencryptRunner) recoverZone(ctx context.Context, zone header.Reencrypt
 		return err
 	}
 	return r.writeData(ctx, zone.Offset, buf, "write the recovered hot zone")
+}
+
+// reencryptMaxTornUnits bounds the encryption sectors per checksum block
+// whose every old/new mix recovery tries: 2^16 candidates for the one block
+// a crash can tear. A block of more sectors is still confirmed wholly old or
+// wholly new, and refused when it is neither.
+const reencryptMaxTornUnits = 16
+
+// recoverChecksumBlock brings one hot-zone checksum block to plaintext in
+// place. The stored checksum is that of the block's old ciphertext, so the
+// block is accepted only when the checksum confirms what it holds: as it is
+// (old ciphertext), or with the encryption sectors read as new ciphertext
+// turned back into old ciphertext (a block wholly rewritten, or one a crash
+// tore at a sector boundary on a device that writes less than a block at a
+// time). cryptsetup's reencrypt_recover_segment reads every mismatching block
+// as wholly new, which commits a torn block corrupted; this reads a sector as
+// new only where the checksum proves it, and refuses a block nothing proves.
+func (r *reencryptRunner) recoverChecksumBlock(block []byte, rel uint64, want []byte) error {
+	matches := func(b []byte) bool {
+		h := r.sum()
+		h.Write(b)
+		return bytes.Equal(h.Sum(nil), want)
+	}
+	if matches(block) {
+		return r.old.crypt(r.oldKey, block, rel, true)
+	}
+	size := uint64(len(block))
+	unit := max(r.old.sectorBytes, r.new.sectorBytes)
+	if unit == 0 || unit > size || size%unit != 0 {
+		unit = size
+	}
+	n := size / unit
+	// newPlain holds each sector decrypted as new ciphertext, asOld the
+	// same sector encrypted again as the old ciphertext it replaced.
+	newPlain := bytes.Clone(block)
+	if err := r.new.crypt(r.newKey, newPlain, rel, true); err != nil {
+		return err
+	}
+	asOld := bytes.Clone(newPlain)
+	if err := r.old.crypt(r.oldKey, asOld, rel, false); err != nil {
+		return err
+	}
+	candidate := make([]byte, size)
+	compose := func(mask uint64) {
+		for j := uint64(0); j < n; j++ {
+			src := block
+			if mask&(1<<j) != 0 {
+				src = asOld
+			}
+			copy(candidate[j*unit:(j+1)*unit], src[j*unit:(j+1)*unit])
+		}
+	}
+	found, ok := uint64(0), false
+	if n >= 64 {
+		// Only the wholly new block can be tried.
+		if matches(asOld) {
+			copy(block, newPlain)
+			return nil
+		}
+	} else {
+		all := uint64(1)<<n - 1
+		masks := []uint64{all}
+		if n <= reencryptMaxTornUnits {
+			for m := uint64(1); m < all; m++ {
+				masks = append(masks, m)
+			}
+		}
+		for _, m := range masks {
+			compose(m)
+			if matches(candidate) {
+				found, ok = m, true
+				break
+			}
+		}
+	}
+	if !ok {
+		return &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
+			"the hot zone block at data byte %d matches its checksum neither as old ciphertext, as new ciphertext nor as a sector-wise mix of the two; the volume is left as it is", rel)}
+	}
+	// The sectors still old are decrypted with the old key; the rest are
+	// the new-key plaintext already in newPlain.
+	if err := r.old.crypt(r.oldKey, block, rel, true); err != nil {
+		return err
+	}
+	for j := uint64(0); j < n; j++ {
+		if found&(1<<j) != 0 {
+			copy(block[j*unit:(j+1)*unit], newPlain[j*unit:(j+1)*unit])
+		}
+	}
+	return nil
 }
 
 // recoverJournal is the journal case of reencrypt_recover_segment: the area

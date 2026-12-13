@@ -467,11 +467,6 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	if err := reencryptFIPSCipher(v.sys.fipsMode(), segmentEncryption(m, state.BackupFinal)); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	if state.Keyslot.Resilience == ReencryptResilienceChecksum && state.Keyslot.SectorSize != 0 {
-		if err := reencryptChecksumBlockAtomic(dev, uint64(state.Keyslot.SectorSize)); err != nil {
-			return nil, errAt(op, v.path, err)
-		}
-	}
 	if p.Mapping != "" {
 		if err := checkLiveTarget(ctx, dev, hdr, m, state.BackupPrevious, state.BackupFinal, state.Keyslot.Resilience, p.Mapping, true); err != nil {
 			return nil, errAt(op, v.path, err)
