@@ -174,19 +174,19 @@ func checkLiveDevice(name string, t reencryptlive.Target) error {
 // verify checks that the mapping's name still resolves to the device and
 // UUID it had when it was opened, so a mapping removed and re-created under
 // the same name during the run is never suspended or reloaded.
-func (m *liveMapping) verify() error {
+func (m *liveMapping) verify() (*devmapper.DeviceInfo, error) {
 	info, err := sys.infoByName(m.name)
 	if err != nil {
 		if dmpkg.IsNoSuchDevice(err) {
-			return &errs.Error{Kind: ErrNotActive, Detail: fmt.Sprintf("the mapping %q went away during the rotation", m.name), Err: err}
+			return nil, &errs.Error{Kind: ErrNotActive, Detail: fmt.Sprintf("the mapping %q went away during the rotation", m.name), Err: err}
 		}
-		return &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "inspect the mapping", Err: err}
+		return nil, &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "inspect the mapping", Err: err}
 	}
 	if info.UUID != m.uuid || info.DevNo != m.devNo {
-		return &errs.Error{Kind: ErrDeviceChanged,
+		return nil, &errs.Error{Kind: ErrDeviceChanged,
 			Detail: fmt.Sprintf("the mapping %q is no longer the device the rotation opened", m.name)}
 	}
-	return nil
+	return info, nil
 }
 
 // Suspend suspends the mapping, after checking it is still the device the
@@ -196,20 +196,30 @@ func (m *liveMapping) Suspend(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return errs.At(pkgName, op, "", err)
 	}
-	if err := m.verify(); err != nil {
+	before, err := m.verify()
+	if err != nil {
 		return errs.At(pkgName, op, "", err)
 	}
+	// A mapping found suspended was left so by an interrupted run, over a
+	// zone that may be partly rewritten: only the run's recovery may
+	// resume it, under the table recovery establishes.
+	wasSuspended := before.Flags&unix.DM_SUSPEND_FLAG != 0
 	if err := sys.suspend(m.name); err != nil {
 		return errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "suspend the mapping", Err: err})
 	}
 	// With the mapping's I/O stopped, the device must still have it as its
 	// sole holder and the live table must still map the segment as opened:
 	// a mapping stacked since the last zone would write old-key ciphertext
-	// over the zone this run is about to rewrite. Nothing is written yet, so
-	// a refusal resumes the mapping as it was.
+	// over the zone this run is about to rewrite. When this call suspended
+	// the mapping, nothing is written yet and a refusal resumes it as it
+	// was; a mapping an interrupted run left suspended stays suspended, so
+	// no queued write reaches a zone whose recovery has not run.
 	info := &devmapper.DeviceInfo{DevNo: m.devNo}
 	t := layoutTarget(m.layout)
 	if err := errors.Join(checkLiveDevice(m.name, t), checkSoleHolder(m.name, info, t)); err != nil {
+		if wasSuspended {
+			return errs.At(pkgName, op, "", fmt.Errorf("%w (the mapping %q stays suspended: an interrupted run left it so)", err, m.name))
+		}
 		if rerr := sys.resume(m.name); rerr != nil {
 			err = errors.Join(err, &errs.Error{Kind: dmKind(rerr, errs.ErrIO), Detail: "resume the mapping after the refusal", Err: rerr})
 		}
@@ -225,7 +235,7 @@ func (m *liveMapping) Suspend(ctx context.Context) error {
 // offset continues the segment's sector numbering.
 func (m *liveMapping) Reload(ctx context.Context, done uint64) error {
 	const op = "Reencrypt"
-	if err := m.verify(); err != nil {
+	if _, err := m.verify(); err != nil {
 		return errs.At(pkgName, op, "", err)
 	}
 	tables, err := m.load(ctx, min(done, m.layout.Length))
