@@ -472,18 +472,34 @@ func reencryptStart(ctx context.Context, dev *keyslotDevice, oldKey, newKey encl
 	// cryptsetup's reencrypt init does (src/utils_reencrypt.c
 	// init_passphrase/_add_new_keyslot via crypt_keyslot_add_by_key with
 	// CRYPT_VOLUME_KEY_NO_SEGMENT). Token assignments follow their keyslot.
+	// The slots are staged, not committed one by one: the init header below
+	// names them together with the reencryption record, so an interruption
+	// before it leaves the volume as it was, with no keyslot of a key no
+	// segment uses.
+	var staged []string
+	unstage := func(cause error) error {
+		var werr error
+		for _, id := range staged {
+			werr = errors.Join(werr, unstageKeyslot(ctx, dev, hdr, m, id))
+		}
+		delete(m.Digests, newID)
+		if werr != nil {
+			return &errs.Error{Kind: errs.KindOf(werr, errs.ErrIO), Detail: "the staged new-key keyslots could not all be wiped; their areas are named by no keyslot",
+				Err: errors.Join(cause, werr)}
+		}
+		return cause
+	}
 	for _, rb := range rebind {
 		old := m.Keyslots[rb.slot]
 		if old == nil {
-			delete(m.Digests, newID)
-			return &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf("keyslot %s does not exist", rb.slot)}
+			return unstage(&errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf("keyslot %s does not exist", rb.slot)})
 		}
-		slot, err := addKeyslotWithMasterKeyAndPriority(ctx, dev, hdr, m, newKey, rb.pass, rebindKeyOptions(old.KDF), callerSuppliedCredential, old.Priority)
+		slot, err := stageKeyslotWithMasterKey(ctx, dev, hdr, m, newKey, rb.pass, rebindKeyOptions(old.KDF), callerSuppliedCredential, old.Priority)
 		if err != nil {
-			delete(m.Digests, newID)
-			return err
+			return unstage(err)
 		}
 		newSlot := strconv.Itoa(slot)
+		staged = append(staged, newSlot)
 		for _, tok := range m.Tokens {
 			if tok != nil && slices.Contains(tok.Keyslots, rb.slot) && !slices.Contains(tok.Keyslots, newSlot) {
 				tok.Keyslots = append(tok.Keyslots, newSlot)
@@ -501,22 +517,22 @@ func reencryptStart(ctx context.Context, dev *keyslotDevice, oldKey, newKey encl
 	out, err := header.ReencryptInit(m, p)
 	m.Digests[newID] = newDigest
 	if err != nil {
-		return err
+		return unstage(err)
 	}
 
 	// LUKS2_keyslot_reencrypt_digest_create over the init metadata.
 	state, _, err := out.ReencryptState()
 	if err != nil {
-		return err
+		return unstage(err)
 	}
 	data, err := reencryptVerificationData(out, state, oldKey, newKey)
 	if err != nil {
-		return err
+		return unstage(err)
 	}
 	defer custody.Release(data)
 	vkdf, vvalue, err := createDigest(data, hashAlgo, dev.sys)
 	if err != nil {
-		return err
+		return unstage(err)
 	}
 	vd := out.Digests[verID]
 	vd.Type, vd.Hash, vd.Iterations, vd.Salt, vd.Digest = vkdf.Type, vkdf.Hash, *vkdf.Iterations, vkdf.Salt, vvalue
