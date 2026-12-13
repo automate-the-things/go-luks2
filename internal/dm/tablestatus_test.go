@@ -264,6 +264,28 @@ func TestTableDevicesRefusesABadName(t *testing.T) {
 	}
 }
 
+// TestReadInactiveTableRefusesABadName covers the inactive-slot query the
+// online rotation's resume uses: a name the dm ioctl cannot carry is refused
+// before any request is built or issued.
+func TestReadInactiveTableRefusesABadName(t *testing.T) {
+	for _, name := range []string{strings.Repeat("n", 128), "a\x00b"} {
+		if _, err := ReadInactiveTable(name); !errors.Is(err, ErrNameTooLong) {
+			t.Fatalf("ReadInactiveTable(%q) = %v, want ErrNameTooLong", name, err)
+		}
+	}
+}
+
+// TestLoadIntegrityTableRefusesABadRequest checks that an invalid name or a
+// zero-length table is refused before any ioctl is issued.
+func TestLoadIntegrityTableRefusesABadRequest(t *testing.T) {
+	if err := LoadIntegrityTable(strings.Repeat("n", 128), IntegrityTable{Length: 8}); !errors.Is(err, ErrNameTooLong) {
+		t.Fatalf("LoadIntegrityTable with an oversized name = %v, want ErrNameTooLong", err)
+	}
+	if err := LoadIntegrityTable("x", IntegrityTable{}); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("LoadIntegrityTable with a zero length = %v, want ErrInvalidArgument", err)
+	}
+}
+
 // TestProtectedBufferIsLockedAndReleased: the DM_TABLE_STATUS reply buffer
 // is a locked, writable mapping of the asked size outside the Go heap, and
 // release zeroes and unmaps it.
