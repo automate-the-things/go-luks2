@@ -12,6 +12,8 @@ flag	addkey	--iter-time	string
 flag	addkey	--pbkdf-force-iterations	string	
 flag	addkey	--pbkdf-memory	string	
 flag	addkey	--pbkdf-parallel	string	
+flag	addkey	--keyslot-cipher	string	
+flag	addkey	--keyslot-key-size	string	
 verb	changekey
 flag	changekey	--key-file	string	
 flag	changekey	--new-key-file	string	
@@ -30,6 +32,8 @@ flag	create	--iter-time	string
 flag	create	--pbkdf-force-iterations	string	
 flag	create	--pbkdf-memory	string	
 flag	create	--pbkdf-parallel	string	
+flag	create	--keyslot-cipher	string	
+flag	create	--keyslot-key-size	string	
 flag	create	--batch-mode	bool	
 flag	create	--yes	bool	
 flag	create	--force	bool	

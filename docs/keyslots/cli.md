@@ -55,6 +55,12 @@ an Argon2 keyslot takes the cost of the volume's first Argon2 keyslot. SHA-1
 is refused, as is any option that does not apply to the chosen KDF, before any
 prompt.
 
+`--keyslot-cipher` and `--keyslot-key-size` choose the new keyslot's area
+cipher, as `cryptsetup luksAddKey` takes them
+([volumes/cli.md](../volumes/cli.md#keyslot-cipher-options)). With neither
+given, the new keyslot is `aes-xts-plain64`, whatever the volume's other
+keyslots use.
+
 ```bash
 sudo luks2 addkey --key-file current.key --new-key-file next.key /dev/sdb1
 sudo luks2 addkey --slot 5 --pbkdf pbkdf2 --hash sha512 --iter-time 1000 /dev/sdb1
