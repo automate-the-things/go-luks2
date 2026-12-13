@@ -455,7 +455,7 @@ func TestReencryptOnlineChecksTheRunsTarget(t *testing.T) {
 		t.Fatalf("Reencrypt online: %v", err)
 	}
 	defer nk.Destroy()
-	want := reencryptlive.Target{Major: live.layout.Major, Minor: live.layout.Minor, Length: live.layout.Length}
+	want := reencryptlive.Target{Major: live.layout.Major, Minor: live.layout.Minor, Offset: live.layout.Offset, Length: live.layout.Length}
 	if len(live.checked) != 1 || live.checked[0] != want {
 		t.Fatalf("checker targets %+v, want one %+v", live.checked, want)
 	}
