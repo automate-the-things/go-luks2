@@ -249,7 +249,7 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if p.Mapping != "" {
 		// The rotation keeps the sector size, so the one segment is both
 		// sides of the run's target.
-		if err := checkLiveTarget(ctx, dev, hdr, m, segID, segID, resilience, p.Mapping); err != nil {
+		if err := checkLiveTarget(ctx, dev, hdr, m, segID, segID, resilience, p.Mapping, false); err != nil {
 			return nil, errAt(op, v.path, err)
 		}
 	}
@@ -473,7 +473,7 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 		}
 	}
 	if p.Mapping != "" {
-		if err := checkLiveTarget(ctx, dev, hdr, m, state.BackupPrevious, state.BackupFinal, state.Keyslot.Resilience, p.Mapping); err != nil {
+		if err := checkLiveTarget(ctx, dev, hdr, m, state.BackupPrevious, state.BackupFinal, state.Keyslot.Resilience, p.Mapping, true); err != nil {
 			return nil, errAt(op, v.path, err)
 		}
 	}

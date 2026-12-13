@@ -734,8 +734,10 @@ func (r *reencryptRunner) openLive(ctx context.Context, name string) (reencryptl
 // online run claims no device exclusively, so a mistyped mapping name,
 // another volume's mapping or a missing driver must be refused while the
 // header is still as it was. prevID and finalID are the segments under the
-// old and the new key; the target length is the one openLive maps.
-func checkLiveTarget(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, m *header.Metadata, prevID, finalID, resilience, name string) error {
+// old and the new key; the target length is the one openLive maps. resume
+// marks the recovery of an interrupted run, the only check that accepts a
+// suspended mapping.
+func checkLiveTarget(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, m *header.Metadata, prevID, finalID, resilience, name string, resume bool) error {
 	if resilience == header.ReencryptResilienceNone {
 		// With none no hot-zone record is written before the zone is
 		// overwritten, so a crash inside the zone of a mounted volume
@@ -790,7 +792,7 @@ func checkLiveTarget(ctx context.Context, dev *keyslotDevice, hdr *header.Binary
 	}
 	err = reencryptlive.Check(ctx, name, trimmedField(hdr.UUID[:]), reencryptlive.Target{
 		Major: major, Minor: minor, Offset: final.offset, Length: reencryptAlignedSize(size, prev, final),
-		Old: oldCrypt, New: newCrypt, Flags: flags})
+		Old: oldCrypt, New: newCrypt, Flags: flags, Resume: resume})
 	if errors.Is(err, reencryptlive.ErrNoDriver) {
 		return reencryptUnsupported("online reencryption without pkg/dmcrypt linked in")
 	}

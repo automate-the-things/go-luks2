@@ -809,6 +809,30 @@ func TestResumeReencryptOnlineRefusedMappingLeavesTheHeader(t *testing.T) {
 	}
 }
 
+// TestReencryptOnlineCheckTellsAFreshStartFromARecovery: a fresh Reencrypt
+// asks the checker with Resume unset, so a suspended mapping is refused
+// before the init write; ResumeReencrypt asks with Resume set.
+func TestReencryptOnlineCheckTellsAFreshStartFromARecovery(t *testing.T) {
+	f := rotFixture(t, 512)
+	live := &fakeLive{}
+	live.install(t)
+	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	live.suspendErr = errors.New("suspend refused")
+	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); err == nil {
+		t.Fatal("Reencrypt with a failing suspend succeeded")
+	}
+	live.suspendErr = nil
+	v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
+	nk, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"})
+	if err != nil {
+		t.Fatalf("ResumeReencrypt: %v", err)
+	}
+	nk.Destroy()
+	if len(live.checked) != 2 || live.checked[0].Resume || !live.checked[1].Resume {
+		t.Fatalf("checked targets %+v, want a fresh start then a recovery", live.checked)
+	}
+}
+
 // An online run needs a block device: a file that is not one is refused.
 func TestReencryptOnlineNeedsABlockDevice(t *testing.T) {
 	f := rotFixture(t, 512)

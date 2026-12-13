@@ -66,8 +66,18 @@ func joinAnonymousSessionRing() error {
 // on the mapping, without a key, so a caller can refuse before it changes
 // the header.
 func checkLive(_ context.Context, name, headerUUID string, t reencryptlive.Target) error {
-	_, err := inspectLive(name, headerUUID, t)
-	return err
+	info, err := inspectLive(name, headerUUID, t)
+	if err != nil {
+		return err
+	}
+	// Only the recovery of an interrupted run may find the mapping
+	// suspended: on a fresh start the suspension is an administrator's,
+	// and the run's first reload would release its queued I/O.
+	if !t.Resume && info.Flags&unix.DM_SUSPEND_FLAG != 0 {
+		return errs.At(pkgName, "Reencrypt", "", &errs.Error{Kind: ErrBusy,
+			Detail: fmt.Sprintf("the mapping %q is suspended and no rotation was interrupted: resume it before a rotation starts", name)})
+	}
+	return nil
 }
 
 // openLive is the reencryptlive driver: it checks the mapping as checkLive
@@ -138,6 +148,9 @@ func inspectLive(name, headerUUID string, t reencryptlive.Target) (*devmapper.De
 		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: errs.ErrInvalidArgument,
 			Detail: fmt.Sprintf("the mapping %q is not this volume's: its device-mapper UUID is %q", name, info.UUID)})
 	}
+	if err := checkNoPendingTable(name, info); err != nil {
+		return nil, errs.At(pkgName, op, "", err)
+	}
 	if err := checkLiveDevice(name, t); err != nil {
 		return nil, errs.At(pkgName, op, "", err)
 	}
@@ -149,6 +162,19 @@ func inspectLive(name, headerUUID string, t reencryptlive.Target) (*devmapper.De
 
 // checkSoleHolder requires the mapping to be the only device stacked on
 // t's device.
+// checkNoPendingTable refuses a mapping with a table loaded in its inactive
+// slot. Under the device-mapper ABI a resume promotes the inactive table and
+// destroys the live one, so any resume this driver issued would put another
+// party's pending reload into effect: a rotation never takes ownership of,
+// nor resumes, a mapping whose next table it did not load.
+func checkNoPendingTable(name string, info *devmapper.DeviceInfo) error {
+	if info.Flags&unix.DM_INACTIVE_PRESENT_FLAG != 0 {
+		return &errs.Error{Kind: ErrBusy,
+			Detail: fmt.Sprintf("the mapping %q has a table pending in its inactive slot: a resume would activate it", name)}
+	}
+	return nil
+}
+
 func checkSoleHolder(name string, info *devmapper.DeviceInfo, t reencryptlive.Target) error {
 	holders, err := sys.holders(t.Major, t.Minor)
 	if err != nil {
@@ -263,6 +289,9 @@ func (m *liveMapping) Suspend(ctx context.Context) error {
 	// zone that may be partly rewritten: only the run's recovery may
 	// resume it, under the table recovery establishes.
 	wasSuspended := before.Flags&unix.DM_SUSPEND_FLAG != 0
+	if err := checkNoPendingTable(m.name, before); err != nil {
+		return errs.At(pkgName, op, "", err)
+	}
 	if err := sys.suspendDev(m.devNo); err != nil {
 		return errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "suspend the mapping", Err: err})
 	}
@@ -279,6 +308,17 @@ func (m *liveMapping) Suspend(ctx context.Context) error {
 		if wasSuspended {
 			return errs.At(pkgName, op, "", &errs.Error{Kind: errs.KindOf(err, errs.ErrIO),
 				Detail: fmt.Sprintf("the mapping %q stays suspended: an interrupted run left it so", m.name), Err: err})
+		}
+		// A resume activates whatever table sits in the inactive slot: one
+		// loaded since the check above stays pending, and the mapping stays
+		// suspended, rather than taking effect on the refused mapping.
+		now, verr := m.verify()
+		if verr == nil {
+			verr = checkNoPendingTable(m.name, now)
+		}
+		if verr != nil {
+			return errs.At(pkgName, op, "", &errs.Error{Kind: errs.KindOf(verr, errs.ErrIO),
+				Detail: fmt.Sprintf("the mapping %q stays suspended: no resume activates a table this rotation did not load", m.name), Err: errors.Join(err, verr)})
 		}
 		if rerr := sys.resumeDev(m.devNo); rerr != nil {
 			err = errors.Join(err, &errs.Error{Kind: dmKind(rerr, errs.ErrIO), Detail: "resume the mapping after the refusal", Err: rerr})

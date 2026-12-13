@@ -463,6 +463,85 @@ func TestOnlineRotationKeepsAnInterruptedRunSuspended(t *testing.T) {
 	}
 }
 
+// TestOnlineRotationRefusesAPresuspendedMappingOnAFreshStart: a fresh start
+// refuses a mapping an administrator suspended, before the header changes;
+// the recovery of an interrupted run accepts it.
+func TestOnlineRotationRefusesAPresuspendedMappingOnAFreshStart(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	f.infoFlags = map[string]uint32{"vol": unix.DM_SUSPEND_FLAG}
+	fresh := layoutTarget(liveLayout(t))
+	if err := checkLive(ctx, "vol", liveHeaderUUID, fresh); !errors.Is(err, ErrBusy) {
+		t.Fatalf("checkLive of a suspended mapping on a fresh start: %v, want ErrBusy", err)
+	}
+	recovery := fresh
+	recovery.Resume = true
+	if err := checkLive(ctx, "vol", liveHeaderUUID, recovery); err != nil {
+		t.Fatalf("checkLive of a suspended mapping on a recovery: %v", err)
+	}
+	f.infoFlags = nil
+	if err := checkLive(ctx, "vol", liveHeaderUUID, fresh); err != nil {
+		t.Fatalf("checkLive of an active mapping on a fresh start: %v", err)
+	}
+	if len(f.suspended) != 0 || len(f.resumed) != 0 {
+		t.Fatalf("the checker suspended %v and resumed %v", f.suspended, f.resumed)
+	}
+}
+
+// TestOnlineRotationRefusesAPendingInactiveTable: a mapping with a table in
+// its inactive slot is refused before the rotation takes it (a resume would
+// activate that table), and Suspend neither suspends nor resumes it.
+func TestOnlineRotationRefusesAPendingInactiveTable(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	f.infoFlags = map[string]uint32{"vol": unix.DM_INACTIVE_PRESENT_FLAG}
+	if err := checkLive(ctx, "vol", liveHeaderUUID, layoutTarget(liveLayout(t))); !errors.Is(err, ErrBusy) {
+		t.Fatalf("checkLive with a pending table: %v, want ErrBusy", err)
+	}
+	if _, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t)); !errors.Is(err, ErrBusy) {
+		t.Fatalf("openLive with a pending table: %v, want ErrBusy", err)
+	}
+	f.infoFlags = nil
+	m, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t))
+	if err != nil {
+		t.Fatalf("openLive: %v", err)
+	}
+	f.infoFlags = map[string]uint32{"vol": unix.DM_INACTIVE_PRESENT_FLAG}
+	if err := m.Suspend(ctx); !errors.Is(err, ErrBusy) {
+		t.Fatalf("Suspend with a pending table: %v, want ErrBusy", err)
+	}
+	if len(f.suspended) != 0 || len(f.resumed) != 0 {
+		t.Fatalf("Suspend with a pending table suspended %v and resumed %v", f.suspended, f.resumed)
+	}
+}
+
+// TestOnlineRotationRefusalNeverActivatesATableLoadedMeanwhile: a table an
+// administrator loads while this call holds the mapping suspended stays
+// pending when the check after suspend refuses: the mapping is not resumed,
+// as a resume would put that table into effect.
+func TestOnlineRotationRefusalNeverActivatesATableLoadedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	m, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t))
+	if err != nil {
+		t.Fatalf("openLive: %v", err)
+	}
+	prev := sys.suspendDev
+	t.Cleanup(func() { sys.suspendDev = prev })
+	sys.suspendDev = func(devNo uint64) error {
+		f.infoFlags = map[string]uint32{"vol": unix.DM_SUSPEND_FLAG | unix.DM_INACTIVE_PRESENT_FLAG}
+		return prev(devNo)
+	}
+	f.holdersErr = errors.New("lookup failed")
+	err = m.Suspend(ctx)
+	if !errors.Is(err, f.holdersErr) || !errors.Is(err, ErrBusy) {
+		t.Fatalf("Suspend refused with a table loaded meanwhile: %v, want the lookup error and ErrBusy", err)
+	}
+	if len(f.resumed) != 0 {
+		t.Fatalf("resumed %v, activating a table the rotation did not load", f.resumed)
+	}
+}
+
 // TestOnlineRotationRefusesAnotherCryptConfiguration: a live table over the
 // right extents but with another cipher, IV offset or option set is refused
 // before the first reload would replace it; a table already split between
