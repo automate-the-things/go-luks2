@@ -686,8 +686,10 @@ func TestOnlineRotationRecoveryRefusesAForeignPendingTable(t *testing.T) {
 		"foreign key": func(lt *dmpkg.LiveTable) {
 			lt.Targets[0].KeyRef = ":64:logon:" + keyringpkg.Description("CRYPT-OTHER-new")
 		},
-		"inline key":   func(lt *dmpkg.LiveTable) { lt.Targets[1].KeyRef = "" },
-		"swapped keys": func(lt *dmpkg.LiveTable) { lt.Targets[0].KeyRef, lt.Targets[1].KeyRef = lt.Targets[1].KeyRef, lt.Targets[0].KeyRef },
+		"inline key": func(lt *dmpkg.LiveTable) { lt.Targets[1].KeyRef = "" },
+		"swapped keys": func(lt *dmpkg.LiveTable) {
+			lt.Targets[0].KeyRef, lt.Targets[1].KeyRef = lt.Targets[1].KeyRef, lt.Targets[0].KeyRef
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _ := liveFakes(t, "vol")
