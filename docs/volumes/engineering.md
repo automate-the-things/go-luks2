@@ -818,7 +818,38 @@ key. The whole zone is then written under the new key and the post-zone
 header follows. A crash before write 2 leaves the previous checkpoint, whose
 zone is redone from the start; a crash after write 4 leaves the next one.
 The tests crash before each of the four writes at the first, a middle and the
-last zone, and once with a zone half old and half new.
+last zone, and once with a zone half old and half new. A checksum block
+smaller than an encryption sector is never decrypted alone: an XTS sector is
+one tweak, so the zone is resolved a sector at a time, and every block
+checksum inside the sector must confirm it (old, new, or a mix torn at
+sector boundaries).
+
+**Resilience change on resume.** A checksum run imported from another tool
+is resumed on a device that may not write an encryption sector atomically
+(no write path here guarantees one; `atomicWriteUnit` reports 0). Before its
+next zone write, at a checkpoint with no hot zone, such a run is moved to
+journal resilience: the reencrypt keyslot is rewritten over the same area
+(`header.ReencryptWithResilience`) and the verification digest recreated
+over it, as cryptsetup does when a resume changes the resilience. A hot zone
+found on resume is still recovered from its checksums first; that recovery
+write is cryptsetup's own, and a second area would be needed to protect it,
+since a journal written there would overwrite the stored checksums.
+
+**Checkpoint size.** Start and resume encode the largest checkpoint the run
+can still write (a hot zone between a done and an old part, past the data
+already done) and refuse a run whose header JSON area cannot hold it, before
+the init header or any suspension. The hot-zone header is encoded before the
+run marks the mapping touched, so an encode failure reloads the old table.
+A completed fixed-length segment shorter than the data is `ErrInvalidHeader`.
+Recorded progress is validated before a stale header copy is repaired.
+
+**Pending tables.** A recovery discards a pending table only on a mapping
+the run left suspended, when every target carries the run's keyring key
+reference (`:<size>:logon:` and the description of the mapping UUID plus
+`-new` or `-old`) and the table splits at the boundary the header records.
+Each reload re-reads the pending table by name right before its resume: a
+table another manager loaded, a cleared slot or a renamed mapping is
+`ErrBusy`/`ErrDeviceChanged`, and the mapping stays suspended.
 
 **Finish** (`reencrypt_teardown_ok`). The final header holds the single new
 segment, the new digest bound to it, and no backup segments, reencrypt
