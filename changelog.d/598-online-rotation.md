@@ -14,8 +14,12 @@
 - The default resilience is journal: a logical sector size does not establish
   that a block is written untorn across a power loss, and journal recovery does
   not depend on it. Checksum resilience is used only when asked for and the
-  encryption sector is no larger than the device's logical sector; a resumed
-  checksum run is checked the same way, before recovery or any write.
+  encryption sector is no larger than the device's logical sector.
+- A resumed checksum run, including one cryptsetup started with 4096-byte
+  checksum blocks over 512-byte sectors, recovers its hot zone block by block:
+  a block is accepted only as its checksum confirms it, as old ciphertext, as
+  new ciphertext, or as a mix of the two torn at encryption-sector boundaries.
+  A block nothing confirms is refused before any write.
 - Online rotation refuses: a live table whose cipher, IV offset, sector size or
   options a reload would not reproduce (such as `allow_discards` it would drop);
   a short read of a live zone, which is never checkpointed; a header that
