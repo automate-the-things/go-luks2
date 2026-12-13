@@ -306,6 +306,53 @@ func TestReencryptOnlineRefusesResilienceNone(t *testing.T) {
 	}
 }
 
+
+// Online rotation refuses a volume whose data segment carries integrity,
+// with ErrUnsupported, before any header write, driver open or table load:
+// a sector rewrite would destroy the dm-integrity tags, and cryptsetup does
+// not reencrypt integrity segments either.
+func TestReencryptOnlineRefusesIntegrity(t *testing.T) {
+	t.Run("start", func(t *testing.T) {
+		f := rotFixture(t, 512)
+		live := &fakeLive{}
+		live.install(t)
+		v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+		key := rotUnlock(t, v)
+		reencTestAddIntegrity(t, f.path)
+		before := readFileBytes(t, f.path)
+		v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
+		_, err := v2.Reencrypt(context.Background(), key, ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+		if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "integrity") {
+			t.Fatalf("Reencrypt online of an integrity segment = %v, want ErrUnsupported", err)
+		}
+		if !bytes.Equal(readFileBytes(t, f.path), before) || live.opened != 0 || len(live.calls) != 0 {
+			t.Fatal("a refused online rotation of an integrity segment changed the volume or touched the mapping")
+		}
+	})
+	t.Run("resume", func(t *testing.T) {
+		f := rotFixture(t, 512)
+		live := &fakeLive{}
+		live.install(t)
+		v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+		live.suspendErr = errors.New("suspend refused")
+		if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); err == nil {
+			t.Fatal("Reencrypt with a failing suspend succeeded")
+		}
+		live.suspendErr = nil
+		reencTestAddIntegrity(t, f.path)
+		before := readFileBytes(t, f.path)
+		opened, calls := live.opened, len(live.calls)
+		v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
+		_, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"})
+		if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "integrity") {
+			t.Fatalf("ResumeReencrypt online of an integrity segment = %v, want ErrUnsupported", err)
+		}
+		if !bytes.Equal(readFileBytes(t, f.path), before) || live.opened != opened || len(live.calls) != calls {
+			t.Fatal("a refused online resume of an integrity segment changed the volume or touched the mapping")
+		}
+	})
+}
+
 // A reload failure is reported, and no zone runs after it.
 func TestReencryptOnlineReloadFailure(t *testing.T) {
 	f := rotFixture(t, 512)
