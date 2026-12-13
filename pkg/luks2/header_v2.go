@@ -265,7 +265,10 @@ func readCurrentHeader(r io.ReaderAt) (*header.CurrentHeader, error) {
 }
 
 // repairHeaderCopies rewrites the stale copy from the current one at the same sequence id under the caller's exclusive lock, as one uncancellable write step.
-func repairHeaderCopies(d *keyslotDevice, cur *header.CurrentHeader) error {
+//
+// reencrypt authorizes the repair of a copy in reencryption; only the
+// runner passes it, after verifying the recorded state.
+func repairHeaderCopies(d *keyslotDevice, cur *header.CurrentHeader, reencrypt bool) error {
 	op := "repair the secondary LUKS2 header"
 	if cur.Offset != header.PrimaryHeaderOffset {
 		op = "repair the primary LUKS2 header"
@@ -279,7 +282,7 @@ func repairHeaderCopies(d *keyslotDevice, cur *header.CurrentHeader) error {
 	}
 
 	encode := header.EncodeMetadata
-	if _, in, err := cur.Metadata.ReencryptState(); err == nil && in {
+	if _, in, err := cur.Metadata.ReencryptState(); reencrypt && err == nil && in {
 		// A volume in reencryption carries the online-reencrypt requirement
 		// the plain encoder refuses; its copy is repaired as the run's own
 		// checkpoints write it, so a crash between the two copy writes of a
