@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # The production CLI image: the luks2 binary plus the cryptsetup tools it calls; the build toolchain stays out of the final layer.
 
-FROM golang:1.27.5 AS build
+FROM golang:1.27.4 AS build
 WORKDIR /app
 
 # The private module credential arrives as a BuildKit secret; without it the build resolves from whatever proxy is reachable.

@@ -2,9 +2,9 @@
 # The devcontainer image, the one image every CI stage runs in: base, tools (build-only), toolchain (build, test, lint, security, deps-check; the VS Code devcontainer) and integration (base plus source, no dev tools).
 # Tool versions come from tool-pins.env, which the Makefile includes too.
 
-# golang:1.27.5, by digest: a tag can be re-pointed, a digest cannot. Raise the
+# golang:1.27.4, by digest: a tag can be re-pointed, a digest cannot. Raise the
 # version and the digest together, with go.mod's go directive.
-ARG GO_IMAGE=golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
+ARG GO_IMAGE=golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d
 
 # ---- base ----
 FROM ${GO_IMAGE} AS base
