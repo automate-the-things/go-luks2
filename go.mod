@@ -1,6 +1,6 @@
 module github.com/jeremyhahn/go-luks2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/anatol/devmapper.go v0.0.0-20260315162726-c47dfb6cf674
