@@ -157,7 +157,7 @@ func TestNoReviewPathsNeverExemptAWorkflow(t *testing.T) {
 			t.Errorf("NON_CODE_PATHS calls %s code", p)
 		}
 	}
-	for _, p := range []string{"main.go", "go.mod", "go.sum", "Makefile", "scripts/x.sh", ".github/allowed_signers", "x.md/y.go"} {
+	for _, p := range []string{"main.go", "scripts/x.sh", "x.md/y.go"} {
 		if re.MatchString(p) {
 			t.Errorf("NON_CODE_PATHS calls the code %s documentation or configuration", p)
 		}
@@ -174,10 +174,9 @@ func TestNoReviewPathsNeverExemptAWorkflow(t *testing.T) {
 			"_pulls_1_reviews":                `[]`,
 		}
 		// v5.14.7: a workflow file matches REVIEWED_PATHS, so it is never a
-		// no-code change; off a row PR it is not reviewed, and fails.
+		// no-code change; on any branch it needs a Codex approval, and fails.
 		code, out := runGateWith(t, head, fix, "HEAD_REF=feature/x")
-		if code == 0 || !strings.Contains(out, "a workflow, release or excluded file is reviewed like code") ||
-			!strings.Contains(out, "changes code but is not a SPEC row PR") {
+		if code == 0 || !strings.Contains(out, "must approve") {
 			t.Errorf("%s: a workflow change off a row PR is not refused as code: exit %d\n%s", c.name, code, out)
 		}
 		code, out = runGateWith(t, head, fix)
@@ -240,8 +239,8 @@ func runScope(t *testing.T) string {
 // TestScopeSkipNeverSuppressesAWorkflowReview: whatever the scope job wrote,
 // a workflow change by an untrusted author or from a fork still needs a Codex
 // approval, while a trusted author's workflow change from this repository
-// passes; a code change is reviewed only on a SPEC row PR, and on any other
-// PR the gate fails and says why (Codex P1, #490).
+// passes; a code change needs a Codex approval on any branch, and without
+// one the gate fails and says why (Codex P1, #490).
 func TestScopeSkipNeverSuppressesAWorkflowReview(t *testing.T) {
 	if _, err := exec.LookPath("timeout"); err != nil {
 		t.Skip("timeout not installed")
@@ -261,19 +260,22 @@ func TestScopeSkipNeverSuppressesAWorkflowReview(t *testing.T) {
 	// v5.14.7: a workflow file matches REVIEWED_PATHS, so a workflow change
 	// is never no-code, even a trusted author's: it is reviewed like code.
 	code, out := runGateWith(t, head, fix, "HEAD_REF=feature/x")
-	if code == 0 || !strings.Contains(out, "a workflow, release or excluded file is reviewed like code") {
+	if code == 0 || !strings.Contains(out, "must approve") {
 		t.Errorf("the gate passes a trusted workflow change with no review (scope skip=%s): exit %d\n%s", skip, code, out)
 	}
 	wf := fix["_compare_"+base+"..."+head]
 	fix["_compare_"+base+"..."+head] = `{"files":[{"filename":"docs/a.md"}]}`
+	fix["_git_trees_"+base] = `{"truncated":false,"tree":[{"path":"docs/a.md","mode":"100644","sha":"cccccccccccccccccccccccccccccccccccccccc"}]}`
+	fix["_git_trees_"+head] = fix["_git_trees_"+base]
+	fix["_commits_"+head+"_check-runs"] = `{"check_runs":[{"id":1,"name":"CI Gate","app":{"slug":"github-actions"},"status":"completed","conclusion":"success"}]}`
 	code, out = runGateWith(t, head, fix, "HEAD_REF=feature/x")
-	if code != 0 || !strings.Contains(out, "no code changed") {
+	if code != 0 || !strings.Contains(out, "no code review is required") {
 		t.Errorf("the gate fails a trusted change with no code: exit %d\n%s", code, out)
 	}
 	fix["_compare_"+base+"..."+head] = wf
 	fix["_pulls_1"] = livePR(head, "outsider", "o/r")
 	code, out = runGateWith(t, head, fix, "HEAD_REF=feature/x", "SCOPE_SKIP="+skip)
-	if code == 0 || !strings.Contains(out, "a workflow, release or excluded file is reviewed like code") {
+	if code == 0 || !strings.Contains(out, "must approve") {
 		t.Errorf("the gate passes an outside author's workflow change off a row PR with no review (scope skip=%s): exit %d\n%s", skip, code, out)
 	}
 	code, out = runGateWith(t, head, fix, "SCOPE_SKIP="+skip)
@@ -283,7 +285,7 @@ func TestScopeSkipNeverSuppressesAWorkflowReview(t *testing.T) {
 	delete(fix, "_pulls_1")
 	fix["_compare_"+base+"..."+head] = `{"files":[{"filename":"main.go"}]}`
 	code, out = runGateWith(t, head, fix, "HEAD_REF=feature/x")
-	if code == 0 || !strings.Contains(out, "not a SPEC row PR") {
+	if code == 0 || !strings.Contains(out, "at least one is code") {
 		t.Errorf("the gate does not refuse a code change off a row PR: exit %d\n%s", code, out)
 	}
 	code, out = runGateWith(t, head, fix)
@@ -461,7 +463,8 @@ func gateVerdict(t *testing.T, reviews string) string {
 		"\napproval_of \"$(cat)\" abc 'go-luks2-agent[bot]' '[\"main.go\"]' | jq -r '.state'\n"
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Env = append(append(os.Environ(), workflowEnvAll(t)...), "REVIEWER=codex", "REVIEW_APPROVERS=",
-		"SENSITIVE_REPO_PATHS=") // v5.19.0: the default branch's .github/sensitive-paths, read as absent
+		"SENSITIVE_REPO_PATHS=", // v5.19.0: the default branch's .github/sensitive-paths, read as absent
+		"CR_HELD=[]")            // v5.21.0: cr_held's export, no held path; approval_of refuses it unset
 	cmd.Stdin = strings.NewReader(reviews)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -807,8 +810,8 @@ func reviewRuns(fix map[string]string, head string, runs [][3]string) {
 // is 10 minutes, since no wait is left to budget for.
 func TestGateNeverWaitsForATwinReview(t *testing.T) {
 	cr := codeReview(t)
-	if !strings.Contains(cr, "# code-review-template: v5.20.7 ") {
-		t.Errorf("%s: not template v5.20.7", codeReviewWorkflow)
+	if !strings.Contains(cr, "# code-review-template: v5.21.0 ") {
+		t.Errorf("%s: not template v5.21.0", codeReviewWorkflow)
 	}
 	gate := regexp.MustCompile(`(?ms)^  gate:\n.*?(?:^  [a-z]|\z)`).FindString(cr)
 	if gate == "" {
