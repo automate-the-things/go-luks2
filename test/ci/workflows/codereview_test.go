@@ -463,7 +463,8 @@ func gateVerdict(t *testing.T, reviews string) string {
 		"\napproval_of \"$(cat)\" abc 'go-luks2-agent[bot]' '[\"main.go\"]' | jq -r '.state'\n"
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Env = append(append(os.Environ(), workflowEnvAll(t)...), "REVIEWER=codex", "REVIEW_APPROVERS=",
-		"SENSITIVE_REPO_PATHS=") // v5.19.0: the default branch's .github/sensitive-paths, read as absent
+		"SENSITIVE_REPO_PATHS=", // v5.19.0: the default branch's .github/sensitive-paths, read as absent
+		"CR_HELD=[]")            // v5.21.0: cr_held's export, no held path; approval_of refuses it unset
 	cmd.Stdin = strings.NewReader(reviews)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
