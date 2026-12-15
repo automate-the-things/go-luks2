@@ -11,6 +11,7 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
+	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 	"github.com/jeremyhahn/go-luks2/internal/volkey"
@@ -20,7 +21,9 @@ import (
 // --resilience names them.
 const (
 	// ReencryptResilienceChecksum stores one checksum per block of the hot
-	// zone; it is cryptsetup's default and the default here.
+	// zone. It is cryptsetup's default but not the default here: its
+	// recovery needs each block written untorn across a power cut, which a
+	// logical sector size does not establish.
 	ReencryptResilienceChecksum = header.ReencryptResilienceChecksum
 	// ReencryptResilienceJournal stores a copy of the whole hot zone.
 	ReencryptResilienceJournal = header.ReencryptResilienceJournal
@@ -36,8 +39,14 @@ type ReencryptParams struct {
 	Cipher string
 	// KeySize is the new volume key size in bits; 0 keeps the current size.
 	KeySize int
-	// Resilience is the hot zone protection: checksum (the default when
-	// empty), journal or none.
+	// Resilience is the hot zone protection: checksum, journal or none.
+	// Empty selects journal: no write path this library uses establishes
+	// that a block is written untorn across a power cut, and journal
+	// recovery does not depend on it. Checksum is used only when asked for
+	// explicitly, and a fresh checksum run is refused with ErrUnsupported:
+	// a sector torn inside an encryption sector matches no checksum, so
+	// its zone could not be recovered. A checksum run another tool started
+	// is still resumed.
 	Resilience string
 	// Keyslots names every active keyslot bound to the current volume key
 	// with the credential that opens it. Each is rebound to the new key.
@@ -46,6 +55,23 @@ type ReencryptParams struct {
 	// runs on the caller's goroutine with the volume lock held, so it must
 	// not call any Volume method: such a call deadlocks.
 	Progress func(ReencryptProgress)
+	// Mapping names the volume's active dm-crypt mapping (see
+	// pkg/dmcrypt.Activate) to rotate online: the volume stays open and
+	// mounted, each hot zone's I/O waits while the zone is rewritten, and
+	// the mapping is reloaded with the zone under the new key. Empty
+	// rotates an inactive volume, which must not be mapped. pkg/dmcrypt
+	// must be linked into the program for an online rotation. The mapping
+	// is checked before the header changes: it must carry this volume's
+	// UUID, map only this device over the whole data segment, and be the
+	// device's only holder.
+	//
+	// A failure, or a crash, after a hot zone's data write leaves the
+	// mapping suspended: neither the old nor the new table maps a
+	// half-written zone right, so I/O to the volume waits, without a bound,
+	// until ResumeReencrypt with the same Mapping recovers the zone and
+	// reloads and resumes the mapping. It is never resumed by a timer,
+	// which would expose the half-written zone.
+	Mapping string
 }
 
 // ReencryptKeyslot is one keyslot to rebind and the credential that opens
@@ -93,13 +119,31 @@ func rebindKeyOptions(kdf *header.KDF) *addKeyOptionsForTest {
 func (p ReencryptParams) resilience() (string, error) {
 	switch p.Resilience {
 	case "":
-		return ReencryptResilienceChecksum, nil
+		return ReencryptResilienceJournal, nil
 	case ReencryptResilienceChecksum, ReencryptResilienceJournal, ReencryptResilienceNone:
 		return p.Resilience, nil
 	case header.ReencryptResilienceDatashift, header.ReencryptResilienceDatashiftChecksum, header.ReencryptResilienceDatashiftJournal:
 		return "", reencryptUnsupported("%s resilience moves the data; a key rotation does not", p.Resilience)
 	}
 	return "", &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf("unknown resilience %q", p.Resilience)}
+}
+
+// reencryptAtomicResilience refuses an explicit checksum resilience where
+// the device does not write a whole encryption sector atomically: a crash
+// that tears a 4096-byte sector on a device writing 512 bytes at a time
+// leaves old and new ciphertext in one block, and checksum recovery would
+// commit it corrupted. Journal and none pass unchanged.
+func reencryptAtomicResilience(dev *keyslotDevice, seg *header.Segment, resilience string) (string, error) {
+	if resilience != ReencryptResilienceChecksum {
+		return resilience, nil
+	}
+	if seg.SectorSize <= 0 {
+		return "", &errs.Error{Kind: ErrInvalidHeader, Detail: "the data segment has no sector size"}
+	}
+	if err := reencryptChecksumBlockAtomic(dev, uint64(seg.SectorSize)); err != nil {
+		return "", err
+	}
+	return resilience, nil
 }
 
 // reencryptCipherChoice resolves the new segment cipher and key size against
@@ -128,8 +172,19 @@ func reencryptCipherChoice(cur string, curKeyBits int, p ReencryptParams) (strin
 // reencryption state, so an interrupted run resumes with ResumeReencrypt or
 // with cryptsetup reencrypt --resume-only.
 //
-// The volume must be inactive in this release; rotation of an open volume is
-// refused. Every parameter is validated before anything is written.
+// With p.Mapping empty the volume must be inactive. With p.Mapping naming
+// the volume's active dm-crypt mapping, the rotation runs online: the
+// mapping must be the device's sole holder, map the whole data segment and
+// be writable, and the resilience must be checksum or journal. The mapping
+// is suspended around each hot zone and reloaded at each checkpoint, and
+// if a run fails after a hot zone may be on disk it stays suspended until
+// ResumeReencrypt is called with the same Mapping. Every parameter, the
+// mapping included, is checked before anything is written.
+//
+// A data segment that carries integrity (dm-integrity under dm-crypt) is
+// refused with ErrUnsupported, online and offline, before any header write
+// or table load: a sector rewrite would destroy its tags, and cryptsetup
+// does not reencrypt such a segment either.
 func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*Key, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -160,17 +215,20 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	// An open (mapped or mounted) volume is refused in this release: the
-	// claim fails with ErrDeviceInUse while dm-crypt holds the device.
-	claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
-	if err != nil {
-		return nil, errAt(op, v.path, err)
+	// An offline run claims the device exclusively, so a mapped or mounted
+	// volume fails with ErrDeviceInUse; an online run shares the device
+	// with the mapping it names.
+	if p.Mapping == "" {
+		claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
+		if err != nil {
+			return nil, errAt(op, v.path, err)
+		}
+		defer func() { _ = claimed.Close() }()
 	}
-	defer func() { _ = claimed.Close() }()
 	if err := reencryptFromMedium(dev); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	_, m, err := dev.readHeader()
+	hdr, m, err := readHeaderForRun(dev)
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
@@ -184,6 +242,16 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	var segID string
 	for id, s := range m.Segments {
 		seg, segID = s, id
+	}
+	if resilience, err = reencryptAtomicResilience(dev, seg, resilience); err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+	if p.Mapping != "" {
+		// The rotation keeps the sector size, so the one segment is both
+		// sides of the run's target.
+		if err := checkLiveTarget(ctx, dev, hdr, m, segID, segID, resilience, p.Mapping, false); err != nil {
+			return nil, errAt(op, v.path, err)
+		}
 	}
 
 	oldKey, err := cloneKeyEnclave(op, v, key)
@@ -199,8 +267,8 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	if v.sys.fipsMode() && cipher != "aes-xts-plain64" {
-		return nil, errAt(op, v.path, &errs.Error{Kind: ErrUnsupported, Detail: cipher + " is not FIPS-approved for data encryption"})
+	if err := reencryptFIPSCipher(v.sys.fipsMode(), cipher); err != nil {
+		return nil, errAt(op, v.path, err)
 	}
 
 	if err := checkRebindCoverage(ctx, dev, m, segID, oldKey, p.Keyslots); err != nil {
@@ -237,7 +305,7 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}
-	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone}); err != nil {
+	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone, mapping: p.Mapping}); err != nil {
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}
@@ -297,6 +365,28 @@ func checkRebindCoverage(ctx context.Context, dev *keyslotDevice, m *header.Meta
 	return nil
 }
 
+// readHeaderForRun reads the current header copy for a rotation's
+// preflight and repairs nothing: the mapping, the key, the cipher and the
+// credentials are checked first, and a refused run must leave the volume
+// byte for byte as it was. A stale copy is repaired by the run's first write
+// step, after every check has passed.
+func readHeaderForRun(dev *keyslotDevice) (*header.BinaryHeader, *header.Metadata, error) {
+	cur, err := readCurrentHeader(dev.reader())
+	if err != nil {
+		return nil, nil, err
+	}
+	return cur.Header, cur.Metadata, nil
+}
+
+// reencryptFIPSCipher refuses, in FIPS mode, a destination data cipher that
+// is not FIPS-approved for data encryption.
+func reencryptFIPSCipher(fipsMode fips.Mode, cipher string) error {
+	if fipsMode && cipher != "aes-xts-plain64" {
+		return &errs.Error{Kind: ErrUnsupported, Detail: cipher + " is not FIPS-approved for data encryption"}
+	}
+	return nil
+}
+
 // borrowPasses borrows every credential at once and hands them to fn.
 func borrowPasses(op string, slots []ReencryptKeyslot, acc []reencryptRebind, fn func([]reencryptRebind) error) error {
 	if len(acc) == len(slots) {
@@ -311,13 +401,18 @@ func borrowPasses(op string, slots []ReencryptKeyslot, acc []reencryptRebind, fn
 // ResumeReencrypt continues an interrupted key rotation, whether this
 // package or cryptsetup started it. pass opens a keyslot of the old and of
 // the new volume key, as cryptsetup reencrypt --resume-only requires. Only
-// p.Progress may be set; the run's parameters are the ones on disk.
+// p.Progress and p.Mapping may be set; the run's other parameters are the
+// ones on disk.
 //
-// The volume must be inactive in this release.
+// A run that was interrupted offline resumes with p.Mapping empty, on an
+// inactive volume. A run that was interrupted online, or a volume that is
+// open, resumes with p.Mapping naming its dm-crypt mapping: the mapping,
+// which may still be suspended, is checked as Reencrypt checks it, then
+// reloaded at the recorded progress before the run continues.
 func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p ReencryptParams) (*Key, error) {
 	const op = "Volume.ResumeReencrypt"
 	if p.Cipher != "" || p.KeySize != 0 || p.Resilience != "" || len(p.Keyslots) != 0 {
-		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "a resumed rotation takes its parameters from the header; only Progress may be set"})
+		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "a resumed rotation takes its parameters from the header; only Progress and Mapping may be set"})
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -339,17 +434,20 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	// An open (mapped or mounted) volume is refused in this release: the
-	// claim fails with ErrDeviceInUse while dm-crypt holds the device.
-	claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
-	if err != nil {
-		return nil, errAt(op, v.path, err)
+	// An offline run claims the device exclusively, so a mapped or mounted
+	// volume fails with ErrDeviceInUse; an online run shares the device
+	// with the mapping it names.
+	if p.Mapping == "" {
+		claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
+		if err != nil {
+			return nil, errAt(op, v.path, err)
+		}
+		defer func() { _ = claimed.Close() }()
 	}
-	defer func() { _ = claimed.Close() }()
 	if err := reencryptFromMedium(dev); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	_, m, err := dev.readHeader()
+	hdr, m, err := readHeaderForRun(dev)
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
@@ -362,6 +460,17 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	}
 	if err := checkReencryptSupported(state.Keyslot, segmentEncryption(m, state.BackupFinal)); err != nil {
 		return nil, errAt(op, v.path, err)
+	}
+	// A run started outside FIPS mode writes no non-approved ciphertext in
+	// a FIPS process: the recorded destination meets the policy a fresh
+	// rotation applies, before any repair, recovery or reload.
+	if err := reencryptFIPSCipher(v.sys.fipsMode(), segmentEncryption(m, state.BackupFinal)); err != nil {
+		return nil, errAt(op, v.path, err)
+	}
+	if p.Mapping != "" {
+		if err := checkLiveTarget(ctx, dev, hdr, m, state.BackupPrevious, state.BackupFinal, state.Keyslot.Resilience, p.Mapping, true); err != nil {
+			return nil, errAt(op, v.path, err)
+		}
 	}
 
 	// As cryptsetup reencrypt --resume-only: one passphrase opens a keyslot
@@ -385,7 +494,7 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 		}
 		return nil, errAt(op, v.path, err)
 	}
-	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone}); err != nil {
+	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone, mapping: p.Mapping, resume: true}); err != nil {
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}

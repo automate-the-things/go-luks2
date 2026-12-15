@@ -703,9 +703,16 @@ does not change.
 
 | Mode | Stored before the data write | Recovery of a hot zone | Hot zone length |
 |---|---|---|---|
-| checksum (default) | sha256 of each block of old ciphertext | per block: old if the checksum matches, else new | area / hash size × block |
-| journal | the zone's old ciphertext itself | decrypt the journal with the old key, write under the new | the keyslot area size |
+| checksum | sha256 of each block of old ciphertext | per block: old if the checksum matches, else new where the checksum proves it | area / hash size × block |
+| journal (default) | the zone's old ciphertext itself | decrypt the journal with the old key, write under the new | the keyslot area size |
 | none | nothing, and no hot zone header | none: a crash mid-zone loses that zone | 32 MiB |
+
+Journal is the default. A fresh checksum run is refused with
+`ErrUnsupported`: no write path this library uses guarantees that a block is
+written untorn across a power cut, and a sector torn inside an encryption
+sector matches no checksum, so the zone would be lost. A checksum run another
+tool started is still resumed; a block is read as new only where its checksum
+proves it, and the data size must be a whole number of checksum blocks.
 
 All three cap the zone at 1 GiB and align it as below. Under none a crash
 before the data write is resumable from the last checkpoint; a crash after
@@ -719,23 +726,41 @@ leaves the header in reencryption; `ResumeReencrypt` or
 
 **Errors**. `ErrInvalidArgument`: a nil key, no keyslots or an incomplete
 list, an unknown resilience, `Reencrypt` on a volume already in reencryption,
-`ResumeReencrypt` on one that is not, or with anything but `Progress` set.
+`ResumeReencrypt` on one that is not, or with anything but `Progress` and
+`Mapping` set.
 `ErrWrongKey`: a credential that does not open its slot, or a resume
 passphrase that does not open both keys. `ErrUnsupported`: datashift,
 backward, encrypt, decrypt, an integrity change, a cipher outside the table,
 or a header with more than one segment. `ErrDeviceInUse`: the volume is open.
 `Unlock` refuses a volume in reencryption, since its requirement flag is set.
 
-**Open volumes**. This release rewrites only an inactive device: a mapped or
-mounted volume fails the exclusive claim with `ErrDeviceInUse` before
-anything is read or written. Online rotation under a live dm-crypt mapping
-(cryptsetup's dm reload of the hot zone) is not implemented.
+**Open volumes**. Without `Mapping` only an inactive device is rewritten: a
+mapped or mounted volume fails the exclusive claim with `ErrDeviceInUse`
+before anything is read or written. With `Mapping` the rotation runs online
+(cryptsetup's dm reload of the hot zone): before each zone the mapping is
+suspended, the zone is rewritten, and a table mapping the finished prefix
+under the new key and the rest under the old is loaded and resumed. A
+mapping that is already suspended, or carries a pending inactive table, is
+refused on a fresh run; one suspended by another holder during the run is
+refused with `ErrBusy` and left suspended. A failure or crash after a zone's
+data write leaves the mapping suspended; `ResumeReencrypt` with the same
+`Mapping` validates the recorded progress first (an out-of-range or
+misaligned boundary is `ErrInvalidHeader`), discards only a pending table
+the rotation itself loaded, recovers the zone, and reloads and resumes the
+mapping. The sole-holder check is a snapshot: the kernel gives no exclusive
+claim on a device a dm table already holds, so a holder that opens the
+device after the check is not excluded.
+
+**Header copies**. A header copy left stale by a crash during reencryption
+is repaired only by the runner, after the verification digest confirms the
+reencryption state; any other opener leaves both copies as they are.
 
 **Interop**. `test/integration/interop/reencrypt_test.go` runs on inactive
 loop devices: this library resumes a run `cryptsetup reencrypt --init-only`
 started and one cryptsetup was interrupted in by SIGINT; cryptsetup
-`--resume-only` finishes a run of this library canceled part way under each
-resilience; and a finished rotation with a cipher change and two rebound
+`--resume-only` finishes a run of this library canceled part way under
+journal and none resilience, and a fresh checksum run is refused with the
+volume unchanged; and a finished rotation with a cipher change and two rebound
 keyslots opens in cryptsetup under both passphrases.
 
 ### Data path
@@ -793,7 +818,38 @@ key. The whole zone is then written under the new key and the post-zone
 header follows. A crash before write 2 leaves the previous checkpoint, whose
 zone is redone from the start; a crash after write 4 leaves the next one.
 The tests crash before each of the four writes at the first, a middle and the
-last zone, and once with a zone half old and half new.
+last zone, and once with a zone half old and half new. A checksum block
+smaller than an encryption sector is never decrypted alone: an XTS sector is
+one tweak, so the zone is resolved a sector at a time, and every block
+checksum inside the sector must confirm it (old, new, or a mix torn at
+sector boundaries).
+
+**Resilience change on resume.** A checksum run imported from another tool
+is resumed on a device that may not write an encryption sector atomically
+(no write path here guarantees one; `atomicWriteUnit` reports 0). Before its
+next zone write, at a checkpoint with no hot zone, such a run is moved to
+journal resilience: the reencrypt keyslot is rewritten over the same area
+(`header.ReencryptWithResilience`) and the verification digest recreated
+over it, as cryptsetup does when a resume changes the resilience. A hot zone
+found on resume is still recovered from its checksums first; that recovery
+write is cryptsetup's own, and a second area would be needed to protect it,
+since a journal written there would overwrite the stored checksums.
+
+**Checkpoint size.** Start and resume encode the largest checkpoint the run
+can still write (a hot zone between a done and an old part, past the data
+already done) and refuse a run whose header JSON area cannot hold it, before
+the init header or any suspension. The hot-zone header is encoded before the
+run marks the mapping touched, so an encode failure reloads the old table.
+A completed fixed-length segment shorter than the data is `ErrInvalidHeader`.
+Recorded progress is validated before a stale header copy is repaired.
+
+**Pending tables.** A recovery discards a pending table only on a mapping
+the run left suspended, when every target carries the run's keyring key
+reference (`:<size>:logon:` and the description of the mapping UUID plus
+`-new` or `-old`) and the table splits at the boundary the header records.
+Each reload re-reads the pending table by name right before its resume: a
+table another manager loaded, a cleared slot or a renamed mapping is
+`ErrBusy`/`ErrDeviceChanged`, and the mapping stays suspended.
 
 **Finish** (`reencrypt_teardown_ok`). The final header holds the single new
 segment, the new digest bound to it, and no backup segments, reencrypt

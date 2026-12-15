@@ -1027,6 +1027,51 @@ func reencryptKeyslotJSON(k ReencryptKeyslot, offset, size uint64) *Keyslot {
 	}
 }
 
+// ReencryptWithResilience returns a deep copy of m whose reencrypt keyslot
+// records resilience in place of its own, with the same mode, direction,
+// area and priority: cryptsetup's change of resilience on resume
+// (reencrypt_update_flag with a new reenc_keyslot_store_data). A checksum,
+// journal or none run may move to journal or none; a data shift may not.
+// The verification digest, which covers the keyslot, is the caller's to
+// recompute; m is never changed.
+func ReencryptWithResilience(m *Metadata, s *ReencryptState, resilience string) (*Metadata, error) {
+	if m == nil || s == nil {
+		return nil, headerStructureError("a resilience change needs metadata and state")
+	}
+	switch resilience {
+	case ReencryptResilienceJournal, ReencryptResilienceNone:
+	default:
+		return nil, headerStructureError("a reencryption can move to journal or none resilience, not %q", resilience)
+	}
+	switch s.Keyslot.Resilience {
+	case ReencryptResilienceChecksum, ReencryptResilienceJournal, ReencryptResilienceNone:
+	default:
+		return nil, headerStructureError("a %s reencryption cannot change its resilience", s.Keyslot.Resilience)
+	}
+	old := m.Keyslots[s.KeyslotID]
+	if old == nil || old.Area == nil {
+		return nil, headerStructureError("reencrypt keyslot %s has no area", s.KeyslotID)
+	}
+	offset, err := strconv.ParseUint(old.Area.Offset, 10, 64)
+	if err != nil {
+		return nil, headerStructureError("reencrypt keyslot area offset %q", old.Area.Offset)
+	}
+	size, err := strconv.ParseUint(old.Area.Size, 10, 64)
+	if err != nil {
+		return nil, headerStructureError("reencrypt keyslot area size %q", old.Area.Size)
+	}
+	out, err := cloneReencryptMetadata(m)
+	if err != nil {
+		return nil, err
+	}
+	k := s.Keyslot
+	k.Resilience, k.Hash, k.SectorSize = resilience, "", 0
+	ks := reencryptKeyslotJSON(k, offset, size)
+	ks.Priority = old.Priority
+	out.Keyslots[s.KeyslotID] = ks
+	return out, nil
+}
+
 // reencryptAllocateArea mirrors LUKS2_keyslot_reencrypt_allocate: a plain
 // datashift run takes the first gap of one AF-split byte
 // (LUKS2_find_area_gap); every other resilience takes the largest gap

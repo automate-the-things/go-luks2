@@ -36,6 +36,7 @@ type volumeSys struct {
 	fipsMode     func() fips.Mode
 
 	blockDeviceOf        func(*os.File) (uint64, error)
+	atomicWriteUnit      func(*os.File) (uint64, error)
 	calibratedCountFloor func(string, keyslotCostPolicy) int
 	digestIterationsFor  func(string) (int, error)
 	dropDeviceCache      func(*os.File) error
@@ -70,6 +71,7 @@ func defaultVolumeSys() volumeSys {
 		fipsMode:     fips.Probe,
 
 		blockDeviceOf:        statBlockDeviceOf,
+		atomicWriteUnit:      noAtomicWriteUnit,
 		calibratedCountFloor: pbkdf2FloorFor,
 		digestIterationsFor:  calibrateDigestIterations,
 		dropDeviceCache:      device.DropCache,

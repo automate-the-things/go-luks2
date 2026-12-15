@@ -60,6 +60,9 @@ func reencTestSys() volumeSys {
 		}
 		return enclave.NewMemoryCopy(out[:size])
 	}
+	// A 4Kn test device: checksum runs over every sector size the tests
+	// format. Tests of a device that writes less atomically set their own.
+	sys.atomicWriteUnit = func(*os.File) (uint64, error) { return 4096, nil }
 	return sys
 }
 
@@ -103,13 +106,21 @@ func newReencFixture(t *testing.T, sectorSize int) *reencFixture {
 	if sectorSize <= 0 || sectorSize > 4096 {
 		t.Fatalf("sector size %d", sectorSize)
 	}
+	zone := 2 * uint64(sectorSize)
+	return newReencFixtureSized(t, sectorSize, uint32(sectorSize), zone, int(zone)*reencTestZones+sectorSize)
+}
+
+// newReencFixtureSized formats a fixture of dataLen data bytes whose
+// checksum block is block bytes and whose hot zone is zone bytes.
+func newReencFixtureSized(t *testing.T, sectorSize int, block uint32, zone uint64, dataLen int) *reencFixture {
+	t.Helper()
+
 	f := &reencFixture{
 		path:        filepath.Join(t.TempDir(), "volume.img"),
 		sectorSize:  sectorSize,
-		sectorBytes: uint32(sectorSize),
-		zone:        2 * uint64(sectorSize),
+		sectorBytes: block,
+		zone:        zone,
 	}
-	dataLen := int(f.zone)*reencTestZones + sectorSize
 	img, err := os.Create(f.path)
 	if err != nil {
 		t.Fatal(err)
