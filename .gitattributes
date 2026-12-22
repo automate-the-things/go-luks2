@@ -35,6 +35,7 @@
 .github/workflows/codeql.yml export-ignore
 .github/workflows/automerge.yml export-ignore
 .github/workflows/ci-budget.yml export-ignore
+.github/workflows/release-on-push.yml export-ignore
 .github/scripts/ci-budget.py export-ignore
 
 # The fleet pattern set and its tests: they name the values the gate bans.

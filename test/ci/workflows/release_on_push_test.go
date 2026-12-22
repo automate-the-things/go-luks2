@@ -19,6 +19,17 @@ const (
 	releaseOnPushStep     = "Tag the next alpha and dispatch the release"
 )
 
+// releaseOnPush is release-on-push.yml, or a skip in a tree that strips it
+// at publish (readUnlessStripped: a tree that must carry it still fails).
+func releaseOnPush(t *testing.T) string {
+	t.Helper()
+	wf, ok := readUnlessStripped(t, releaseOnPushWorkflow)
+	if !ok {
+		t.Skipf("%s is stripped at publish", releaseOnPushWorkflow)
+	}
+	return wf
+}
+
 // runBlock returns the `run: |` script of one step block, de-indented. It
 // fails the test when the step has no run block or the script still holds a
 // `${{ … }}` expression: every value a script reads must come through env:.
@@ -114,7 +125,7 @@ func git(t *testing.T, dir string, args ...string) string {
 }
 
 func TestReleaseOnPushTrigger(t *testing.T) {
-	wf := readFile(t, releaseOnPushWorkflow)
+	wf := releaseOnPush(t)
 	for _, want := range []string{
 		"on:\n  workflow_run:\n    workflows: [CI]\n    types: [completed]\n    branches: [main]\n\n",
 		"concurrency:\n  group: release-on-push\n  cancel-in-progress: false\n",
@@ -191,7 +202,7 @@ func ghCalls(t *testing.T, rec string) string {
 }
 
 func TestReleaseOnPushBumpsTagsAndDispatches(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, readFile(t, releaseOnPushWorkflow), "tag"), releaseOnPushStep))
+	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	for _, tc := range []struct {
 		name string
 		tags []string
@@ -222,7 +233,7 @@ func TestReleaseOnPushBumpsTagsAndDispatches(t *testing.T) {
 }
 
 func TestReleaseOnPushStopsOnATaggedCommit(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, readFile(t, releaseOnPushWorkflow), "tag"), releaseOnPushStep))
+	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	work, origin, head := releaseRepo(t, "v1.0.3-rc.1")
 	git(t, work, "tag", "-a", "v1.0.3", "-m", "hand", head)
 	git(t, work, "push", "-q", "origin", "v1.0.3")
@@ -239,7 +250,7 @@ func TestReleaseOnPushStopsOnATaggedCommit(t *testing.T) {
 }
 
 func TestReleaseOnPushNeverMovesATag(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, readFile(t, releaseOnPushWorkflow), "tag"), releaseOnPushStep))
+	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	work, origin, head := releaseRepo(t, "v1.0.3-alpha")
 	// The name the job derives is taken on origin, on another commit, and the
 	// clone has not seen it.
@@ -260,7 +271,7 @@ func TestReleaseOnPushNeverMovesATag(t *testing.T) {
 }
 
 func TestReleaseOnPushRefusesBadInput(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, readFile(t, releaseOnPushWorkflow), "tag"), releaseOnPushStep))
+	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	for _, tc := range []struct {
 		name string
 		tags []string
