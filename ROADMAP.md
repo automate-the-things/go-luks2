@@ -48,6 +48,7 @@ Shipped features, with the release or closing issues that shipped them.
 - **maintenance** — standing maintenance row: dependency updates and CI configuration land as pull requests from `row/564-maintenance` — [#564](../../issues/564) — standing; no milestone, never gates a release
 - **release** — public release readiness — [#533](../../issues/533) — blocked: go-enclave final release; go-trusted-platform dev complete; the joint staging run on the release candidate (publish approved and public version chosen, recorded on [#533](../../issues/533))
 - **release** — signed releases; banners and stamps on every doc; the roadmap names the feature folder behind every item; the monolithic design record migrated into the feature folders and retired — [#290](../../issues/290), [#294](../../issues/294), [#330](../../issues/330), [#331](../../issues/331), row [#533](../../issues/533) — done
+- **sbom** — a signed CycloneDX SBOM per released artifact and a licence check on every PR — [#633](../../issues/633) — open
 
 ## Next
 
