@@ -27,6 +27,10 @@ on:
   push:
     tags:
       - "v*"
+  # release-on-push.yml dispatches this on the -alpha tag it pushed for a
+  # commit CI passed on main (#635): a tag the workflow token pushes starts no
+  # workflow itself. Verify still refuses any ref that is not a v* tag.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -81,11 +85,38 @@ jobs:
       # confirmed instance of the defect across sibling repositories, which is
       # why the assertion is the deliverable rather than the one-off
       # correction.
+      #
+      # The one exception (#635): a dispatched run of a vX.Y.Z-alpha tag is a
+      # per-push pre-release, which release-on-push.yml numbers ahead of
+      # VERSION without a release commit. There the tag must not be below
+      # VERSION by semver precedence; a pushed tag is checked as before.
       - name: Verify VERSION matches the tag
         env:
           TAG: ${{ steps.tag.outputs.tag }}
+          EVENT: ${{ github.event_name }}
         run: |
           file="v$(cat VERSION)"
+          if [ "$EVENT" = workflow_dispatch ] && [[ $TAG == *-alpha ]]; then
+            core='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+            [[ $TAG =~ ^v${core}-alpha$ ]] || { echo "FAIL: dispatched tag ${TAG} is not of the form vX.Y.Z-alpha"; exit 1; }
+            t=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+            [[ $file =~ ^v${core}(-(alpha|rc\.[1-9][0-9]*))?$ ]] || { echo "FAIL: VERSION file ${file} is not vX.Y.Z, vX.Y.Z-alpha or vX.Y.Z-rc.N"; exit 1; }
+            f=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+            fpre=${BASH_REMATCH[5]}
+            cmp=0
+            for i in 0 1 2; do
+              if (( t[i] > f[i] )); then cmp=1; break; fi
+              if (( t[i] < f[i] )); then cmp=-1; break; fi
+            done
+            # Same X.Y.Z: -alpha ranks below -rc.N and the final release.
+            if [ "$cmp" -eq 0 ] && [ "$fpre" != alpha ]; then cmp=-1; fi
+            if [ "$cmp" -lt 0 ]; then
+              echo "FAIL: dispatched pre-release ${TAG} is below VERSION file ${file}"
+              exit 1
+            fi
+            echo "OK: dispatched pre-release ${TAG} is not below VERSION ${file}"
+            exit 0
+          fi
           if [ "$TAG" != "$file" ]; then
             echo "FAIL: tag ${TAG} does not match VERSION file ${file}"
             echo "Bump VERSION in the same commit as the CHANGELOG, then"
@@ -292,10 +323,14 @@ jobs:
       # top-level heading. Used as the release body on both paths below
       # instead of generate_release_notes, which is what actually breaks the
       # Gitea path — see the comment on the Gitea step.
+      # A dispatched per-push pre-release (#635) has no CHANGELOG section of
+      # its own: its changes still sit in changelog.d. It gets a fixed note.
       - name: Extract changelog section
         id: notes
         env:
           TAG: ${{ needs.verify.outputs.tag }}
+          SHA: ${{ needs.verify.outputs.sha }}
+          EVENT: ${{ github.event_name }}
         run: |
           notes="$(awk -v want="## [${TAG#v}]" '
             index($0, want) == 1 { collecting = 1; next }
@@ -303,8 +338,12 @@ jobs:
             collecting { print }
           ' CHANGELOG.md)"
           if [ -z "${notes//[[:space:]]/}" ]; then
-            echo "no CHANGELOG section for ${TAG}" >&2
-            exit 1
+            if [ "$EVENT" = workflow_dispatch ] && [[ $TAG == *-alpha ]]; then
+              notes="Pre-release ${TAG}, published from main at ${SHA} after CI passed. Its changes are in changelog.d until the next release assembles them into CHANGELOG.md."
+            else
+              echo "no CHANGELOG section for ${TAG}" >&2
+              exit 1
+            fi
           fi
           {
             echo "notes<<NOTES_EOF"
@@ -317,6 +356,9 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: false
+          # A dispatched per-push alpha (#635) is a pre-release; a pushed tag
+          # publishes as before.
+          prerelease: ${{ github.event_name == 'workflow_dispatch' }}
           body: ${{ steps.notes.outputs.notes }}
           files: |
             luks-${{ needs.verify.outputs.tag }}-linux-amd64
