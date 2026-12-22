@@ -94,6 +94,9 @@ var DefaultStripAtPublish = []Unpublishable{
 		"the merge queue and weekly; tracked on main, stripped from the public release (#564)"},
 	{Path: workflowDir + "ci-budget.yml", Reason: "internal CI Budget workflow (ci-budget-template v1): measures " +
 		"each green CI run against the 30-minute budget; tracked on main, stripped from the public release"},
+	{Path: workflowDir + "release-on-push.yml", Reason: "internal release-on-push workflow: tags an -alpha " +
+		"pre-release for each push to main CI passes and dispatches release.yml on it; tracked on main, " +
+		"stripped from the public release (#635)"},
 	{Path: ".github/scripts/ci-budget.py", Reason: "the CI Budget workflow's measuring script (ci-budget-template " +
 		"v1), an executable script; tracked on main, stripped from the public release with ci-budget.yml"},
 	{Path: workflowDir + "automerge.yml", Reason: "internal automerge workflow (automerge v13.8): re-runs a held " +
