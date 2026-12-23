@@ -1,6 +1,6 @@
 # Keyslots — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against base/331 (a9c840c)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 A LUKS2 volume has up to 32 keyslots (0–31). Each normally wraps the same
@@ -147,8 +147,8 @@ The `area` must lie inside the keyslots area and clear of every data segment
 on the same device (a detached header's data, at offset 0 of another device,
 is not), or the keyslot is not opened and never wiped. A `reencrypt` keyslot
 is validated against cryptsetup's rules for it (`key_size` 1, a known mode,
-direction and resilience area) and is readable through `Keyslot.Reencrypt`,
-but it holds no wrapped volume key and is never tried as a passphrase slot.
+direction and resilience area) and is listed by `(*Header).Keyslots()` with a
+zero `KDF.Type` (`KeyslotInfo`, `pkg/luks2/keyslot.go`), but it holds no wrapped volume key and is never tried as a passphrase slot.
 Keyslots of any other type this library does not implement are never tried
 either, and neither is a keyslot id outside 0–31.
 
