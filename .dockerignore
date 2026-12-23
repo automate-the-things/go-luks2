@@ -57,6 +57,7 @@ coverage.html
 .github/workflows/codeql.yml
 .github/workflows/automerge.yml
 .github/workflows/ci-budget.yml
+.github/workflows/release-on-push.yml
 .github/scripts/ci-budget.py
 test/internal/labstrings/fleet.go
 test/internal/labstrings/fleet_test.go

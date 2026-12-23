@@ -1,0 +1,151 @@
+name: Release on push
+
+# Every push to main that CI passes publishes an -alpha pre-release (#635).
+#
+#   1. CI completes for a push to main, with success (workflow_run). A pull
+#      request run, a merge-queue run or a failed run starts nothing.
+#   2. A commit some v* tag already names is not tagged twice: a hand-cut
+#      release (`make release-alpha`, `make release-candidate`, `make release`)
+#      stops this job with success. One exception: a per-push -alpha tag this
+#      job made (tagger github-actions[bot]) with no GitHub release yet, as
+#      when an earlier dispatch failed after the tag was pushed. release.yml
+#      is dispatched on that tag again; the tag is never made again.
+#   3. The next version is the highest v* tag with its pre-release suffix
+#      dropped and PATCH + 1, as `-alpha`: v1.0.3-rc.1 and v1.0.3-alpha both
+#      give v1.0.4-alpha. No +metadata.
+#   4. Versions follow main's commit order. The commit the highest v* tag
+#      points at must be a strict ancestor of the commit CI passed; when it
+#      is that commit, a newer one, or a commit off main, the job stops with
+#      success and says why. A run GitHub drops from the concurrency group (a
+#      newer run replaces a pending one) is then covered by the next one: the
+#      next green push tags a descendant that contains the dropped commit.
+#   5. A signed annotated tag on the commit CI passed is pushed. It is signed
+#      keyless with Sigstore gitsign under this workflow's OIDC identity
+#      (id-token: write), from a pinned gitsign release checked against its
+#      published SHA-256, and `git verify-tag` must pass before the push. Any
+#      failure fails the job with no tag pushed. An existing tag is never
+#      moved or forced: when the name is taken the push fails, and so does
+#      the job.
+#   6. release.yml is dispatched on the tag. A tag pushed with the workflow
+#      token starts no workflow by itself, so the dispatch is what releases;
+#      release.yml's own stages (Verify, CI gate, Test, Security) still run
+#      before anything is published.
+#
+# One run at a time, never cancelled: two pushes in quick succession must not
+# derive the same version, and a run half way through must not be dropped. A
+# pending run GitHub replaces with a newer one is covered as step 4 says.
+#
+# Every action is pinned to a full commit SHA, with its tag in a comment, as
+# in every other workflow here (test/ci/workflows refuses anything else).
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: release-on-push
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+  id-token: write   # gitsign's keyless signing identity (step 5)
+
+jobs:
+  tag:
+    name: Tag and release
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0      # every tag, to derive the next version from
+          fetch-tags: true
+
+      # The tag is signed keyless with Sigstore gitsign (step 5): a pinned
+      # release, checked against its published SHA-256 before it runs.
+      - name: Install gitsign
+        env:
+          GITSIGN_VERSION: 0.18.0
+          GITSIGN_SHA256: 2bc625472a08fea3bb6a57982c7d8b4978d1032251d305ceef3bf2ded0ca4483
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/gitsign-bin"
+          mkdir -p "$bin"
+          curl -fsSL --proto '=https' -o "$bin/gitsign" \
+            "https://github.com/sigstore/gitsign/releases/download/v${GITSIGN_VERSION}/gitsign_${GITSIGN_VERSION}_linux_amd64"
+          printf '%s  %s\n' "$GITSIGN_SHA256" "$bin/gitsign" | sha256sum --check --strict -
+          chmod 0755 "$bin/gitsign"
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          git config --global gpg.format x509
+          git config --global gpg.x509.program gitsign
+
+      # HEAD_SHA is data: it reaches the script through env:, never spliced in.
+      - name: Tag the next alpha and dispatch the release
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the workflow_run head '$HEAD_SHA' is not a commit sha"; exit 1; }
+
+          core='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+          bot='41898282+github-actions[bot]@users.noreply.github.com'
+
+          existing=$(git tag --list 'v*' --points-at "$HEAD_SHA")
+          if [ -n "$existing" ]; then
+            # A per-push alpha whose dispatch failed: dispatch again, on the
+            # same tag. Anything else here is done.
+            for t in $existing; do
+              [[ $t =~ ^v${core}-alpha$ ]] || continue
+              [ "$(git for-each-ref --format='%(taggeremail)' "refs/tags/$t")" = "<$bot>" ] || continue
+              if view=$(gh release view "$t" --json tagName 2>&1); then
+                continue
+              fi
+              case $view in
+                *"release not found"*) ;;
+                *) printf '::error::gh release view %s failed: %s\n' "$t" "$view"; exit 1 ;;
+              esac
+              printf '%s has no release yet; dispatching release.yml on it again\n' "$t"
+              gh workflow run release.yml --ref "$t"
+              printf 'Dispatched release.yml on %s\n' "$t"
+              exit 0
+            done
+            printf '%s is already tagged (%s); nothing to release\n' "$HEAD_SHA" "$(printf '%s' "$existing" | tr '\n' ' ')"
+            exit 0
+          fi
+
+          # Captured, not piped into head: under pipefail, head closing the
+          # pipe early can fail the step with git's SIGPIPE.
+          tags=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname)
+          last=${tags%%$'\n'*}
+          [[ $last =~ ^v${core}(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::the highest v* tag '$last' is not a version to count from"; exit 1; }
+          next="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-alpha"
+
+          # Versions follow main's commit order: the highest tag's commit must
+          # be a strict ancestor of this one.
+          base=$(git rev-parse --verify "refs/tags/$last^{commit}")
+          if [ "$base" = "$HEAD_SHA" ] || ! git merge-base --is-ancestor "$base" "$HEAD_SHA"; then
+            printf '%s is not a descendant of %s (the highest tag, %s): it is older or off main, and a higher version must not name older code; nothing to release\n' "$HEAD_SHA" "$base" "$last"
+            exit 0
+          fi
+          printf 'Next alpha: %s (PATCH + 1 on the highest tag, %s), on %s\n' "$next" "$last" "$HEAD_SHA"
+
+          # Signed (gitsign, step 5) and verified before anything is pushed.
+          GIT_COMMITTER_NAME='github-actions[bot]' GIT_COMMITTER_EMAIL="$bot" \
+            git tag -s "$next" -m "Pre-release $next: CI passed for this push to main" "$HEAD_SHA"
+          if ! git verify-tag "$next"; then
+            git tag -d "$next"
+            echo "::error::the signature on $next does not verify; nothing pushed"
+            exit 1
+          fi
+          # Never forced: an existing tag of this name refuses the push.
+          git push origin "refs/tags/$next"
+
+          gh workflow run release.yml --ref "$next"
+          printf 'Dispatched release.yml on %s\n' "$next"
