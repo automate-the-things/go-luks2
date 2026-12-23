@@ -74,7 +74,7 @@ cause it can act on and fall back to either umbrella.
   `<name>_dif` must itself pass `ValidateName`, so such a name has four
   bytes less room. The dm-integrity superblock is read and checked (magic,
   version, tag and block size against the header, data size within the
-  segment) before any device-mapper call.
+  segment) before any device-mapper device is created.
 - A failure at either layer rolls back both: the crypt rollback above, then
   the `<name>_dif` this call created. `Deactivate` removes `<name>` first,
   then `<name>_dif` only when its UUID names the same volume; a `_dif` that
@@ -111,10 +111,10 @@ out.
 | `ErrActive` | `Activate` found the name in use, or lost the create race | Pick another name, or `Lookup` and reuse |
 | `ErrNotActive` | `Deactivate` or `Lookup` found no target under the name | Treat as already closed |
 | `ErrBusy` | `Deactivate` could not remove a target something holds open, after the retry budget | Find and release the holder; `dmsetup remove --deferred` |
-| `ErrStillLive` | `Activate` failed after its create and could not confirm the removal, or `Deactivate` could not remove `<name>_dif` | Close the name with `Deactivate`; a plaintext mapping may exist |
+| `ErrStillLive` | `Activate` failed after its create and could not confirm the removal, or `Deactivate` could not remove `<name>_dif` | Close the name the message gives: `Deactivate(<name>)`, or `dmsetup remove <name>_dif` for a leftover integrity device; a plaintext mapping may exist |
 | `ErrNodeUnverified` | No `/dev` node could be made or confirmed to name the new target | Treat as a failed activation (it was rolled back) |
-| `ErrDeviceChanged` | The target was replaced or removed between create and load/resume | Retry the whole activation |
-| `ErrPermissionDenied` | The process lacks the privilege for device-mapper or keyring access | Run as root |
+| `ErrDeviceChanged` | The target was replaced between create and load/resume, or an authenticated volume's path no longer names its device; a removed target is `luks2.ErrIO` | Retry the whole activation |
+| `ErrPermissionDenied` | The process lacks the privilege for device-mapper; a refused keyring is `ErrKeyringBlocked` (CLI exit 1) | Run as root |
 | `ErrIntegerOverflow` | A negative size or offset reached a narrowing conversion | Treat as a corrupt descriptor |
 | `ErrKeyring` | Root of every keyring failure | Branch only if no finer cause applies |
 | `ErrKeyringUnavailable` | Umbrella: the keyring cannot hold the key | Call `Remedy()` on the `*KeyringError` |

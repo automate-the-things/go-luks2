@@ -3,8 +3,10 @@
 > **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Two `luks2` verbs reach `pkg/dmcrypt`: `open` calls `dmcrypt.Activate`, and
-`close` calls `dmcrypt.Lookup` and then `dmcrypt.Deactivate`. The command syntax, key input and the rest
+`open`, `close` and `create` (on a file, or with `--integrity`) reach
+`pkg/dmcrypt`: `open` calls `dmcrypt.Activate`, `close` calls `dmcrypt.Lookup`
+and then `dmcrypt.Deactivate`, and `create` opens a new file volume as
+`luks-auto` or zeroes an `--integrity` volume's data area through the mapping. The command syntax, key input and the rest
 of the verb set are documented once, in [volumes/cli.md](../volumes/cli.md);
 this file states what those two verbs add from the activation side and does
 not repeat the flag tables. `luks2 mount` also calls `dmcrypt.Lookup` to find
@@ -63,7 +65,7 @@ sudo luks2 open --key-file /etc/luks/backup.key /dev/sdb1 backup
 | `may still be live` | `ErrStillLive` | 1 | The open failed and the cleanup could not confirm the removal; run `luks2 close <name>` |
 | `no device node verifiably names` | `ErrNodeUnverified` | 1 | The device node could not be confirmed; the mapping was rolled back |
 | `master key verification failed` | `luks2.ErrWrongKey` | 2 | The key does not verify against the header |
-| `permission denied` | `dmcrypt.ErrPermissionDenied` | 2 | The process lacks the privilege for device-mapper or the keyring; run as root |
+| `permission denied` | `dmcrypt.ErrPermissionDenied` | 2 | The process lacks the privilege for device-mapper; run as root. A refused keyring is `ErrKeyringBlocked` (CLI exit 1) |
 
 The messages for failures that come from reading the header or trying
 keyslots (`no valid keyslots`, `mandatory requirement`, `segment layout cannot
