@@ -71,7 +71,9 @@ recovery-key file I/O.
    nothing describes cannot be told apart from a forgotten credential — this
    is the library's two-phase design, so the caller is expected to show or
    persist the key **before** calling `AddRecoveryKey`; nothing reports a
-   print failure after the fact.
+   print failure after the fact. The CLI is the exception: `recovery add`
+   adds the keyslot first, then prints the key, and removes the keyslot and
+   token again if the print fails.
 3. `(*Volume).Unlock` followed by `(*Key).Destroy` checks the key still opens
    the volume, read-only.
 

@@ -40,7 +40,7 @@ Rejected alternatives:
 | `pkg/dmcrypt` | The public surface: `Activate`, `Deactivate`, `Lookup`, `CheckKeyring`, `ValidateName`, `Mapping`, the error sentinels and `KeyringError` |
 | `pkg/luks2` | Supplies `*Volume` and `*Key`; `(*Volume).Target` re-reads the header and re-verifies the key |
 | `internal/keyring` | The kernel-keyring calls (`add_key`, revoke, unlink, verify gone) and their error classification; `pkg/luks2` cannot import it |
-| `internal/dm` | The device-mapper ioctl layer: create, load, resume, remove, info, with the retry budget for a transient hold |
+| `internal/dm` | The device-mapper ioctl layer: create and dm-integrity load, the retry budget for a transient hold, node placement; crypt load, resume, remove and info use the devmapper library |
 | `internal/secret`, `internal/volkey` | Protected-memory custody of the key; `volkey.Borrow` is the one window at which raw bytes are visible to this package |
 
 `pkg/dmcrypt` imports `pkg/luks2`, never the reverse. Its error sentinels for
@@ -86,7 +86,8 @@ never leaves a plaintext device behind. The rollback removes only a target
 whose dm UUID and device number match the ones this call created; anything
 else under that name belongs to someone else and is left alone. If the
 rollback cannot confirm the removal, the error is `ErrStillLive` and names the
-`Deactivate` call that closes it.
+`Deactivate` call that closes it or, if inspection failed, the `dmsetup info`
+command that checks for it.
 
 `Deactivate(ctx, name)` establishes the target's identity from device-mapper
 first, then removes it, re-confirming the identity before every attempt. It
@@ -137,7 +138,7 @@ two devices, the stack cryptsetup builds for the same header:
    offset, read through the pinned device; a superblock with a bad magic or
    version, a zero or wrong tag size, a block size other than the header's
    sector size, or a data size of zero or past the segment is refused with
-   `luks2.ErrInvalidHeader` before any device-mapper call.
+   `luks2.ErrInvalidHeader` before any device-mapper device is created.
 2. `<name>`, a crypt target over `<name>_dif` at offset 0, with the
    authenticated cipher (`capi:authenc(hmac(sha256),xts(aes))-plain64`) and
    the `integrity:<tag>:aead` argument. The whole volume key, cipher key

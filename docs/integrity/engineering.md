@@ -29,7 +29,7 @@ tables are in
   integrity key. `integrity.Params` returns sizes only. The key stays in
   locked memory and reaches dm-crypt through the keyring handoff, as a
   plain volume key does.
-- **Sizes agree before any device-mapper call.** At unlock the segment is
+- **Sizes agree before any device-mapper device is created.** At unlock the segment is
   checked against the size its keyslots record (`segmentVolumeKeyBytes`);
   `segmentTargetIntegrity` checks the unlocked key size again; the
   superblock's tag size, block size and provided sectors are checked against
@@ -54,13 +54,13 @@ tables are in
 
 | Path | Refusal | Error |
 |---|---|---|
-| `Format` with an unknown type, encryption or cipher key size | before the device is opened | `ErrUnsupported` |
-| `Format` with `aead` in FIPS mode | before the device is opened | `ErrFIPSNotApproved` |
-| `Format` with pkg/dmcrypt not linked | before the device is opened | `ErrUnsupported` |
+| `Format` with an unknown type, encryption or cipher key size | before the device is locked or written | `ErrUnsupported` |
+| `Format` with `aead` in FIPS mode | before the device is locked or written | `ErrFIPSNotApproved` |
+| `Format` with pkg/dmcrypt not linked | before the device is locked or written | `ErrUnsupported` |
 | Unlock of an unsupported segment, a journal, a disagreeing `key_size`, a wrong key size | before any key is derived | `ErrUnsupported` |
 | Unlock of `aead` in FIPS mode | before any key is derived | `ErrFIPSNotApproved` |
-| Superblock with bad magic, too large, or the wrong tag or block size | before any device-mapper call | `ErrInvalidHeader` or the superblock parser's error |
-| `<name>_dif` longer than `dmcrypt.MaxNameLength` | before any device-mapper call | `dmcrypt.ValidateName`'s error |
+| Superblock with bad magic, too large, or the wrong tag or block size | before any device-mapper device is created | `ErrInvalidHeader` or the superblock parser's error |
+| `<name>_dif` longer than `dmcrypt.MaxNameLength` | before any device-mapper device is created | `dmcrypt.ValidateName`'s error |
 | Failure loading either layer | both layers removed | the load error, joined with any rollback error |
 | Failure in the zero pass | both layers removed; the header stays | the write error, joined with the teardown error |
 | `Deactivate` finds `<name>_dif` of another volume | left in place | none |

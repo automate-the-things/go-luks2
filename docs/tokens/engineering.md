@@ -186,7 +186,10 @@ cmd, err := keyprovider.NewCommand("/usr/local/bin/get-key", keyprovider.WithLin
 enrollment, err := v.Enroll(ctx, existingKey, cmd, luks2.KeyslotParams{})
 
 // Later, unlock and activate using the provider instead of a passphrase.
-key, err := v.UnlockWithProvider(ctx, cmd)
+// Enroll does not update cmd, so a provider that names the new keyslot is built.
+unlocker, err := keyprovider.NewCommand("/usr/local/bin/get-key", keyprovider.WithLine(1),
+	keyprovider.WithToken(luks2.Token{Keyslots: []int{enrollment.Keyslot.ID}}))
+key, err := v.UnlockWithProvider(ctx, unlocker)
 mapping, err := dmcrypt.Activate(ctx, v, key, "my-encrypted-disk")
 ```
 

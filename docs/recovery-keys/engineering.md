@@ -34,7 +34,7 @@ becomes a Go string in this API (it cannot be wiped). `internal/cli`
 failure of the writer is `ErrIO` wrapping the writer's error; only a failure to
 reach the protected memory holding the credential is `ErrProtectedMemory`.
 
-No free function generates, saves, loads or verifies a recovery key. `make
+No free function saves, loads or verifies a recovery key. `make
 api-diff` holds this surface to its disposition baseline
 (`test/tools/apidump/baseline/disposition-luks2.tsv`): `GenerateRecoveryKey`
 is renamed to `NewRecoveryKey`, and `SaveRecoveryKey`, `LoadRecoveryKey`,
@@ -48,8 +48,9 @@ deleted.
   `ParseRecoveryKey` only trims surrounding whitespace and refuses anything
   that is not one line (`ErrInvalidCredential`); it does not decode, so a key
   whose keyslot holds the decoded bytes has no exported path.
-- Two-phase enrollment: the caller shows or persists the key **before**
-  `AddRecoveryKey` is called. If the CLI's `recovery add` cannot print the
+- Two-phase enrollment: `AddRecoveryKey` reports no display failure, so a
+  library caller should show or persist the key first. The CLI adds first,
+  then prints. If the CLI's `recovery add` cannot print the
   key (the write to standard output fails), the keyslot and token are removed
   again and the command fails; `--output` is written only after a successful
   print, so an unprinted key was never saved. If a removal fails, the message

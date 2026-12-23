@@ -22,7 +22,7 @@ takes a mode flag that selects the other. `Erase` on a volume opened with
 |---|---|
 | `Sanitize(ctx context.Context, path string, p Params) error` | Overwrite the whole device, syncing after each pass, then verify and discard if asked |
 | `Params` (`Standard`, `Patterns`, `Verify`, `Discard`, `Progress`) | What `Sanitize` writes; the zero value is one `Zeros` pass |
-| `Progress` (`Pass`, `Passes`, `Written`, `Total`, `Pattern`, `Verifying`) | Reported to `Params.Progress` after every chunk; verification reports `Pass: Passes + 1` |
+| `Progress` (`Pass`, `Passes`, `Written`, `Total`, `Pattern`, `Verifying`) | Reported to `Params.Progress` after every chunk; verification reports `Pass` and `Passes` both as the number of write passes plus one |
 | `Pattern`, `Zeros`, `Ones`, `Random`, `(Pattern).String()` | One pass's content: 0x00, 0xFF, or an AES-256-CTR stream under a fresh key |
 | `Standard`, `NoStandard`, `DoD3Pass`, `DoD7Pass`, `NIST`, `(Standard).String()`, `(Standard).Patterns()` | A fixed pass sequence; it overrides `Params.Patterns` |
 | `VerifyMode`, `VerifyDefault`, `VerifyAlways`, `VerifyNever` | Read-back verification: the standard's default (on for `DoD3Pass` and `DoD7Pass`), always, never |
