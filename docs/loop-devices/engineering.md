@@ -90,6 +90,10 @@ Bounds, on the package's clock:
 | Node to appear after `LOOP_CTL_GET_FREE` | 2 s | 500 µs |
 | Release to be observed after `LOOP_CLR_FD` | 2 s | 500 µs |
 
+Each of the 16 attach attempts waits for its own node, with its own bound. Only
+"not there yet" is waited out: any other failure to stat the node ends the
+wait at once with an `ErrIO` error.
+
 ## Error semantics
 
 Match with `errors.Is` on the sentinel. Errors are `*loop.Error` with `Op`
