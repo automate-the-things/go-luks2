@@ -8,6 +8,7 @@ package luks2
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -772,5 +774,174 @@ func TestSequenceIDRecordsTheContainersWriteHistory(t *testing.T) {
 	out, err := exec.Command("cryptsetup", "luksDump", path).CombinedOutput() // #nosec G204 -- path is under t.TempDir()
 	if err != nil {
 		t.Fatalf("cryptsetup luksDump failed after the sequence id advanced: %v\n%s", err, out)
+	}
+}
+
+
+// TestTwoValidHeaderCopiesReadAsCryptsetupReadsThem gives one container two
+// valid header copies that differ -- a different sequence id, label and
+// keyslot priority -- in both orders, and checks that this package reads the
+// copy with the higher sequence id and that cryptsetup, on its own copy of the
+// same bytes, reports the same metadata (docs/cryptsetup-interop;
+// docs/header/architecture.md, "Data flow").
+//
+// Both copies are written by cryptsetup, each with its own valid checksum: the
+// older state is a snapshot taken before a cryptsetup config call, and one of
+// its copies is spliced over the matching copy of the newer state. Each tool
+// reads its own fresh file, because cryptsetup may repair the older copy of a
+// container it loads.
+func TestTwoValidHeaderCopiesReadAsCryptsetupReadsThem(t *testing.T) {
+	requireCryptsetupDeclared(t)
+
+	const (
+		olderLabel = "older-copy"
+		newerLabel = "newer-copy"
+	)
+
+	olderPath := canonicalImage(t, "older.img")
+	formatWithCryptsetupCheap(t, olderPath)
+	cryptsetupOutput(t, "config", "--label", olderLabel, olderPath)
+	older := readFileForTest(t, olderPath)
+
+	newerPath := filepath.Join(t.TempDir(), "newer.img")
+	writeFileForTest(t, newerPath, older)
+	cryptsetupOutput(t, "config", "--label", newerLabel, newerPath)
+	cryptsetupOutput(t, "config", "--priority", "prefer", "--key-slot", "0", newerPath)
+	newer := readFileForTest(t, newerPath)
+
+	areaSize := binary.BigEndian.Uint64(older[hdrSizeStart:hdrSizeEnd])
+	if got := binary.BigEndian.Uint64(newer[hdrSizeStart:hdrSizeEnd]); got != areaSize {
+		t.Fatalf("the two states have header areas of %d and %d bytes; the copies cannot be spliced", areaSize, got)
+	}
+	olderSeq := binary.BigEndian.Uint64(older[hdrSequenceIDStart:hdrSequenceIDEnd])
+	newerSeq := binary.BigEndian.Uint64(newer[hdrSequenceIDStart:hdrSequenceIDEnd])
+	if newerSeq <= olderSeq {
+		t.Fatalf("cryptsetup config left sequence id %d after %d; the states cannot be ordered", newerSeq, olderSeq)
+	}
+
+	for _, tc := range []struct {
+		name string
+		// olderAt is the offset of the copy taken from the older state.
+		olderAt uint64
+	}{
+		{"primary newer, secondary older", areaSize},
+		{"secondary newer, primary older", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			image := bytes.Clone(newer)
+			copy(image[tc.olderAt:tc.olderAt+areaSize], older[tc.olderAt:tc.olderAt+areaSize])
+
+			dir := t.TempDir()
+			oursPath := filepath.Join(dir, "ours.img")
+			theirsPath := filepath.Join(dir, "theirs.img")
+			writeFileForTest(t, oursPath, image)
+			writeFileForTest(t, theirsPath, image)
+
+			// Both copies must be valid, or this is a damaged-copy test.
+			primary, _, err := readHeaderForTest(oursPath)
+			if err != nil {
+				t.Fatalf("the spliced primary copy is not valid: %v", err)
+			}
+			secondary, _, err := readSecondaryHeaderForTest(oursPath)
+			if err != nil {
+				t.Fatalf("the spliced secondary copy is not valid: %v", err)
+			}
+			if primary.SequenceID == secondary.SequenceID {
+				t.Fatalf("both copies carry sequence id %d; the splice did not take", primary.SequenceID)
+			}
+
+			ctx := context.Background()
+			vol, err := Open(ctx, oursPath, WithReadOnly())
+			if err != nil {
+				t.Fatalf("Open failed: %v", err)
+			}
+			defer func() { _ = vol.Close() }()
+			hdr, err := vol.Header(ctx)
+			if err != nil {
+				t.Fatalf("Header failed: %v", err)
+			}
+			if hdr.SequenceID() != newerSeq || hdr.Label() != newerLabel {
+				t.Fatalf("this package read sequence id %d, label %q; want the higher copy, %d, %q (the lower is %d, %q)",
+					hdr.SequenceID(), hdr.Label(), newerSeq, newerLabel, olderSeq, olderLabel)
+			}
+			if slots := hdr.Keyslots(); len(slots) == 0 || slots[0].Priority != PriorityPrefer {
+				t.Fatalf("this package read keyslots %+v; want keyslot 0 at the newer copy's prefer priority", slots)
+			}
+			oursJSON, err := hdr.MarshalJSON()
+			if err != nil {
+				t.Fatalf("MarshalJSON failed: %v", err)
+			}
+
+			dump := string(cryptsetupOutput(t, "luksDump", theirsPath))
+			theirsSeq, theirsLabel := luksDumpField(t, dump, "Epoch"), luksDumpField(t, dump, "Label")
+			if theirsSeq != fmt.Sprint(hdr.SequenceID()) || theirsLabel != hdr.Label() {
+				t.Fatalf("cryptsetup reports epoch %s, label %q; this package reports sequence id %d, label %q",
+					theirsSeq, theirsLabel, hdr.SequenceID(), hdr.Label())
+			}
+			theirsJSON := cryptsetupOutput(t, "luksDump", "--dump-json-metadata", theirsPath)
+
+			var ours, theirs any
+			if err := json.Unmarshal(oursJSON, &ours); err != nil {
+				t.Fatalf("this package's JSON does not parse: %v", err)
+			}
+			if err := json.Unmarshal(theirsJSON, &theirs); err != nil {
+				t.Fatalf("cryptsetup's JSON does not parse: %v\n%s", err, theirsJSON)
+			}
+			if !reflect.DeepEqual(ours, theirs) {
+				t.Fatalf("the two tools read different JSON metadata\nours:   %s\ntheirs: %s", oursJSON, theirsJSON)
+			}
+		})
+	}
+}
+
+// cryptsetupOutput runs cryptsetup in batch mode and returns its standard output.
+func cryptsetupOutput(t *testing.T, args ...string) []byte {
+	t.Helper()
+
+	cmd := exec.Command("cryptsetup", append([]string{"--batch-mode"}, args...)...) // #nosec G204 -- arguments are test constants and paths under t.TempDir()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("cryptsetup %s failed: %v\n%s%s", strings.Join(args, " "), err, out, stderr.Bytes())
+	}
+	return out
+}
+
+// luksDumpField returns the value of a top-level "Name: value" line of
+// cryptsetup luksDump output, with "(no label)" read as "".
+func luksDumpField(t *testing.T, dump, name string) string {
+	t.Helper()
+
+	for _, line := range strings.Split(dump, "\n") {
+		value, ok := strings.CutPrefix(line, name+":")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if value == "(no label)" {
+			return ""
+		}
+		return value
+	}
+	t.Fatalf("cryptsetup luksDump printed no %s line:\n%s", name, dump)
+	return ""
+}
+
+func readFileForTest(t *testing.T, path string) []byte {
+	t.Helper()
+
+	b, err := os.ReadFile(path) // #nosec G304 -- path is under t.TempDir()
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", path, err)
+	}
+	return b
+}
+
+func writeFileForTest(t *testing.T, path string, b []byte) {
+	t.Helper()
+
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatalf("failed to write %s: %v", path, err)
 	}
 }
