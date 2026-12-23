@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package cli is the luks2 command-line tool, built on
-// pkg/luks2's Volume API, pkg/dmcrypt, pkg/loop, pkg/filesystem,
-// pkg/keyprovider and pkg/wipe only -- never on the old free-function
+// pkg/luks2's Volume API, pkg/dmcrypt, pkg/loop, pkg/filesystem
+// and pkg/wipe only -- never on the old free-function
 // pkg/luks2 API cmd/luks2 used before this package existed. cmd/luks2 is
 // now just main.go: signal context in, Run, os.Exit.
 package cli
