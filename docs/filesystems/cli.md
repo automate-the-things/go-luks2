@@ -41,10 +41,10 @@ underlying tool yourself:
 | Operation | Library call | By hand |
 |---|---|---|
 | Check | `filesystem.Check` | `e2fsck -n`, `xfs_repair -n`, `fsck.fat -n`, `zpool scrub` |
-| Repair | `filesystem.Repair` | `e2fsck -p`, `xfs_repair`, `fsck.fat -a` |
+| Repair | `filesystem.Repair` | `e2fsck -p`, `xfs_repair`, `fsck.fat -a`, `zpool scrub` |
 | Inspect | `filesystem.Inspect` | `blkid -o export <device>` |
 | Make with options (journal size, ZFS pool, ...) | `filesystem.Make` with `MakeParams` | `mkfs.*`, `zpool create` |
-| Detect on its own | `filesystem.Detect` | `blkid -p <device>` |
+| Detect on its own | `filesystem.Detect` | `blkid -p -o export <device>` |
 
 Every verb above needs root, and needs the tools it runs to be installed: see
 [user.md](user.md#requirements). The CLI is embedded only; there is no server
