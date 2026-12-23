@@ -1,6 +1,6 @@
 # Public-surface stability — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against 933bde2
 > Conflicts with this document are defects. Fix them here first.
 
 What go-luks2 promises to keep, the version each promise is made under, and
