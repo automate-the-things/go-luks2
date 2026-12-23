@@ -28,7 +28,7 @@ Two kernel facts shape the package.
   `Deferred`, a success, the way `losetup -d` does on a busy device.
 
 The package is `pkg/loop`, a public package of its own: it is LUKS-independent
-(its `depguard` rule `pkg-loop` in `.golangci.yml` allows no `pkg/` package), consumed directly by go-trusted-platform, and
+(its `depguard` rule `pkg-loop` in `.golangci.yml` allows no `pkg/` package), and
 has its own trust boundary (root-only loop ioctls). Callers import only what
 they use.
 
@@ -55,7 +55,7 @@ const (Released DetachState = iota; Deferred) // Deferred is success
 | Return as soon as `LOOP_CLR_FD` succeeds | A caller that asks `Find` right after could be told the file is still attached, intermittently. |
 | Fail a detach the kernel deferred | It is what `losetup -d` reports success for. Failing it breaks callers detaching a device that is legitimately still in use. |
 | A `loop.Option` on `Attach` (read-only and so on) | Nothing attaches any other way yet. It is added with the first caller that needs it. |
-| Building on darwin | The loop ioctls do not exist there. The package is `//go:build linux`; only `pkg/luks2` and `pkg/keyprovider` are cross-platform. |
+| Building on darwin | The loop ioctls do not exist there. The package is `//go:build linux`, as is `pkg/filesystem`; of the `pkg/` packages only `pkg/luks2`, `pkg/keyprovider` and `pkg/wipe` build for darwin. |
 
 ## Component boundaries
 
