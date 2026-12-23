@@ -22,7 +22,7 @@ root requirements, exit codes): [volumes/cli.md](../volumes/cli.md#rules-for-eve
 |---|---|---|---|
 | `--key-file <path>` | all but `keyslots` | path | prompt for the passphrase |
 | `--new-key-file <path>` | `addkey`, `changekey` | path | prompt twice for the new passphrase |
-| `--slot <n>` | `addkey` | integer | the lowest free slot |
+| `--slot <n>` | `addkey` | integer; a negative number means the lowest free slot | the lowest free slot |
 | `--keyslot-cipher <spec>` | `addkey` | string | `aes-xts-plain64` |
 | `--keyslot-key-size <bits>` | `addkey` | integer, multiple of 8 | the volume key's size for XTS (else 512), 256 for CBC |
 | KDF options | `addkey`, `changekey` | see [volumes/cli.md](../volumes/cli.md#kdf-options) | see below |
