@@ -154,6 +154,9 @@ func TestFormatIntegrityTargetLeavesNothingOnFailure(t *testing.T) {
 			if tc.apply == nil && !errors.Is(err, context.Canceled) {
 				t.Errorf("err = %v, want context.Canceled", err)
 			}
+			if name == "wipe" && (!errors.Is(err, errs.ErrIO) || !errors.Is(err, boom)) {
+				t.Errorf("err = %v, want ErrIO with the wipe's own error as its cause", err)
+			}
 		})
 	}
 }
