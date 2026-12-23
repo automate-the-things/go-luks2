@@ -44,4 +44,9 @@ var (
 	// from the listing recorded for it, or a package or listing without the
 	// other.
 	ErrSurfaceChanged = errors.New("the exported API differs from its recorded listing")
+
+	// ErrUndescribed indicates an exported declaration whose signature, type
+	// or value apidump cannot work out, which would otherwise leave a gap the
+	// surface check does not see.
+	ErrUndescribed = errors.New("cannot describe an exported declaration")
 )
