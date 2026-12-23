@@ -1,6 +1,6 @@
 # cryptsetup interop — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against a9c840c and cryptsetup 2.7.5
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020 and cryptsetup 2.7.5
 > Conflicts with this document are defects. Fix them here first.
 
 ## The interop matrix
@@ -22,7 +22,14 @@ Each row is done by one tool and checked by the other; the tests are in
 | Wipe keyslot (`(*Volume).RemoveKeyslot`; `luksErase`) | ✓ | ✓ | `TestCompatMatrix/wipe_keyslot*` |
 | Header-only wipe | ✓ | – | `test/integration/device` `TestHeaderOnlyWipeIsACryptoEraseOnTheMedium` |
 | Recovery keys (printed key; `systemd-cryptenroll` form) | ✓ | ✓ | `TestCompatMatrix/recovery_key*`, `test/integration/cli` `TestCLI_FIPSModeCreateAndRecoveryAddOpenWithCryptsetup` |
-| FIPS import | ✓ | – | `test/integration/interop` `TestFIPSImportOfADefaultCryptsetupVolumeMapsTheSameData` |
+| FIPS import | ✓ | – | `TestFIPSImportOfADefaultCryptsetupVolumeMapsTheSameData` |
+| FIPS migration of a PBKDF2-SHA1 digest, at the hash `MigrateParams.KDF` names | ✓ | – | `TestMigrationDigestParameter` |
+| SHA-1 AF volumes (`--hash sha1`; LUKS1 converted), before and after FIPS import | ✓ | ✓ | `TestSHA1AFVolumesMapTheSameDataOnTheKernel` |
+| Keyslot area cipher other than the default (`--keyslot-cipher`; `FormatParams.KeyslotCipher`) | ✓ | ✓ | `TestGoLUKS2KeyslotCipherOpensInCryptsetup`, `TestCryptsetupKeyslotCipherOpensInGoLUKS2` |
+| Header copy choice: both tools use the valid copy with the higher sequence id | ✓ | ✓ | `TestHeaderCopyChoiceMatchesCryptsetup` |
+| Reencryption: a finished rotation (`(*Volume).Reencrypt`) opens in cryptsetup | ✓ | – | `TestInteropOurRotationOpensInCryptsetup` |
+| Reencryption resumed by the other tool (`(*Volume).ResumeReencrypt`; `cryptsetup reencrypt --resume-only`), after `--init-only`, a killed run or a canceled rotation | ✓ | ✓ | `TestInteropCryptsetupResumesOurs`, `TestInteropResumeCryptsetupInitOnly`, `TestInteropResumeInterruptedCryptsetup` |
+| 32 keyslots: a full cryptsetup header opens; neither tool adds a 33rd | – | ✓ | `TestCompatCryptsetupsMaximumKeyslotsAndCostsAreNotRefused` |
 | Detached header (`--header`): read, keyslots managed | – | ✓ | `TestCompatMatrix/detached_header*`, `pkg/luks2` `TestDetachedHeaderKeyslotsAreManageable` |
 | Detached header: activation | – | refused | `test/integration/header` `TestADetachedHeaderIsNeverActivated` |
 | Concurrent writers: every write path against a cryptsetup write | ✓ | ✓ | `pkg/luks2` `TestCryptsetupWaitsForEveryWritePath`, `TestEveryWritePathWaitsForCryptsetup` |
@@ -30,32 +37,39 @@ Each row is done by one tool and checked by the other; the tests are in
 cryptsetup-formatted volumes go-luks2 opens, maps and adds keyslots to
 (`TestCompatCryptsetupFormats`): `--pbkdf pbkdf2` with `--hash sha256` and
 `sha512`, `argon2i`, `argon2id`, `--key-size 256` and `512`, `--sector-size
-512` and `4096`, `--label`/`--subsystem`, `--luks2-metadata-size 64k` with
-`--luks2-keyslots-size 1m` and `1m`/`8m`, `--keyslot-cipher aes-xts-plain`,
+512` and `4096`, `--label`/`--subsystem`, `--luks2-metadata-size`/`--luks2-keyslots-size`
+of `64k`/`1m` and `1m`/`8m`, `--keyslot-cipher aes-xts-plain`,
 `aes-cbc-essiv:sha256` and `aes-cbc-plain64`, a 128-bit `aes-cbc-essiv:sha256`
 data cipher, persistent `--allow-discards --perf-*` flags, and LUKS1
 containers converted with `cryptsetup convert`.
 
-Authenticated segments (`--integrity`) interoperate both ways for
-`aes-xts-plain64` with `hmac(sha256)` (256- and 512-bit cipher keys) and
-`hmac(sha512)`. A volume cryptsetup formatted unlocks and opens here as
-`<name>_dif` (dm-integrity) under `<name>` (dm-crypt), with cryptsetup's tables
+Authenticated segments (`--integrity`) interoperate with `aes-xts-plain64`.
+A volume cryptsetup formatted with `hmac(sha256)` (256- and 512-bit cipher
+keys) unlocks and opens here as `<name>_dif` (dm-integrity) under `<name>`
+(dm-crypt), with cryptsetup's tables
 (`TestCompatIntegrityVolumeOpensOverDmIntegrity`). A volume go-luks2 formatted
-with `FormatParams.Integrity` (or `luks2 create --integrity`) opens in
+with `FormatParams.Integrity` (or `luks2 create --integrity`) as
+`hmac(sha256)` (256- and 512-bit cipher keys) or `hmac(sha512)` opens in
 cryptsetup with the same `dmsetup table` lines, cryptsetup reads back what
 go-luks2 wrote and every other sector, and a byte flipped on the medium reads
-back as an I/O error (`TestCompatOurIntegrityVolumeOpensInCryptsetup`). The
+back as an I/O error (`TestCompatOurIntegrityVolumeOpensInCryptsetup`). A
+replayed older copy of data and tags is not detected
+(`TestCompatIntegrityReplayIsNotDetected`). The library also accepts
+`aes-gcm-random` with `aead` (`internal/integrity/integrity.go`); the matrix
+does not measure it against cryptsetup. The
 format writes the superblock and zero pass as luksFormat does
 (`INTEGRITY_format` in lib/integrity/integrity.c, `crypt_wipe_device` in
 lib/setup.c); `--integrity-no-wipe` has no equivalent.
 
-Out of scope, refused with a typed error and nothing written:
+### Not opened here
+
+Refused with a typed error and nothing written:
 
 | Container | go-luks2 | Test |
 |---|---|---|
 | `--integrity` with `integrity.key_size` (LUKS2 1.1.4; written by hand, cryptsetup 2.7.5 cannot) | Read and re-encoded byte for byte, also after cryptsetup's own rewrite; `Volume.Unlock`: `ErrUnsupported` | `TestCompatIntegrityKeySizeSurvivesBothTools` |
 | `inline-hw-tags` requirement (LUKS2 1.1.4; written by hand, cryptsetup 2.7.5 cannot) | Read with the flag kept; `Volume.Unlock` and `AddKeyslot`: `ErrUnsupportedRequirement` naming `inline-hw-tags`, device unchanged. cryptsetup 2.7.5 refuses it as an unknown requirement | `TestCompatInlineHWTagsIsKeptAndRefusedByBothTools` |
-| Mid-reencryption (`cryptsetup reencrypt`) | `Volume.Unlock`: `ErrUnsupportedRequirement` | `test/integration/dmcrypt` `TestAnInterruptedCryptsetupReencryptIsRefusedForActivation` |
+| Mid-reencryption (`cryptsetup reencrypt` or `(*Volume).Reencrypt` not finished) | `Volume.Unlock`: `ErrUnsupportedRequirement`; `(*Volume).ResumeReencrypt` finishes it (see the matrix) | `test/integration/dmcrypt` `TestAnInterruptedCryptsetupReencryptIsRefusedForActivation` |
 | LUKS1 (convert it with `cryptsetup convert --type luks2`) | `ErrNotLUKS2` from `(*Volume).Header` | `pkg/luks2` `TestReadHeaderRefusesALUKS1Container` |
 | Keyslot ciphers other than AES XTS/CBC | `ErrUnsupported` | `pkg/luks2` `TestParseKeyslotAreaEncryption` |
 
@@ -105,8 +119,8 @@ row needs a real cryptsetup binary or a real kernel. **Integration**
 (`make integration-test`, build tag `integration`, run in the devcontainer's
 integration image as a compose service with `test/tools/docker-run`'s
 privilege set): the full matrix above, plus
-the metadata-lock state table, run against cryptsetup 2.7.5 and Linux 6.17 in
-the integration container. The container's capability set
+the metadata-lock state table, run against cryptsetup 2.7.5 and the host
+kernel in the integration container. The container's capability set
 (`SYS_ADMIN`, `MKNOD`, `SETUID`/`SETGID`, the keyring/mount seccomp allowances,
 the dm/loop device-cgroup rules) is documented and pinned flag by flag in
 `test/tools/docker-run`'s `privileges` function; this folder does
@@ -114,8 +128,8 @@ not duplicate that inventory, since it is test infrastructure rather than
 compatibility policy; it is in
 [volumes/engineering.md](../volumes/engineering.md#the-integration-container).
 
-`compatmatrix`, `fipsimport`, `sha1af` and `headercopies` live in
-`test/integration/interop/`. `lockcompat` and `lockwait` stay in `pkg/luks2`
+`compatmatrix`, `fipsimport`, `headercopies`, `keyslotparams`, `luks114`,
+`reencrypt` and `sha1af` live in `test/integration/interop/`. `lockcompat` and `lockwait` stay in `pkg/luks2`
 as `lockcompat_integration_test.go`/`lockwait_integration_test.go`, under
 `//go:build integration`, because each overrides a `volumeSys` seam
 (`calibratedCountFloor`, `lockHeld`) the public API must not expose; see

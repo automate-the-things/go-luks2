@@ -1,6 +1,6 @@
 # Header — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11 against main (f871541)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ```
@@ -11,7 +11,18 @@ luks2 isluks [--luks2] [-v|--verbose] <device>
 ```
 
 A LUKS2 container has two header copies, written together on every change.
-Layout: [architecture.md](architecture.md#layout).
+Layout: [architecture.md](architecture.md#layout). The verbs are in
+`internal/cli/header.go` (`header`) and `internal/cli/volume.go` (`isluks`).
+
+| Verb | Flag | Type | Default | Meaning |
+|---|---|---|---|---|
+| `header restore` | `--batch-mode` | bool | false | Skip the `YES` question |
+| `header restore` | `--yes` | bool | false | Same as `--batch-mode` |
+| `header restore` | `--force` | bool | false | Restore over an intact primary that is not older |
+| `isluks` | `--luks2` | bool | false | Answer yes only for a valid LUKS2 header |
+| `isluks` | `-v`, `--verbose` | bool | false | Print the reason for a no on stderr |
+
+`header show` and `header secondary` take no flags.
 
 ## show and secondary
 
@@ -33,13 +44,17 @@ Tokens:         1
 Segments:       1
 ```
 
-`show` prints the current copy (the one `(*Volume).Header` returns), labeled
-and offset as the copy it is: normally the primary at offset 0, but when the
-primary is damaged or older it prints the secondary, labeled `Secondary` with
-its own offset, and says so on stderr. `secondary` always prints the second
-copy, whose header offset equals the header size. The copy with the
-higher sequence ID was written last; if the secondary is ahead, the primary
-is stale.
+Both open the device read-only. `show` prints the current copy (the one
+`(*Volume).Header` returns), labeled and offset as the copy it is: normally
+the primary at offset 0, but when the primary is damaged or older it prints
+the secondary, labeled `Secondary` with its own offset, and says so on stderr.
+`secondary` always prints the second copy, whose header offset equals the
+header size. The copy with the higher sequence ID was written last; if the
+secondary is ahead, the primary is stale.
+
+When the header holds entries written as JSON `null`, both print a
+`WARNING` on stderr listing them: they are ignored, and the next command that
+writes the header removes them for good. Back the header up first.
 
 ## restore
 
@@ -48,12 +63,14 @@ Rebuilds the primary copy from the secondary, after you type `YES`
 or a read error exits 1). The secondary is validated first. Restore is refused
 when the primary is intact and its sequence ID is not lower than the
 secondary's, since that would roll the volume back: a passphrase removed since
-may open it again. `--force` restores anyway; it still asks for `YES` unless
+may open it again. The refusal prints `Pass --force to roll back anyway.` on
+stderr. `--force` restores anyway; it still asks for `YES` unless
 `--batch-mode` or `--yes` is given. Keep a backup:
 
 ```bash
 cryptsetup luksHeaderBackup /dev/sdb1 --header-backup-file /root/sdb1.header
 sudo luks2 header restore /dev/sdb1
+sudo luks2 header restore --yes --force /dev/sdb1
 ```
 
 ## isluks
