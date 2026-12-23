@@ -94,6 +94,17 @@ are internal aliases the package's own on-disk and test code uses, and
 `argon2id` otherwise) for callers that need that internal spelling; use
 `DefaultKDFType()` plus `Hash` in new code.
 
+`Validate` also refuses a negative `Iterations`, SHA-1, an Argon2 cost out of
+bounds and, for PBKDF2, a hash other than SHA-256, SHA-384 or SHA-512, a count
+outside 1000 to 100,000,000 and, with no count, an `IterTime` that is negative
+or over 600 s. `FormatParams.Validate`, `Format`, `AddKeyslot`, `ChangeKeyslot`,
+`Enroll` and `AddRecoveryKey` make the same judgment before they derive
+anything, and `Enroll` before it asks its provider. The one difference is the
+per-hash floor (600,000 for SHA-256, 210,000 for SHA-384 and SHA-512): it
+applies to a caller's credential but not to a generated recovery key, and a
+`KDFParams` does not say which it is for. `Validate` therefore accepts a count
+from 1000 up to the floor, and every call but `AddRecoveryKey` refuses it.
+
 `DefaultKDFType()` returns the default for the current mode (`KDFPBKDF2` in
 FIPS mode, `KDFArgon2id` otherwise). A caller that names no type but sets an
 Argon2 cost gets `argon2id`. `ChangeKeyslot` with a zero `KDF` does not select
@@ -140,7 +151,7 @@ err := v.Format(ctx, pass, argon)
 ### PBKDF2 calibration
 
 With no `KDFParams.Iterations`, the count is measured on the formatting machine to
-fill `KDFParams.IterTime` (default 2 s). A probe starts at
+fill `KDFParams.IterTime` (default 2 s; a positive target under 1 ms is 1 ms). A probe starts at
 1000 iterations and doubles until one run takes at least 50 ms, then the count
 is extrapolated from that run. Calibration costs about 100 to 200 ms.
 

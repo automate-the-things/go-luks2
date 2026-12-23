@@ -96,7 +96,7 @@ func TestKDFParamsValidate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := tt.p.validateWith(outsideFIPS); !errors.Is(err, tt.wantErr) {
+			if err := tt.p.validateWith(outsideFIPS, libraryGeneratedCredential); !errors.Is(err, tt.wantErr) {
 				t.Fatalf("Validate() = %v, want %v", err, tt.wantErr)
 			}
 		})
@@ -119,14 +119,14 @@ func TestKDFParamsValidateRefusesArgon2UnderFIPS(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := tt.p.validateWith(forced); !errors.Is(err, ErrFIPSNotApproved) {
+			if err := tt.p.validateWith(forced, libraryGeneratedCredential); !errors.Is(err, ErrFIPSNotApproved) {
 				t.Fatalf("Validate() under the FIPS policy = %v, want ErrFIPSNotApproved", err)
 			}
 		})
 	}
 
 	// The default (no type, no cost) still resolves to PBKDF2 and is approved.
-	if err := (KDFParams{}).validateWith(forced); err != nil {
+	if err := (KDFParams{}).validateWith(forced, libraryGeneratedCredential); err != nil {
 		t.Fatalf("Validate() on the zero value under the FIPS policy = %v, want nil", err)
 	}
 }
@@ -134,8 +134,8 @@ func TestKDFParamsValidateRefusesArgon2UnderFIPS(t *testing.T) {
 // TestKDFParamsValidateJudgesThePBKDF2HashUnderFIPS: under the FIPS policy a
 // PBKDF2 KDF naming a non-approved PRF (SHA-1) is refused with
 // ErrFIPSNotApproved by Validate itself, not left for a write path to catch.
-// Outside FIPS mode Validate does not judge the hash: SHA-1 creation is refused
-// later, by the write paths, with ErrInvalidArgument.
+// Outside FIPS mode Validate refuses it with ErrInvalidArgument, as the write
+// paths do, whatever type the hash is given with.
 func TestKDFParamsValidateJudgesThePBKDF2HashUnderFIPS(t *testing.T) {
 	forced := forceFIPSPolicy(t)
 	off := func() fips.Mode { return false }
@@ -144,15 +144,15 @@ func TestKDFParamsValidateJudgesThePBKDF2HashUnderFIPS(t *testing.T) {
 		{Type: KDFPBKDF2, Hash: crypto.SHA1},
 		{Hash: crypto.SHA1}, // no type: the FIPS default is PBKDF2
 	} {
-		if err := p.validateWith(forced); !errors.Is(err, ErrFIPSNotApproved) {
+		if err := p.validateWith(forced, libraryGeneratedCredential); !errors.Is(err, ErrFIPSNotApproved) {
 			t.Fatalf("validateWith(FIPS) on %+v = %v, want ErrFIPSNotApproved", p, err)
 		}
-		if err := p.validateWith(off); err != nil {
-			t.Fatalf("validateWith(non-FIPS) on %+v = %v, want nil", p, err)
+		if err := p.validateWith(off, libraryGeneratedCredential); !errors.Is(err, ErrInvalidArgument) || errors.Is(err, ErrFIPSNotApproved) {
+			t.Fatalf("validateWith(non-FIPS) on %+v = %v, want ErrInvalidArgument alone", p, err)
 		}
 	}
 	for _, h := range []crypto.Hash{0, crypto.SHA256, crypto.SHA384, crypto.SHA512} {
-		if err := (KDFParams{Type: KDFPBKDF2, Hash: h}).validateWith(forced); err != nil {
+		if err := (KDFParams{Type: KDFPBKDF2, Hash: h}).validateWith(forced, libraryGeneratedCredential); err != nil {
 			t.Fatalf("validateWith(FIPS) on PBKDF2 %v = %v, want nil", h, err)
 		}
 	}

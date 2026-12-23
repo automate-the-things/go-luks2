@@ -7,7 +7,6 @@ package luks2
 import (
 	"context"
 	"strconv"
-	"time"
 
 	"github.com/jeremyhahn/go-enclave"
 
@@ -129,7 +128,7 @@ func (v *Volume) MigrateToFIPS(ctx context.Context, pass enclave.ByteAccess, p M
 	opts := &fipsMigrationOptionsForTest{
 		KeepNonApprovedKeyslots: p.KeepNonApproved,
 		Hash:                    hashAlgoName(p.KDF.Hash),
-		PBKDFIterTime:           int(p.KDF.IterTime / time.Millisecond),
+		PBKDFIterTime:           iterTimeMs(p.KDF.IterTime),
 		PBKDFIterations:         p.KDF.Iterations,
 	}
 

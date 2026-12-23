@@ -81,7 +81,7 @@ the pre-flight check is `(KDFParams).Validate()`.
 | `KDFParams.Type` and `Hash` | FIPS-approved | Notes |
 |---|---|---|
 | `KDFPBKDF2` with `SHA256`, `SHA384` or `SHA512` | true | SHA-256 when `Hash` is zero; SHA-512 when the type was defaulted in FIPS mode |
-| `KDFPBKDF2` with SHA-1 | false | Never written; `Validate` refuses it in FIPS mode with `ErrFIPSNotApproved`; read from old headers outside FIPS mode only |
+| `KDFPBKDF2` with SHA-1 | false | Never written; `Validate` refuses it, with `ErrFIPSNotApproved` in FIPS mode and `ErrInvalidArgument` outside it; read from old headers outside FIPS mode only |
 | `KDFArgon2i`, `KDFArgon2id` | false | Refused in FIPS mode; `KDFArgon2id` is the default otherwise |
 
 The combined `pbkdf2-sha*` spellings are internal aliases, not public types.

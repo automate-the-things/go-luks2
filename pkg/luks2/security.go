@@ -6,6 +6,7 @@ package luks2
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -189,7 +190,8 @@ func validateMetadataSize(size int) error {
 		return nil
 	}
 	if size < header.HeaderMinSize || size > header.HeaderMaxSize || !isPowerOf2(size) {
-		return ErrInvalidArgument
+		return &errs.Error{Kind: ErrInvalidArgument,
+			Detail: fmt.Sprintf("MetadataSize %d (must be a power of two from %d to %d bytes)", size, header.HeaderMinSize, header.HeaderMaxSize)}
 	}
 	return nil
 }

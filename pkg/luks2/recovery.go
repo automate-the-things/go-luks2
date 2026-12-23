@@ -281,7 +281,7 @@ func (v *Volume) AddRecoveryKey(ctx context.Context, key *Key, rk *RecoveryKey, 
 	if rk == nil || rk.credential == nil {
 		return Enrollment{}, errAt(op, v.path, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "recovery key is required"})
 	}
-	if err := p.KDF.validateWith(v.sys.fipsMode); err != nil {
+	if err := p.KDF.validateWith(v.sys.fipsMode, libraryGeneratedCredential); err != nil {
 		return Enrollment{}, errAt(op, v.path, err)
 	}
 
