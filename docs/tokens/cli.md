@@ -25,6 +25,9 @@ before the device is opened. Format and types:
 | `--file <path>` | `export` | path, or `-` for standard output | standard output |
 | `--file <path>` | `import` | path, or `-` for standard input | none: required |
 
+Only `export` and `import` take a flag. The other verbs take positional
+arguments only and do no option parsing.
+
 `list`, `show`, `export`, `free`, `exists` and `count` open the volume
 read-only. `import` and `remove` write the header.
 

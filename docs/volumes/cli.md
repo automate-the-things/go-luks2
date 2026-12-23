@@ -44,8 +44,8 @@ other is a defect in whichever is behind.
   Without a terminal, use `--key-file`; see [key input](#key-input), below.
 - Options take `--name value` or `--name=value`, before or after the
   positional arguments. An unknown option is refused rather than read as a
-  path. `close`, `unmount`, `info`, `keyslots`, the `token` verbs that take
-  only a device and an id, and `header show` and `header secondary` take
+  path. `close`, `unmount`, `info`, `keyslots`, every `token` verb but
+  `export` and `import`, and `header show` and `header secondary` take
   positional arguments only and do no option parsing; `mount` and every other
   verb use the shared option parser.
 - The exit status is 0 on success and, on failure, one of the codes in
