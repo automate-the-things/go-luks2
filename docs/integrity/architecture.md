@@ -94,7 +94,8 @@ This page covers the parameter model, formatting and the trust boundaries.
   cryptsetup builds and reads the superblock the kernel wrote.
 - **The superblock on the medium.** It is read through the pinned device
   before mapping; a bad magic, a size past the segment, or a tag or block
-  size other than the header's is refused before any device-mapper call.
+  size other than the header's is refused before any device-mapper device is
+  created.
 - **Freshness is not protected.** A sector or device written back to an
   older authentic copy reads back without error. A caller that needs
   rollback protection keeps a counter or device hash outside the volume.

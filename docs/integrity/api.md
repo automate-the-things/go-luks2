@@ -57,5 +57,5 @@ names the same volume.
 | `dmcrypt.ErrStillLive` | `<name>_dif` could not be removed; the message names the `dmsetup remove` command |
 
 `Format` refuses with `ErrUnsupported` or `ErrFIPSNotApproved` before the
-device is opened. A failure in the data-area pass leaves the header written;
+device is locked or written. A failure in the data-area pass leaves the header written;
 formatting again redoes both.
