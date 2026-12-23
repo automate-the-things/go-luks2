@@ -1,13 +1,12 @@
 # FIPS 140-3 — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-08 against main (bd23163)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 There is no `luks2 fips` verb. FIPS mode is a process property
 (`GODEBUG=fips140=on` or `fips140=only`), not something a command selects,
-and `MigrateToFIPS` has **no CLI verb: it is library-only** today. A consumer
-that needs to drive it from a script calls
-`go doc github.com/jeremyhahn/go-luks2/pkg/luks2 MigrateToFIPS` directly.
+and `MigrateToFIPS` has **no CLI verb: it is library-only**. To import a
+volume, call it from a Go program ([api.md](api.md#import-a-volume)).
 
 What the existing commands do differently in FIPS mode:
 

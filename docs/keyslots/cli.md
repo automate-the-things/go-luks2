@@ -1,6 +1,6 @@
 # Keyslots — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-08 against main (bd23163)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ```
@@ -18,6 +18,15 @@ passphrase. A `<slot>` argument outside 0–31 is refused before anything is rea
 [volumes/cli.md](../volumes/cli.md#key-input). General rules (path resolution,
 root requirements, exit codes): [volumes/cli.md](../volumes/cli.md#rules-for-every-command).
 
+| Flag | Verbs | Type | Default |
+|---|---|---|---|
+| `--key-file <path>` | all but `keyslots` | path | prompt for the passphrase |
+| `--new-key-file <path>` | `addkey`, `changekey` | path | prompt twice for the new passphrase |
+| `--slot <n>` | `addkey` | integer | the lowest free slot |
+| `--keyslot-cipher <spec>` | `addkey` | string | `aes-xts-plain64` |
+| `--keyslot-key-size <bits>` | `addkey` | integer, multiple of 8 | the volume key's size for XTS (else 512), 256 for CBC |
+| KDF options | `addkey`, `changekey` | see [volumes/cli.md](../volumes/cli.md#kdf-options) | see below |
+
 ## keyslots
 
 ```
@@ -27,14 +36,16 @@ Slot  Type     Key size  KDF        Encryption
 4     luks2    64        pbkdf2     aes-xts-plain64
 ```
 
-Listed by ascending slot number, with gaps where slots were removed. `open`
+Listed by ascending slot number (`internal/cli/keyslot.go`), with gaps where slots were removed. `open`
 tries only slots bound to the data segment: `prefer` slots first, then `normal`
 ones, each in that order, and never an `ignore` slot, as `cryptsetup open`
-without `--key-slot` does. A header with no keyslots prints a message on stderr and exits 1.
+without `--key-slot` does. A header with no keyslots prints `<device> has NO keyslots. Nothing can open
+this volume.` on stderr and exits 1.
 
 ## testkey
 
-Checks that a passphrase opens the volume. Changes nothing. A failure prints
+Checks that a passphrase opens the volume and prints `The passphrase opens
+<device>`. It opens the volume read-only and changes nothing. A failure prints
 the library's reason, which may be damage rather than a wrong passphrase (see
 [volumes/cli.md](../volumes/cli.md#failures)).
 
@@ -51,29 +62,36 @@ The KDF options are the ones `create` takes (`--pbkdf`, `--hash`,
 `--iter-time`, `--pbkdf-force-iterations`, `--pbkdf-memory`, `--pbkdf-parallel`;
 [volumes/cli.md](../volumes/cli.md#kdf-options)). With none given, the new
 keyslot is `pbkdf2` (SHA-512) in FIPS 140-3 mode and `argon2id` otherwise, and
-an Argon2 keyslot takes the cost of the volume's first Argon2 keyslot. SHA-1
-is refused, as is any option that does not apply to the chosen KDF, before any
-prompt.
+an Argon2 keyslot takes the cost of the volume's first Argon2 keyslot in unlock
+order. `--hash` takes `sha256`, `sha384` or `sha512`; SHA-1 is refused, as is
+any option that does not apply to the chosen KDF, before any prompt.
 
 `--keyslot-cipher` and `--keyslot-key-size` choose the new keyslot's area
 cipher, as `cryptsetup luksAddKey` takes them
-([volumes/cli.md](../volumes/cli.md#keyslot-cipher-options)). With neither
+([volumes/cli.md](../volumes/cli.md#keyslot-cipher-options)). The specs are
+`aes-xts-plain64`, `aes-xts-plain`, `aes-cbc-essiv:sha256`, `aes-cbc-plain64`
+and `aes-cbc-plain`; any other is refused before any prompt. With neither
 given, the new keyslot is `aes-xts-plain64`, whatever the volume's other
-keyslots use.
+keyslots use, keyed at the volume key's size when that keys AES-XTS (else 512
+bits). FIPS 140-3 mode takes only AES-XTS at 256 or 512 bits. The new slot's
+priority is `normal`.
 
 ```bash
 sudo luks2 addkey --key-file current.key --new-key-file next.key /dev/sdb1
 sudo luks2 addkey --slot 5 --pbkdf pbkdf2 --hash sha512 --iter-time 1000 /dev/sdb1
+sudo luks2 addkey --keyslot-cipher aes-xts-plain64 --keyslot-key-size 512 /dev/sdb1
 ```
 
-It does not print the slot it used; run `luks2 keyslots`.
+It prints `Passphrase added.` but not the slot it used; run `luks2 keyslots`.
 
 ## changekey
 
 Replaces the passphrase in `<slot>` in place. The old passphrase must be the
 one in that slot. With no KDF option the slot keeps its KDF type and Argon2
 cost; a PBKDF2-SHA1 slot is rewritten as PBKDF2-SHA256. The same KDF options as
-`addkey` set a new cost instead.
+`addkey` set a new cost instead. The slot keeps its area cipher and priority;
+`changekey` takes no `--keyslot-cipher` or `--keyslot-key-size`. It prints
+`Keyslot <n> now holds the new passphrase.`
 
 ```bash
 sudo luks2 changekey --key-file old.key --new-key-file new.key /dev/sdb1 0
@@ -85,6 +103,7 @@ sudo luks2 changekey --pbkdf pbkdf2 --iter-time 1000 /dev/sdb1 0
 `removekey` needs the passphrase of the slot being removed. `killslot` accepts
 any valid passphrase, which is how a lost or compromised credential is revoked
 (cryptsetup's `luksKillSlot`). `killslot` prints the slot number before it acts.
+Both print `Keyslot <n> removed.` when done.
 
 ```bash
 sudo luks2 removekey /dev/sdb1 2
