@@ -1,6 +1,6 @@
 # go-luks2 roadmap
 
-> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-12-23 against 933bde2
+> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-12-23 against ffd751c
 > Changes are proposed by docs-only PR. [docs/SPEC.md](docs/SPEC.md) is normative: every line here names one of its features, and where the two disagree, SPEC.md wins.
 
 ## Mission
@@ -19,31 +19,30 @@ Purpose and boundaries are in [SPEC.md](docs/SPEC.md#purpose).
 
 Shipped features, with the release or closing issues that shipped them.
 
-- **volumes** — every `pkg/luks2` export documented and unprovided operations stated — [#316](../../issues/316) — done
-- **volumes** — stale names, paths and keyring order corrected — [#317](../../issues/317) — done
-- **volumes** — `ValidatePassphrase` returns one error shape — [#334](../../issues/334) — done
-- **volumes** — every export gated against the feature docs — [#335](../../issues/335) — done
-- **keyslots** — rejected alternatives recorded — [#319](../../issues/319) — done
-- **keyslots** — `pkg/luks2` unit tests inside the CI time budget — [#326](../../issues/326) — done
-- **recovery-keys** — rejected alternatives recorded — [#319](../../issues/319) — done
-- **tokens** — exports documented — [#316](../../issues/316) — done
-- **tokens** — rejected alternatives recorded — [#319](../../issues/319) — done
-- **header** — exports documented and unprovided operations stated — [#316](../../issues/316) — done
-- **header** — rejected alternatives recorded — [#319](../../issues/319) — done
-- **header** — LUKS2 On-Disk Format 1.1.4: `integrity.key_size` parsed and round-tripped; `inline-hw-tags` preserved and refused with `ErrUnsupportedRequirement` for unlock, activation and every write — [#385](../../issues/385) — done
-- **dm-crypt-activation** — specified — [#312](../../issues/312) — done
-- **kernel-keyring** — specified — [#313](../../issues/313) — done
-- **kernel-keyring** — the keyring-unavailable remedy names `dmcrypt.CheckKeyring` — [#324](../../issues/324) — done
-- **loop-devices** — specified — [#315](../../issues/315) — done
-- **filesystems** — specified — [#314](../../issues/314) — done
-- **wipe** — rejected alternatives recorded — [#319](../../issues/319) — done
-- **fips** — nightly FIPS gate green — [#308](../../issues/308) — done
-- **fips** — exports documented — [#316](../../issues/316) — done
-- **fips** — stale names, paths and keyring order corrected — [#317](../../issues/317) — done
-- **cryptsetup-interop** — rejected alternatives recorded — [#319](../../issues/319) — done
+- **volumes** — every `pkg/luks2` export documented and unprovided operations stated — [#317](../../issues/317) — done
+- **volumes** — stale names, paths and keyring order corrected — [#318](../../issues/318) — done
+- **volumes** — `ValidatePassphrase` returns one error shape — [#335](../../issues/335) — done
+- **volumes** — every export gated against the feature docs — [#336](../../issues/336) — done
+- **keyslots** — rejected alternatives recorded — [#320](../../issues/320) — done
+- **keyslots** — `pkg/luks2` unit tests inside the CI time budget — [#327](../../issues/327) — done
+- **recovery-keys** — rejected alternatives recorded — [#320](../../issues/320) — done
+- **tokens** — exports documented — [#317](../../issues/317) — done
+- **tokens** — rejected alternatives recorded — [#320](../../issues/320) — done
+- **header** — exports documented and unprovided operations stated — [#317](../../issues/317) — done
+- **header** — rejected alternatives recorded — [#320](../../issues/320) — done
+- **header** — LUKS2 On-Disk Format 1.1.4: `integrity.key_size` parsed and round-tripped; `inline-hw-tags` preserved and refused with `ErrUnsupportedRequirement` for unlock, activation and every write — [#386](../../issues/386) — done
+- **dm-crypt-activation** — specified — [#313](../../issues/313) — done
+- **kernel-keyring** — specified — [#314](../../issues/314) — done
+- **kernel-keyring** — the keyring-unavailable remedy names `dmcrypt.CheckKeyring` — [#325](../../issues/325) — done
+- **loop-devices** — specified — [#316](../../issues/316) — done
+- **filesystems** — specified — [#315](../../issues/315) — done
+- **wipe** — rejected alternatives recorded — [#320](../../issues/320) — done
+- **fips** — nightly FIPS gate green — [#309](../../issues/309) — done
+- **fips** — exports documented — [#317](../../issues/317) — done
+- **fips** — stale names, paths and keyring order corrected — [#318](../../issues/318) — done
+- **cryptsetup-interop** — rejected alternatives recorded — [#320](../../issues/320) — done
 - **integrity** — authenticated LUKS2 segments (dm-crypt authenticated encryption over dm-integrity), interoperable with cryptsetup — [#597](../../issues/597) — done
 - **keyslot-parameters** — keyslot cipher and digest as LUKS2 format parameters — [docs/keyslot-parameters/](docs/keyslot-parameters/), [#606](../../issues/606) — done
-- **release** — signed releases; banners and stamps on every doc; the roadmap names the feature folder behind every item; the monolithic design record migrated into the feature folders and retired — [#290](../../issues/290), [#294](../../issues/294), [#330](../../issues/330), [#331](../../issues/331), row [#533](../../issues/533) — done
 
 ## Now
 
