@@ -1,6 +1,6 @@
 # Volumes — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-08 against main (bd23163)
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 ## Prerequisites
@@ -18,7 +18,8 @@
 
 ```bash
 sudo luks2 create /srv/secret.luks 1G
-# prompts for a passphrase (twice), formats, attaches a loop device,
+# prompts for a passphrase (twice) and an optional label, formats,
+# attaches a loop device,
 # opens it as luks-auto, and runs mkfs.ext4
 sudo luks2 mount luks-auto /mnt/secret
 ```
@@ -86,6 +87,7 @@ Detail: [keyslots/cli.md](../keyslots/cli.md#testkey).
 | `mount` refuses with "carries no signature blkid recognizes" or "carries more than one filesystem signature" | `blkid` could not pick one filesystem type | With no signature, make a filesystem first; otherwise pass `--type`/`-t` explicitly |
 | A key file "does not work" though the text looks right | The trailing newline from `echo` is part of the passphrase | Use `printf %s` instead of `echo` when writing the key file, or know that `create` wrote the passphrase with the newline it was given — see [cli.md](cli.md#the-trailing-newline) |
 | `create` on a block device refuses, naming a filesystem or LUKS signature | The device already holds data | Confirm it is the right device, then `--force` |
+| `open` refuses: "the header declares 2 segments" | A key rotation was interrupted | Finish it with `cryptsetup reencrypt --resume-only <device>`, or `(*luks2.Volume).ResumeReencrypt` from Go; the CLI has no reencrypt command |
 
 For a failure not in this table, [cli.md](cli.md#failures) under `open` lists
 every message `luks2 open` can print and what it means.
