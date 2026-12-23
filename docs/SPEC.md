@@ -146,8 +146,7 @@ Dev complete:
   annotated tag through the agent's signing identity, and fails closed
   without it. Done.
 - Every document carries its status banner and `Last verified:` stamp. Open:
-  `docs/keyslot-parameters/api.md`, `docs/plans/533.md` and
-  `docs/plans/598.md` carry neither.
+  `docs/plans/533.md` and `docs/plans/598.md` carry neither.
 - `docs/SPEC.md` and `ROADMAP.md` are present and agree. Done.
 - go-enclave is pinned at a released tag, never a pseudo-version: an
   `-alpha` tag while only `-alpha` tags are cut. Done.
