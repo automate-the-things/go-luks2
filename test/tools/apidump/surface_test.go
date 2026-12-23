@@ -24,9 +24,13 @@ func (w *Widget) Spin() {}
 `
 
 // surfaceListing is the listing of surfaceSource as Dump writes it.
-const surfaceListing = "fields\tWidget{A,B}\twidget.go\n" +
+const surfaceListing = "field\tWidget.A int\twidget.go\n" +
+	"field\tWidget.B int\twidget.go\n" +
+	"fields\tWidget{A,B}\twidget.go\n" +
 	"func\tNew\twidget.go\n" +
 	"method\tWidget.Spin\twidget.go\n" +
+	"sig\t(*Widget).Spin func()\twidget.go\n" +
+	"sig\tNew func() *Widget\twidget.go\n" +
 	"type\tWidget\twidget.go\n"
 
 // surfaceTree writes the packages (name -> file -> source) under a package
@@ -165,8 +169,8 @@ func TestReadSurfaceSkipsOtherFilesAndRefusesBadListings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listings) != 1 || len(listings["widget.tsv"]) != 4 {
-		t.Fatalf("listings = %v, want widget.tsv with 4 lines", listings)
+	if len(listings) != 1 || len(listings["widget.tsv"]) != 8 {
+		t.Fatalf("listings = %v, want widget.tsv with 8 lines", listings)
 	}
 	writeFile(t, dir, "bad.tsv", "junk\n")
 	if _, err := ReadSurface(dir); !errors.Is(err, ErrMalformed) {

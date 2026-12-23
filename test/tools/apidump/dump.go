@@ -7,10 +7,8 @@ package main
 import (
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -38,31 +36,41 @@ func (e Entry) String() string {
 
 // Identifier reports whether e names something a disposition must cover.
 func (e Entry) Identifier() bool {
-	return e.Kind != "fields" && e.Kind != "ifacemethods" && e.Kind != "alias"
+	switch e.Kind {
+	case "func", "method", "type", "iface", "var", "const":
+		return true
+	}
+	return false
 }
 
 // Dump returns the exported API declared by the non-test Go files in dir,
 // sorted. Build constraints are ignored on purpose: a declaration that exists
 // on any platform is part of the API.
 func Dump(dir string) ([]Entry, error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	l, err := newLoader(dir)
 	if err != nil {
-		return nil, fmt.Errorf("list %s: %w", dir, err)
+		return nil, err
 	}
-	fset := token.NewFileSet()
+	p, err := l.loadRoot(dir)
+	if err != nil {
+		return nil, err
+	}
 	var out []Entry
-	for _, path := range files {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrParse, err)
-		}
-		out = append(out, fileEntries(file, filepath.Base(path))...)
+	for _, sf := range p.files {
+		out = append(out, fileEntries(sf.ast, sf.base)...)
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%w: %s", ErrNoAPI, dir)
+	}
+	facts, err := l.facts(p)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, facts...)
+	for _, e := range out {
+		if strings.ContainsAny(e.Kind+e.Name+e.File, "\t\n") {
+			return nil, fmt.Errorf("%w: a line of %s would hold a tab or newline: %q", ErrMalformed, dir, e.Name)
+		}
 	}
 	sortEntries(out)
 	return out, nil
