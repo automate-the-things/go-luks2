@@ -16,13 +16,26 @@ import (
 // Entry is one line of an API dump: what kind of declaration it is, its
 // exported name, and the file that declares it.
 //
-// Kind is one of func, method, type, iface, var, const, fields (the exported
-// fields of a struct type, as Name{A,B}), ifacemethods (the methods of an
-// interface type, as Name{A,B}) and alias (a type declared with `type X =
-// Y`, alongside its own "type" entry). Fields, interface methods and the
-// alias marker are recorded so a dump shows a struct gaining or losing a
-// field or a type becoming an alias, but they are not identifiers of their
-// own: a disposition covers them through their type.
+// Kind is one of func, method, type, iface, var and const, which name an
+// identifier, or one of the description kinds, which record what an
+// identifier stands for and are covered by a disposition through it:
+//
+//   - fields, ifacemethods: the exported fields of a struct or the methods of
+//     an interface, as Name{A,B}
+//   - alias: a type declared with `type X = Y`, alongside its "type" entry
+//   - sig: a function or method signature, as "New func(string, ...int)
+//     (*T, error)" or "(*T).Close func() error", with type parameters and
+//     the receiver's pointer, without parameter names
+//   - field: an exported struct field with its type and quoted tag
+//   - embed: an embedded field or interface, or a constraint's type terms
+//   - opaque: a struct that has unexported fields
+//   - ifacesig: an interface method's signature
+//   - underlying: the type a defined non-struct, non-interface type stands for
+//   - typeparams: a generic type's type parameters with their constraints
+//   - aliasof: an alias's target; when the target is a type of this module,
+//     its fields, methods and promoted members follow under the alias's name
+//   - vartype: a variable's type
+//   - constval: a constant's type and exact value
 type Entry struct {
 	Kind string
 	Name string
@@ -44,8 +57,11 @@ func (e Entry) Identifier() bool {
 }
 
 // Dump returns the exported API declared by the non-test Go files in dir,
-// sorted. Build constraints are ignored on purpose: a declaration that exists
-// on any platform is part of the API.
+// sorted: every exported name and the description lines of what it stands
+// for. Build constraints are ignored on purpose: a declaration that exists on
+// any platform is part of the API, and a name declared differently under two
+// constraints records both descriptions. A declaration it cannot describe
+// fails with ErrUndescribed.
 func Dump(dir string) ([]Entry, error) {
 	l, err := newLoader(dir)
 	if err != nil {
