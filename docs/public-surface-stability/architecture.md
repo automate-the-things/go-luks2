@@ -34,16 +34,47 @@ cryptsetup and the reverse, and breaking that is a defect, not a version bump
 | `github.com/jeremyhahn/go-luks2/pkg/filesystem` | Make, check, repair, detect, mount and unmount filesystems | [filesystems](../filesystems/) | `test/tools/apidump/surface/filesystem.tsv` |
 | `github.com/jeremyhahn/go-luks2/pkg/wipe` | Full-device sanitization: pattern passes and their verification (crypto-erase is `pkg/luks2`'s) | [wipe](../wipe/) | `test/tools/apidump/surface/wipe.tsv` |
 
-Each listing is the package's exported API, one declaration per line, in the
-format `apidump dump` writes: kind, name, declaring file. A struct's field names
-and an interface's method names are recorded on one line per type
-(`fields KDFParams{Type,Hash,...}`, `ifacemethods KeyProvider{...}`), so a
-removed field or method changes that line. Nothing under `internal/` or
-`cmd/` is a Go surface by itself, but seven exported types are aliases of
-internal ones: `Key`, `Error`, `LockTimeoutError`, `NotLockedMemoryError`,
-`KDFCalibrationError`, `DroppedEntry` and `LegacyToken`. Their fields and
-methods are part of the surface, and the listing records only the type name
-and an `alias` line, so the exported-API gate does not see a change to them.
+Each listing is the package's exported API in the format `apidump dump`
+writes: one fact per line, as kind, name, declaring file. A line of kind
+`func`, `method`, `type`, `iface`, `var` or `const` names an exported
+identifier. The other kinds describe what an identifier stands for, one line
+each, so a failing check names what changed:
+
+- `sig`: a function or method signature, with its type parameters, the
+  parameter and result types, `...` for a variadic parameter and the
+  receiver's pointer (`sig (*Volume).Close func() error`). Parameter names
+  are not part of the API and are not recorded.
+- `field`: an exported struct field with its type and quoted tag; `embed`: an
+  embedded field or interface, or the type terms of a constraint; `opaque`: a
+  struct that has unexported fields. Those are not listed one by one, but
+  adding the first one breaks an unkeyed literal.
+- `ifacesig`: an interface method's signature; `underlying`: the type a
+  defined non-struct type stands for (`underlying KDFType string`);
+  `typeparams`: a generic type's type parameters.
+- `vartype`: a variable's type; `constval`: a constant's type and exact value,
+  with `iota` resolved (`constval DefaultKeySize untyped int = 512`).
+- `fields KDFParams{Type,Hash,...}` and `ifacemethods KeyProvider{...}` list a
+  struct's field names and an interface's method names on one line, as
+  before.
+
+A type from another package is written with its import path (`time.Duration`,
+`github.com/jeremyhahn/go-enclave.ByteAccess`), so renaming an import changes
+no line, and moving a declaration between files changes only the file
+column, which the check ignores. A declaration present under any build
+constraint is listed, and a name declared differently under two constraints
+has both descriptions. An exported declaration `apidump` cannot describe
+fails the dump; it is never left out.
+
+Nothing under `internal/` or `cmd/` is a Go surface by itself, but several
+exported types are aliases of internal ones (`Key`, `Error`,
+`LockTimeoutError`, `NotLockedMemoryError`, `KDFCalibrationError`,
+`DroppedEntry` and `LegacyToken` in `pkg/luks2`; `Error` in every other
+`pkg/` package; `LockTimeoutError` in `pkg/wipe`). For an alias, the listing records the target (`aliasof Key
+= github.com/jeremyhahn/go-luks2/internal/volkey.Key`) and, when the target is
+a type of this module, the target's exported fields, its methods and the
+fields and methods promoted from the types it embeds, under the alias's name.
+A change to an aliased type's fields or methods therefore fails the
+exported-API gate like a change to a type declared in `pkg/`.
 
 ## The `luks2` command
 
@@ -112,7 +143,9 @@ Each guard fails the build on an incompatible change.
 - **The exported-API gate.** `make api-diff` (part of `make ci`, and the
   "API-diff gate" step of CI) runs `apidump surface test/tools/apidump/surface ./pkg`:
   every package under `pkg/` must match its listing exactly. A listed line
-  gone from the API fails as `removed (incompatible)`; an API line not listed
+  gone from the API fails as `removed (incompatible)`, naming the line: a
+  changed parameter, result, field type or tag, constant value, or member of
+  an aliased type removes its old description line; an API line not listed
   fails as `added (record it: make api-baseline)`; a package without a listing,
   or a listing without a package, fails too. The unit test
   `TestSurfaceBaselinesMatchTheTree` runs the same check, so `go test ./...`
