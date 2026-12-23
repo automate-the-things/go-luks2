@@ -1530,7 +1530,7 @@ func assertTagByteIsChecked(t *testing.T, loop string, l integrityLayout) {
 }
 
 // readMappingBlock reads one block of the mapping name. FADV_RANDOM keeps
-// readahead from pulling a neighbouring block's error into the read. The
+// readahead from pulling a neighboring block's error into the read. The
 // read goes through the page cache, where a failed tag is EIO; a direct read
 // would return dm-crypt's own EILSEQ.
 func readMappingBlock(name string, l integrityLayout, block uint64) error {
