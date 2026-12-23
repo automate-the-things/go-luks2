@@ -768,7 +768,7 @@ api-baseline: ## Record a deliberate API change: rewrite every test/tools/apidum
 	@LUKS2_SURFACE_UPDATE=1 $(GO) test -count=1 -run $(API_GOLDEN_TESTS) $(API_GOLDEN_PKGS)
 	@echo "recorded $(API_PKGS) in $(API_SURFACE), the CLI in internal/cli/testdata/surface and the tokens in pkg/*/testdata/tokens; review git diff"
 
-release-images: ## Write the golden volume of release TAG (REV=<commit> when the tag is not local) with that release's own code into pkg/luks2/testdata/releases
+release-images: ## Write the golden PBKDF2 and Argon2id volumes of release TAG (REV=<commit> when the tag is not local) with that release's own code into pkg/luks2/testdata/releases
 	@test -n "$(TAG)" || { echo "usage: make release-images TAG=<tag> [REV=<commit>]" >&2; exit 2; }
 	@set -e; rev="$(if $(REV),$(REV),$(TAG))"; top=$$(pwd); wt=$$(mktemp -d); \
 	reqs=$$($(GO) list -m -f '{{if and (not .Main) (not .Indirect)}}-require={{.Path}}@{{.Version}}{{end}}' all); \
@@ -780,9 +780,18 @@ release-images: ## Write the golden volume of release TAG (REV=<commit> when the
 		echo "release-images: $$rev needs modules the cache lacks; requiring this tree's direct dependency versions in the worktree" >&2; \
 		$(GO) mod edit $$reqs; GOFLAGS=-mod=mod GOPROXY=off $(GO) mod tidy >/dev/null 2>&1 || true; \
 	fi; \
-	GOFLAGS=-mod=mod GOPROXY=off $(GO) run test/tools/releaseimage/main.go -tag "$(TAG)" -rev "$$(git rev-parse "$$rev")" \
-		-sidecar "$$top/$(RELEASE_IMAGES)/$(TAG).json" > "$$top/$(RELEASE_IMAGES)/$(TAG).img.gz.b64"; \
-	echo "wrote $(RELEASE_IMAGES)/$(TAG).img.gz.b64 and $(TAG).json from $$rev; review git diff"
+	out="$$top/$(RELEASE_IMAGES)"; sha=$$(git rev-parse "$$rev"); tmp=$$(mktemp -d "$$out/.release-images.XXXXXX"); \
+	trap 'rm -rf "$$tmp"; git -C "$$top" worktree remove --force "$$wt" >/dev/null 2>&1 || true' EXIT; \
+	GOFLAGS=-mod=mod GOPROXY=off $(GO) build -o "$$tmp/releaseimage" test/tools/releaseimage/main.go; \
+	for kdf in pbkdf2 argon2id; do \
+		name="$(TAG)"; [ "$$kdf" = pbkdf2 ] || name="$(TAG)-$$kdf"; \
+		"$$tmp/releaseimage" -kdf "$$kdf" -tag "$(TAG)" -rev "$$sha" -sidecar "$$tmp/$$name.json" > "$$tmp/$$name.img.gz.b64"; \
+	done; \
+	for kdf in pbkdf2 argon2id; do \
+		name="$(TAG)"; [ "$$kdf" = pbkdf2 ] || name="$(TAG)-$$kdf"; \
+		mv "$$tmp/$$name.json" "$$out/$$name.json"; mv "$$tmp/$$name.img.gz.b64" "$$out/$$name.img.gz.b64"; \
+	done; \
+	echo "wrote $(RELEASE_IMAGES)/$(TAG).{img.gz.b64,json} and $(TAG)-argon2id.{img.gz.b64,json} from $$rev; review git diff"
 
 bench: ## Run benchmarks
 	@echo "$(COLOR_BOLD)Running benchmarks...$(COLOR_RESET)"

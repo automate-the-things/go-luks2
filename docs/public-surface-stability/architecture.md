@@ -200,36 +200,69 @@ Each guard fails the build on an incompatible change.
   [cryptsetup-interop](../cryptsetup-interop/architecture.md)). It runs in the
   integration container.
 - **Golden volumes from earlier releases.** `pkg/luks2/testdata/releases/`
-  holds, per release, `<tag>.img.gz.b64` (the volume, gzip then base64, so
-  the tree carries no binary) and `<tag>.json` (the binary-header fields and
-  the JSON metadata exactly as that release wrote them, and the commit it was
-  written from). The release's own code wrote each one:
-  `test/tools/releaseimage/main.go` formats a 17 MiB file volume (PBKDF2-SHA256,
-  aes-xts-plain64, so it opens in FIPS mode) with two passphrase keyslots and
-  a `systemd-recovery` token, and zeroes the unused keyslots area so the
-  image compresses. `TestReleaseImageOpens` opens each image, compares the
-  header with the sidecar (identity, sequence id, keyslots, digests,
-  segments, token types and the whole JSON metadata) and unlocks both
-  keyslots, which verifies the recovered volume key against the digest.
-  Covered: `v1.0.8-alpha` (the upgrade baseline), `v1.0.3-rc.1` and
-  `v1.0.3-alpha`. One image per kept release: the alphas between
-  `v1.0.3-rc.1` and `v1.0.8-alpha` are not covered.
-- **The upgrade from the previous release.** `TestUpgradeFromPreviousRelease`
-  takes the newest image (the first entry of `releaseImages`), rewrites it
-  with the current code (`AddKeyslot`, then `SetToken`), reopens it and
-  requires both header copies to agree, the sequence id to have moved on,
-  every JSON member the release wrote to keep its value (only the digest's
-  keyslot list may grow) and the old keyslots to still unlock. Both tests run
-  in `go test ./...` and in `make api-diff`, with no root and no device.
+  holds, per volume, `<name>.img.gz.b64` (the volume, gzip then base64, so
+  the tree carries no binary) and `<name>.json` (the binary-header fields and
+  the JSON metadata exactly as that release wrote them, the commit it was
+  written from and, from `v1.0.19-alpha` on, that commit's `VERSION`). The
+  release's own code wrote each one: `test/tools/releaseimage/main.go` formats
+  a 17 MiB file volume (aes-xts-plain64) and zeroes the unused keyslots area
+  so the image compresses. A release has up to two volumes:
 
-  To add the next release, run `make release-images TAG=<tag>` (add
-  `REV=<commit>` when the tag is not in the clone). The target checks the tag
-  out in a temporary worktree, copies the generator in and runs it there
-  offline; when the release's `go.mod` names a module version the cache
-  lacks, it requires this tree's direct-dependency versions inside the
-  worktree only. Then put the tag first in `releaseImages`
-  (`pkg/luks2/releaseimage_test.go`) and commit the two files. A release whose
-  image cannot be written keeps its entry with `skip` set to the reason.
+  - `<tag>`: PBKDF2-SHA256, so it opens in FIPS mode, with two passphrase
+    keyslots and a `systemd-recovery` token;
+  - `<tag>-argon2id`: Argon2id, the default outside FIPS mode, at the lowest
+    memory cost the package writes (64 MiB), with one passphrase keyslot and
+    no token.
+
+  `TestReleaseImageOpens` opens each image, compares the header with the
+  sidecar (identity, sequence id, keyslots, digests, segments, token types and
+  the whole JSON metadata) and unlocks every keyslot the sidecar lists, which
+  verifies the recovered volume key against the digest. Covered:
+  `v1.0.19-alpha` (the baseline, both volumes), and `v1.0.8-alpha`,
+  `v1.0.3-rc.1` and `v1.0.3-alpha` (PBKDF2 only). The alphas in between are
+  not covered. `TestReleaseImageBaselineIsListedInFull` fails when the
+  baseline lacks a volume, when a listed file is missing and when a file
+  belongs to no entry; no entry can be skipped.
+- **The upgrade from the previous release.** `TestUpgradeFromPreviousRelease`
+  takes both volumes of the baseline (the first entry of `releaseImages`),
+  rewrites each with the current code (`AddKeyslot` with the volume's own KDF,
+  then `SetToken`), reopens it and requires both header copies to agree, the
+  sequence id to have moved on, every JSON member the release wrote to keep
+  its value (only the digest's keyslot list may grow) and the old and new
+  keyslots to unlock.
+- **The baseline rule.** The baseline moves when what this library writes
+  changes, not on every tag. A change to the written header is recorded in the
+  pull request that makes it. Before the next release cut by hand, the
+  baseline moves to a released tag that contains the recorded changes, and the
+  record is emptied.
+
+  `TestReleaseImageBaselineWriter` checks it. It formats a fresh volume per
+  KDF with the generator's calls and compares the header with the baseline's
+  sidecar in both directions, leaving out only what differs per volume (the
+  UUID, the salts, and the digest's value and calibrated iteration count).
+  The record is `writtenSinceBaseline` in `pkg/luks2/releaseimage_test.go`: a
+  KDF and a JSON path, with a one-line reason. The test fails on a difference
+  that is not recorded, on a record that no longer differs, and on any record
+  once `VERSION` is not the baseline's. `VERSION` changes only in a release
+  cut by hand, so an ordinary merge stays green and such a release cannot
+  leave a record behind.
+
+  These tests run in `go test ./...`, in the FIPS job and in `make api-diff`,
+  with no root and no device.
+
+  To move the baseline:
+
+  1. Run `make release-images TAG=<tag>` (add `REV=<commit>` when the tag is
+     not in the clone). The target checks the tag out in a temporary worktree,
+     copies the generator in and runs it there offline; when the release's
+     `go.mod` names a module version the cache lacks, it requires this tree's
+     direct-dependency versions inside the worktree only. It writes both
+     volumes and moves them into place once both are complete.
+  2. Put the tag first in `releaseImages`, with `argon2id: true`.
+  3. Empty `writtenSinceBaseline`.
+  4. Commit the four files with the test change. The older images stay.
+
   The two `v1.0.3` images were written from their release preparation
-  commits, as the tags were not in the clone; the `v1.0.8-alpha` image was
-  written from the commit its tag points at (`source_rev` in each sidecar).
+  commits, as the tags were not in the clone; the `v1.0.8-alpha` and
+  `v1.0.19-alpha` images were written from the commits their tags point at
+  (`source_rev` in each sidecar).
