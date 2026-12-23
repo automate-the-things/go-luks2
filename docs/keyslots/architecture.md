@@ -60,7 +60,7 @@ chosen when a caller does not set one (see
   zero value is `PriorityDefault` (`TestPriorityZeroValueIsDefault`).
 - **`ErrWrongKey` when every bound keyslot is `ignore`.** Rejected: the
   passphrase was never judged, so the scan returns `ErrNoKeyslots`,
-  cryptsetup's "no usable keyslot" (`keyslotsByPriority` in
+  cryptsetup's "no usable keyslot" (`getVolumeKey` in
   `pkg/luks2/keyslot.go`).
 - **An interruptible derivation, hand-rolled or in an abandoned goroutine.**
   Rejected: a hand-rolled PBKDF2 would leave the Go FIPS module's approved
@@ -72,7 +72,8 @@ chosen when a caller does not set one (see
 ## Component boundaries
 
 Keyslot logic lives inside `pkg/luks2` (`keyslot.go`, `keyslot_v2.go`,
-`keyslotscreen.go`, `keyslotdevice.go`). The KDF
+`keyslotparams.go`, `keyslotscreen.go`, `keyslotdevice.go`, `kdf.go`,
+`kdfbudget.go`, `unlock.go`). The KDF
 derivation itself (PBKDF2/Argon2, calibration, cost floors) is
 `internal/kdf`; the anti-forensic split is `internal/af` and the area
 cipher is `internal/areacipher`. `pkg/luks2` owns
@@ -177,12 +178,16 @@ abandon. `ctx` is observed at the boundaries around derivations instead:
 - between keyslots in a scan, before the next keyslot's derivation starts
   (`getMasterKeySlot` in `pkg/luks2/keyslot.go`);
 - between digest checks of a recovered key (`verifyKeyAgainstDigests` in
-  `pkg/luks2/unlock.go`);
-- before each PBKDF2 calibration probe (`CalibratePBKDF2` in
-  `internal/kdf/calibration.go`).
+  `pkg/luks2/unlock.go`).
 
-The latency of a cancellation is therefore at most one derivation, which the
-per-keyslot cost ceilings and the per-operation budget above bound.
+PBKDF2 calibration does not observe the caller's `ctx`: `CalibratePBKDF2`
+(`internal/kdf/calibration.go`) checks the `ctx` it is given before each
+probe, but `benchmarkPBKDF2` (`pkg/luks2/kdf.go`) passes
+`context.Background()`, and the PBKDF2-SHA1 cost conversion
+(`internal/kdf/sha1.go`) takes none. The latency of a cancellation is
+therefore at most one derivation, which the per-keyslot cost ceilings and the
+per-operation budget above bound, or one calibration when a PBKDF2 keyslot is
+being written.
 `kdfcancellation_test.go` pins the destroyed-output behaviour, and
 `TestVerifyKeyAgainstDigestsObservesCancellationBetweenDigests` pins the
 digest checks: a cancellation during the first of several digests stops the

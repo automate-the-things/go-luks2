@@ -8,8 +8,9 @@ cryptsetup. Volumes interoperate with cryptsetup in both directions.
 
 Last verified: 2026-12-23
 
-Releases are prerelease tags (`vX.Y.Z-alpha` or `vX.Y.Z-rc.N`); the newest
-is the latest release on the project's GitHub releases page. See
+Releases are prerelease tags (`vX.Y.Z-alpha` or `vX.Y.Z-rc.N`), listed on the
+project's GitHub releases page. The newest has the highest version number; the
+page's "Latest" label can point at an older one. See
 [docs/README.md](docs/README.md#versioning-policy) for what a version number
 promises and the compatibility policy.
 
@@ -22,7 +23,14 @@ go get github.com/jeremyhahn/go-luks2/pkg/luks2               # library
 ```
 
 `go install` writes to your own Go directory, which `sudo` normally does not
-search; the second command copies the CLI to where it does.
+search; the second command copies the CLI to where it does. A CLI installed
+this way prints `luks2 version dev`; `go version -m /usr/local/bin/luks2` shows
+its version.
+
+Each GitHub release also carries the CLI as `luks-<tag>-linux-amd64` and
+`luks-<tag>-linux-arm64`, with their SHA-256 sums in `checksums.txt`. Check the
+sum (`sha256sum --ignore-missing -c checksums.txt`), then install the file as
+`/usr/local/bin/luks2`. These print their tag for `luks2 version`.
 
 ## Requirements
 
@@ -35,6 +43,8 @@ search; the second command copies the CLI to where it does.
   or editing the header of a file you own does not need root.
 - `RLIMIT_MEMLOCK` headroom of about 1 MiB per concurrent operation. See
   [Key custody](docs/volumes/architecture.md#key-custody).
+- 1 GiB of free memory to create or open a keyslot with the default Argon2id
+  cost; `--pbkdf-memory` lowers it for a new keyslot.
 - `mkfs.ext4`, `mkfs.xfs` or `mkfs.fat` when the CLI's `create` makes a
   filesystem (`ext4`, the default, `xfs` or `vfat`), and `blkid` when `mount`
   is not given `--type`. The rest of the CLI runs no external program.

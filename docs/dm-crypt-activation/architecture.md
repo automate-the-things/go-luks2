@@ -37,7 +37,7 @@ Rejected alternatives:
 
 | Package | Role |
 |---|---|
-| `pkg/dmcrypt` | The public surface: `Activate`, `Deactivate`, `Lookup`, `CheckKeyring`, `ValidateName`, `Mapping`, the error sentinels and `KeyringError` |
+| `pkg/dmcrypt` | The public surface: `Activate`, `Deactivate`, `Lookup`, `CheckKeyring`, `ValidateName`, `MaxNameLength`, `Mapping`, the error sentinels, `Error` and `KeyringError` |
 | `pkg/luks2` | Supplies `*Volume` and `*Key`; `(*Volume).Target` re-reads the header and re-verifies the key |
 | `internal/keyring` | The kernel-keyring calls (`add_key`, revoke, unlink, verify gone) and their error classification; `pkg/luks2` cannot import it |
 | `internal/dm` | The device-mapper ioctl layer: create and dm-integrity load, the retry budget for a transient hold, node placement; crypt load, resume, remove and info use the devmapper library |
@@ -135,8 +135,9 @@ two devices, the stack cryptsetup builds for the same header:
    [allow_discards] [fix_padding] [fix_hmac]`, the form of cryptsetup's
    `get_dm_integrity_params` in `lib/libdevmapper.c`. The length is the
    `provided_data_sectors` of the dm-integrity superblock at the segment
-   offset, read through the pinned device; a superblock with a bad magic or
-   version, a zero or wrong tag size, a block size other than the header's
+   offset, read by reopening the volume's path and checking that it is still
+   the same device number (`ErrDeviceChanged` if not); a superblock with a bad
+   magic or version, a zero or wrong tag size, a block size other than the header's
    sector size, or a data size of zero or past the segment is refused with
    `luks2.ErrInvalidHeader` before any device-mapper device is created.
 2. `<name>`, a crypt target over `<name>_dif` at offset 0, with the
@@ -145,9 +146,11 @@ two devices, the stack cryptsetup builds for the same header:
    then integrity key, goes through the keyring handoff below.
 
 `<name>_dif` carries the UUID `CRYPT-SUBDEV-<uuid>-<name>_dif`. A failure at
-either layer removes both. `Deactivate` removes the crypt mapping first, then
-`<name>_dif` when its UUID names the same volume; a `_dif` device of another
-volume is left alone.
+either layer removes both, or reports `ErrStillLive`. `Deactivate` removes the
+crypt mapping first, then `<name>_dif` when its UUID names the same volume; a
+`_dif` device of another volume is left alone. If `<name>` was removed or
+replaced by someone else during the wait, `Deactivate` returns nil and does
+not remove `<name>_dif`.
 
 ### What an authenticated segment detects
 
@@ -172,10 +175,12 @@ for example a counter or a hash of the device held in a TPM or by a remote
 party. Without an `integrity` member a segment detects neither: a modified
 sector decrypts to different data and the read succeeds.
 
-The integration suite pins both columns: a flipped byte reads back as `EIO`
-(`TestCompatOurIntegrityVolumeOpensInCryptsetup`), and a device written back
-to an earlier copy opens and reads that copy with no error
-(`TestCompatIntegrityReplayIsNotDetected`).
+The integration suite covers both columns in part. For all three types a
+flipped byte reads back as `EIO`
+(`TestCompatOurIntegrityVolumeOpensInCryptsetup`). For the two HMAC types a
+device written back to an earlier copy opens and reads that copy with no error
+(`TestCompatIntegrityReplayIsNotDetected`). The replay of an `aead` volume and
+a sector moved to another position are not covered by those tests.
 
 ## Trust boundary: the kernel-keyring handoff
 

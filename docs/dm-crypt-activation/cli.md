@@ -33,7 +33,8 @@ Unlocks `<device>` and creates `/dev/mapper/<name>`.
 | `--key-file <path>` | path | no | Read the passphrase from a file, or `-` for standard input; see [key input](../volumes/cli.md#key-input) |
 
 `<name>` starts with a letter or digit, continues with letters, digits and
-`_ . + -`, and is at most 127 bytes. `.`, `..` and `control` are refused. A
+`_ . + -`, and is at most 127 bytes (123 for a volume made with
+`--integrity`). `.`, `..` and `control` are refused. A
 bad name exits 1 with `invalid device-mapper mapping name`. The check runs
 in `Activate`, so the passphrase is read and the volume unlocked first; no
 mapping is created.
@@ -62,7 +63,7 @@ sudo luks2 open --key-file /etc/luks/backup.key /dev/sdb1 backup
 | `invalid device-mapper mapping name` | `ErrInvalidName` | 1 | The name breaks the rules above |
 | `mapping is already active` | `ErrActive` | 5 | `<name>` is in use; close it or pick another |
 | `could not` … `keyring` | `*KeyringError` (`ErrKeyringUnavailable` family) | 1 | The keyring syscalls are blocked, unsupported or out of quota; the message names the step that failed and the remedy |
-| `may still be live` | `ErrStillLive` | 1 | The open failed and the cleanup could not confirm the removal; run `luks2 close <name>` |
+| `may still be live` | `ErrStillLive` | 1 | The open failed and the cleanup could not confirm the removal; run `luks2 close` on the name the message gives (`<name>`, or `<name>_dif` for a volume made with `--integrity`) |
 | `no device node verifiably names` | `ErrNodeUnverified` | 1 | The device node could not be confirmed; the mapping was rolled back |
 | `master key verification failed` | `luks2.ErrWrongKey` | 2 | The key does not verify against the header |
 | `permission denied` | `dmcrypt.ErrPermissionDenied` | 2 | The process lacks the privilege for device-mapper; run as root. A refused keyring is `ErrKeyringBlocked` (CLI exit 1) |
@@ -85,8 +86,10 @@ Removes `/dev/mapper/<name>`. It does not detach a loop device.
 | `<name>` | string | yes | The mapping to close |
 
 Exit status per [the exit-status table](../volumes/cli.md#exit-status). A
-mapping that is held open (`ErrBusy`) exits 5; `ErrNotActive` and
-`ErrInvalidName` exit 1.
+mapping that is held open (`ErrBusy`) exits 5; `ErrNotActive`,
+`ErrInvalidName` and `ErrStillLive` exit 1. `ErrStillLive` means `<name>` is
+closed but its `<name>_dif` device (volumes made with `--integrity`) could not
+be removed; run the `dmsetup remove <name>_dif` the message gives.
 
 ```bash
 sudo luks2 unmount /mnt/backup
@@ -102,7 +105,8 @@ Behaviour that comes from `Lookup` and `Deactivate`:
   (`lsof`, `mount`, `dmsetup info -c`) and for deferring the removal
   (`dmsetup remove --deferred`).
 - If the mapping was removed or replaced during the retries, `close` does not
-  touch the replacement.
+  touch the replacement. An `--integrity` volume's `<name>_dif` is not removed
+  in that case.
 
 `close` itself also refuses while a filesystem on the mapping is mounted; that
 check is the CLI's and is described in volumes/cli.md.

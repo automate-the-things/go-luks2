@@ -1,6 +1,6 @@
 # Volumes — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against ffd751c
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Prerequisites
@@ -20,7 +20,10 @@
   the header. A volume this library created without `--integrity` needs about
   512 KiB; keyslots with a volume key over 128 bytes are refused before
   anything is derived.
-- No configuration file: the CLI reads none. `create` has no data-cipher,
+- No configuration file and no environment variable of its own: the CLI is
+  configured by its arguments and flags only. The `cli.md` pages list the
+  flags and their defaults; start with [this one](cli.md). The Go runtime's
+  `GODEBUG=fips140=on` or `only` selects [FIPS mode](../fips/user.md). `create` has no data-cipher,
   key-size or sector-size option; the library's `FormatParams` sets the data
   cipher, key size and sector size.
 
@@ -90,10 +93,24 @@ Detail: [keyslots/cli.md](../keyslots/cli.md#testkey).
 
 ### Run the CLI image
 
-`make docker-run ARGS="version"` builds the image from `build/docker/cli` and
-runs it with the seccomp profile and device rules the integration suite uses.
+`make docker-run ARGS="version"` builds the image `go-luks2-cli` from
+`build/docker/cli` and runs it with the seccomp profile and device rules the
+integration suite uses.
 [The integration container](engineering.md#the-integration-container) lists
-each privilege and why it is needed.
+each privilege and why it is needed. The host must have device-mapper loaded.
+
+That command gives the container none of your files or disks. To pass some in,
+run the launcher from the checkout, with Docker's own options before `--`:
+
+```bash
+make docker-build-cli docker-run-bin
+IMAGE=go-luks2-cli build/docker-run --rm -v /srv:/srv:ro -- header show /srv/data.luks
+```
+
+Root in the container cannot override file permissions, so the file must be
+one that root owns or that others can read. The image build installs
+`cryptsetup-bin`, `util-linux` and `kmod`, and no `mkfs` package: `create` on a
+file, which makes a filesystem, belongs on a host that has `mkfs.<type>`.
 
 ### Clean up after a crash
 
@@ -109,11 +126,16 @@ If `luks2` was killed, a mapping, a loop device or a keyring entry may remain:
 
 ### Upgrade
 
-Before 1.0.0 any release may change the API or the CLI. Read the entries
+Releases are prereleases (`-alpha` or `-rc.N`), and any of them may change the
+API or the CLI. Read the entries
 marked BREAKING in [CHANGELOG.md](../../CHANGELOG.md) and the
-[versioning policy](../README.md#versioning-policy). Then
+[versioning policy](../README.md#versioning-policy). The changes in an alpha
+published since the last CHANGELOG section are in
+[changelog.d](../../changelog.d/) at its tag. Then
 [back the header up](../header/user.md#back-up-and-restore-the-whole-header),
 install the new binary and run `sudo luks2 testkey <device>` on each volume.
+Open volumes can stay open: the mapping is in the kernel, and no `luks2`
+process stays running.
 
 ## Troubleshooting
 

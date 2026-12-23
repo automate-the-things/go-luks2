@@ -1,6 +1,6 @@
 # Kernel keyring — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 How a LUKS2 volume key gets from locked memory into dm-crypt without ever

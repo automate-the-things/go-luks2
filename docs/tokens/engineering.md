@@ -115,14 +115,15 @@ before handling a secret ([key custody](../volumes/engineering.md#key-custody-de
 ```go
 // AddToken: the caller builds the FIDO2 members as raw JSON, as
 // pkg/keyprovider.FIDO2.Token() does internally.
-up, pin := true, false
+up, pin, uv := true, false, false
 members, _ := json.Marshal(struct {
 	FIDO2Credential        string `json:"fido2-credential"`
 	FIDO2Salt              string `json:"fido2-salt"`
 	FIDO2RP                string `json:"fido2-rp"`
 	FIDO2UPRequired        *bool  `json:"fido2-up-required"`
 	FIDO2ClientPinRequired *bool  `json:"fido2-clientPin-required"`
-}{"...", "...", "io.systemd.cryptsetup", &up, &pin})
+	FIDO2UVRequired        *bool  `json:"fido2-uv-required"`
+}{"...", "...", "io.systemd.cryptsetup", &up, &pin, &uv})
 var raw map[string]json.RawMessage
 _ = json.Unmarshal(members, &raw)
 id, err := v.AddToken(ctx, luks2.Token{

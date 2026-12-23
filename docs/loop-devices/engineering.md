@@ -36,7 +36,7 @@ var (
 
 | Name | Contract |
 |---|---|
-| `Attach` | Attaches `file`, read-write and whole, to a free loop device and waits for its node to appear. The `Device` records the file's device and inode from the descriptor handed to `LOOP_SET_FD`. |
+| `Attach` | Attaches `file`, read-write and whole, to a free loop device and waits for its node to appear. It does not check that `file` is a regular file. The `Device` records the file's device and inode from the descriptor handed to `LOOP_SET_FD`. |
 | `Find` | Returns the loop device whose backing file has the same device and inode as `file`, whatever path either was named by. With several, the first in filename order (`loop10` before `loop2`). |
 | `Lookup` | Returns a `Device` for a `/dev/loopN` node, attached or not. It records what the device is attached to now, or nothing; that is what `Detach` later holds it to. |
 | `Device.Path` | The node, such as `/dev/loop0`, as `Attach` built it or the caller passed it. |
