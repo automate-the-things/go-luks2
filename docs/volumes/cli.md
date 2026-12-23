@@ -221,9 +221,11 @@ option that does not apply to the chosen KDF, an empty value, a value that is
 not a whole number above zero, and `--pbkdf argon2id` or `argon2i` in FIPS mode
 (`ErrFIPSNotApproved`) all exit 1. The Argon2 cost bounds (memory under 65536,
 and the time and thread limits) are part of the same pre-prompt check
-(`KDFParams.Validate`), so they fail before the prompt too. The PBKDF2 bounds (a
-count under the hash's floor, `--iter-time` over 600000) are the library's and
-are only enforced when the keyslot is written, after the prompt.
+(`KDFParams.Validate`), so they fail before the prompt too, and so do the PBKDF2
+bounds that hold for every keyslot: a count under 1000 or over 100000000, and
+`--iter-time` over 600000. A count from 1000 up to the hash's floor is only
+refused when the keyslot is written, after the prompt, because a recovery key
+may use it.
 
 Defaults without options: AES-XTS with a 512-bit key, 512-byte sectors,
 Argon2id at time 4, 1 GiB, 4 threads. The output names the KDF used. See
