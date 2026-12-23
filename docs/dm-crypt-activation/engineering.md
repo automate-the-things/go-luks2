@@ -1,6 +1,6 @@
 # dm-crypt activation — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Design and boundaries: [architecture.md](architecture.md).
@@ -129,6 +129,12 @@ out.
 verify the key, and the `pkg/luks2` errors from reading the header and
 describing the target. They pass through unchanged.
 
+`Activate` also uses three shared kinds of `pkg/luks2`:
+`luks2.ErrInvalidArgument` for a nil volume or key and a zero or negative
+sector size, `luks2.ErrInvalidHeader` for a dm-integrity superblock that does
+not match the header, and `luks2.ErrIO` for a device-mapper or device failure
+with no finer kind. `Deactivate` and `Lookup` use `luks2.ErrIO` the same way.
+
 When a rollback also fails, the returned error joins the cause with the
 rollback's, so `errors.Is` matches both (for instance `ErrKeyringFailed` and
 `ErrStillLive`).
@@ -138,8 +144,8 @@ unverifiable node, an inspection error during rollback (reported as
 `ErrStillLive`, not as success), and an identity the caller cannot establish
 before a `Deactivate` removal.
 
-`ErrDeviceInUse`, `ErrDeviceCacheStale` and the other shared device kinds are
-not raised by this package.
+`luks2.ErrDeviceInUse`, `luks2.ErrDeviceCacheStale` and the other shared
+device kinds are not raised by this package.
 
 ## Configuration
 
