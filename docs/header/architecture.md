@@ -1,6 +1,6 @@
 # Header — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 A LUKS2 header is two copies of a 4096-byte binary header plus a JSON area,
@@ -93,12 +93,12 @@ reads or writes a header by device path.
   nested metadata object; see "Encoding", below, for the limits.
 - Every operation that writes the container takes an exclusive `flock` on the
   device, waiting up to 30 s (`DefaultLockWait`) before `LockTimeoutError`
-  ([volumes/architecture.md](../volumes/architecture.md#volume-target-and-activation) covers the
+  ([volumes/architecture.md](../volumes/architecture.md#data-flow) covers the
   lock order itself; this is the header-write side of it). Its reads and
   writes go through the descriptor it locked, or through an `O_EXCL`
-  descriptor proven to be the same file: the path is opened again only for
-  that in-use claim, and the open is refused with `ErrDeviceChanged` unless
-  its device, inode and rdev match the locked one.
+  descriptor that reopens that same descriptor through `/proc/self/fd`
+  (`(*Locked).Claim` in `internal/device/lock.go`): the operator's path is
+  never resolved again, so a re-pointed symlink cannot move the write.
 
 ## Layout
 
@@ -194,9 +194,9 @@ Pretty-printed here; values are illustrative.
 | `config` | JSON area size, keyslots area size, optional `requirements` |
 
 A container whose `config.requirements.mandatory` lists anything is refused
-for writing, unlocking and activation (`ErrUnsupportedRequirement`): this library
-implements none of those features, online reencryption included. It can still
-be read.
+for writing, unlocking and activation (`ErrUnsupportedRequirement`). It can
+still be read. The one exception is online reencryption, whose headers only
+`Volume.Reencrypt` and `Volume.ResumeReencrypt` write (below).
 
 For online reencryption, reading goes one step further: the header package
 models and validates the state cryptsetup leaves in the header mid-run, read
@@ -216,14 +216,14 @@ the segment table cryptsetup commits at a given checkpoint, hot or between
 zones, and refuses a checkpoint cryptsetup would never write
 (`ErrInvalidHeader`). Both are pure functions of the header.
 
-The headers a run writes are now built as well, also as pure functions.
+The headers a run writes are built as pure functions too.
 `ReencryptInit` returns the header cryptsetup's `reencrypt_init` writes: the
 reencrypt keyslot in a free keyslot area, the backup segments, the new and
 verification digests (their values are inputs) and the requirement flag.
 `ReencryptCheckpoint` returns the header at a checkpoint: the segment table of
 `ReencryptSegmentsAt` with each digest's `segments` list reassigned.
 
-`pkg/luks2` now writes the init and checkpoint headers through an exported
+`pkg/luks2` writes the init and checkpoint headers through an exported
 data path: `Volume.Reencrypt` rotates the volume key (with an optional change
 among the ciphers `Format` writes) under checksum, journal or none resilience,
 and `Volume.ResumeReencrypt` continues a run this library or cryptsetup
@@ -254,8 +254,7 @@ stripped: a read and a re-encode keep `config.requirements` byte for byte.
 A segment's `integrity` object may carry `key_size` (1.1.4, integer, optional):
 the integrity key size in bytes, set only when it differs from the integrity
 type's default. `internal/header`'s `(*Segment).IntegrityKeySize` reports it;
-absent reads as absent. The public `luks2.Segment` does not carry it, because
-unlocking refuses a segment with an `integrity` member.
+absent reads as absent. The public `luks2.Segment` does not carry it.
 A non-integer `key_size` fails with `ErrInvalidHeader`. The specification gives
 no range, so none is enforced. The member stays in the raw object and
 re-encodes exactly as read.
@@ -324,8 +323,9 @@ work an unlock does before any passphrase is checked.
   whitelisted: cipher characters, `sector_size` (512, 1024, 2048 or 4096) and
   `iv_tweak`. Activation (`Target`) refuses a segment that starts inside the
   header or keyslots area, including a detached header's offset 0
-  (`ErrInvalidHeader`); unlocking refuses a segment with an `integrity` member
-  (`ErrUnsupported`). A detached header's
+  (`ErrInvalidHeader`); unlocking refuses a segment on dm-integrity unless
+  `internal/integrity` maps it to a supported combination for its volume key
+  size, and in FIPS mode an approved one (`ErrUnsupported`). A detached header's
   keyslots are still read and managed: its data, at offset 0 of another
   device, overlaps no keyslot area, as cryptsetup also holds.
 - A digest is derived to the length its hash implies, or to 32 bytes (older
@@ -353,10 +353,11 @@ unconditionally. Both write a sequence ID one above both copies.
 
 ## What this feature deliberately does not do
 
-No online reencryption: its metadata is read and validated, but this
-library does not run, resume or finish one. No dm-integrity segments, no mandatory requirement
-this library does not name explicitly — a mandatory requirement is
-`ErrUnsupportedRequirement` and a dm-integrity segment is refused for
+Online reencryption is a forward key rotation only (`reencrypt` mode, no
+`encrypt` or `decrypt`, no backward run, no integrity-protected volume); any
+other run is refused with `ErrUnsupported`. A mandatory requirement other than
+online reencryption is refused with `ErrUnsupportedRequirement`, and a
+dm-integrity segment outside the supported combinations is refused for
 unlocking with `ErrUnsupported`; neither is silently accepted.
 
 Nor does it provide these header operations, which a volume's owner runs with
