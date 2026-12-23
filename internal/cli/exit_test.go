@@ -59,7 +59,6 @@ func TestExitCodeWrapsThroughCustomErrors(t *testing.T) {
 	}
 }
 
-
 // TestExitCodeFirstMatchingRowWins joins an error of every two exit-status rows, in both orders, and wants the lower
 // status: the order of the rows decides, not the order of the joined errors. The table is written by hand so that a
 // reordered exitTable fails here.
