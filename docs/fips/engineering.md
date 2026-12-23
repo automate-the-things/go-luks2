@@ -90,7 +90,7 @@ given no KDF type; `ChangeKeyslot` with a zero `KDF` keeps the slot's existing
 KDF instead. The FIPS default is calibrated to
 `KDFParams.IterTime` (2000 ms by default) and, for a caller's passphrase, never
 below 210,000 iterations whatever the budget; a generated recovery key's floor
-is lower. A caller that names no type but sets an
+is 1,000 iterations (`kdf.MinPBKDF2Iterations`), since the key is 256 random bits. A caller that names no type but sets an
 Argon2 cost gets `argon2id`, which FIPS mode refuses.
 
 ## Error semantics
