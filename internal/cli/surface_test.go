@@ -70,12 +70,36 @@ func resolveVerb(t *testing.T, verb string) *command {
 
 // cliSurface lists the luks2 command's verbs, flags and exit statuses, one
 // tab-separated line each.
+// globalForms runs each candidate global form through dispatch and lists the
+// ones that work, one "global" line per group: a help form must exit 0 and
+// print topUsage, a version form must exit 0 and print the version line. A
+// form dropped from dispatch therefore drops out of the listing. An alias
+// added to dispatch is not found unless it is added to the candidates here.
+func globalForms(t *testing.T) []string {
+	t.Helper()
+	groups := []struct {
+		candidates []string
+		ok         func(out []byte) bool
+	}{
+		{[]string{"help", "-h", "--help"}, func(out []byte) bool { return string(out) == topUsage }},
+		{[]string{"version", "-v", "--version"}, func(out []byte) bool { return bytes.HasPrefix(out, []byte("luks2 version ")) }},
+	}
+	var lines []string
+	for _, g := range groups {
+		kept := []string{"global"}
+		for _, form := range g.candidates {
+			if code, out := runSurface(t, "", form); code == 0 && g.ok(out) {
+				kept = append(kept, form)
+			}
+		}
+		lines = append(lines, strings.Join(kept, "\t"))
+	}
+	return lines
+}
+
 func cliSurface(t *testing.T) []string {
 	t.Helper()
-	lines := []string{
-		"global\thelp\t-h\t--help",
-		"global\tversion\t-v\t--version",
-	}
+	lines := globalForms(t)
 
 	verbs := RegisteredVerbs()
 	sort.Strings(verbs)
