@@ -1,6 +1,6 @@
 # go-luks2 specification
 
-> **Status: NORMATIVE** · Owner: Software Department · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Owner: Software Department · Last verified: 2026-12-23 against 933bde2
 > Conflicts with this document are defects. Fix them here first.
 
 A feature listed in SPEC.md, in any status, is never deleted: not its docs,
