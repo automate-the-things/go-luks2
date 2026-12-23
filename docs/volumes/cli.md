@@ -62,7 +62,7 @@ one table; the other command documents link here.
 | Status | Meaning | Errors that give it |
 |---|---|---|
 | 0 | Success | |
-| 1 | Wrong parameters, or any failure not listed below | Usage errors (bad, missing or unknown arguments, which also print the command's usage), a canceled confirmation (`wipe`, `header restore`, block-device `create`), invalid KDF options, and every error with no row of its own |
+| 1 | Wrong parameters, or any failure not listed below | Usage errors (bad, missing or unknown arguments, printed on stderr as `usage: <command>: <detail>`; a command's usage is also printed on stdout only for a missing or wrong argument count of `create`, `open`, `close`, `info`, `mount`, `unmount` or `wipe` (a file `create` with no size prints a one-line usage), and for a `mount` whose `--type` or `-t` is given empty or whose `--type` and `-t` name different types; every other option error, including an unknown option or an option with no value, prints no usage), a canceled confirmation (`wipe`, `header restore`, block-device `create`), invalid KDF options, and every error with no row of its own |
 | 2 | No permission, or a bad passphrase | `ErrWrongKey`, `ErrInvalidCredential`, `ErrPermissionDenied`, and a new passphrase whose confirmation did not match |
 | 3 | Out of memory | `ErrProtectedMemory`: locked memory could not be obtained |
 | 4 | Wrong device | `ErrDeviceNotFound`, `ErrNotLUKS2`, `ErrInvalidHeader` |
@@ -71,7 +71,9 @@ one table; the other command documents link here.
 An error is matched through whatever wraps it, and the first row that matches
 wins, in the order 2, 3, 4, 5. `dmcrypt.ErrStillLive` and `dmcrypt.ErrNotActive`
 have no row and exit 1. Running `luks2` with no command, or with an
-unknown command or group verb, prints the usage and exits 1. The table is
+unknown command, prints the usage and exits 1; a group such as `header`,
+`token` or `recovery` given no verb or an unknown verb prints the group's
+usage and exits 1. The table is
 `exitTable` in `internal/cli/exit.go`, and `exitCode` applies it.
 
 `SIGINT` and `SIGTERM` cancel the running command (`cmd/luks2/main.go` runs it
@@ -243,7 +245,7 @@ Named as cryptsetup names them. Also accepted by
 | Option | Meaning |
 |---|---|
 | `--keyslot-cipher <spec>` | Cipher of the new keyslot's area: `aes-xts-plain64` (default), `aes-xts-plain`, `aes-cbc-essiv:sha256`, `aes-cbc-plain64` or `aes-cbc-plain` |
-| `--keyslot-key-size <bits>` | Key size of that area. Default: the volume key's size for XTS (512 at the default), 256 for CBC |
+| `--keyslot-key-size <bits>` | Key size of that area. Default: the volume key's size for XTS (512 at the default; with `--integrity`, 512 whatever the volume key's size, as cryptsetup's `luksFormat --integrity` writes), 256 for CBC |
 
 A spec outside the list, an empty value, or a key size that is not a whole
 number of bytes above zero exits 1 before the passphrase prompt and before any
@@ -362,7 +364,7 @@ sudo luks2 close backup
 luks2 info <device>
 ```
 
-Prints a summary from the primary header. Works on a block device, a loop
+Prints a summary from the current header: of the two copies, the valid one with the higher sequence id, as cryptsetup chooses. Works on a block device, a loop
 device or a container file.
 
 ```
@@ -386,14 +388,14 @@ Keyslot Details:
 Volume is valid and accessible
 ```
 
-"Valid" means the primary header parsed; it says nothing about whether a
+"Valid" means a header copy parsed; it says nothing about whether a
 passphrase opens the volume. Use [testkey](../keyslots/cli.md#testkey) for
 that, and [keyslots](../keyslots/cli.md#keyslots) for KDF details.
 
 If the header holds keyslot or token entries written as JSON `null`, they are
 listed on stderr: they are ignored, and the next header write removes them.
 
-If the primary header cannot be read, the exit status is the error's own (4 for
+If neither header copy can be read, the exit status is the error's own (4 for
 a missing device or one that is not LUKS2). To ask only "is this LUKS", use
 [isluks](../header/cli.md#isluks).
 
@@ -463,7 +465,7 @@ set -eu
 KEY=/etc/luks/backup.key   # mode 0400, root-owned
 
 luks2 open --key-file "$KEY" /dev/sdb1 backup
-trap 'luks2 unmount /mnt/backup; luks2 close backup' EXIT
+trap 'luks2 unmount /mnt/backup || :; luks2 close backup' EXIT
 luks2 mount backup /mnt/backup
 rsync -a --delete /srv/ /mnt/backup/srv/
 ```
