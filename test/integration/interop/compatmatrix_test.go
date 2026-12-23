@@ -1500,6 +1500,69 @@ func TestCompatCryptsetupsMaximumKeyslotsAndCostsAreNotRefused(t *testing.T) {
 		t.Fatalf("TestKey through all 32 keyslots of a cryptsetup header: %v", err)
 	}
 
+	assertNo33rdKeyslot(t, loop)
+}
+
+// TestCompatOurMaximumKeyslotsOpenInCryptsetup is the other direction: a
+// header go-luks2 filled with 32 keyslots, each with its own passphrase, is
+// listed in full by cryptsetup and opens by keyslot number.
+func TestCompatOurMaximumKeyslotsOpenInCryptsetup(t *testing.T) {
+	requireCryptsetupDeclared(t)
+	defer parallel(t)()
+
+	passphrase := func(slot int) []byte {
+		if slot == 0 {
+			return []byte(matrixPassphrase)
+		}
+		return []byte("matrix-our-slot-" + strconv.Itoa(slot))
+	}
+	loop, _ := activationLoop(t, "matrix.img", 96, nil)
+	if err := Format(FormatOptions{Device: loop, Passphrase: passphrase(0), PBKDFIterTime: 1}); err != nil {
+		t.Fatalf("Format: %v", err)
+	}
+	want := []string{"0"}
+	for slot := 1; slot < luks2.MaxKeyslots; slot++ {
+		opts := *matrixAddKeyOptions
+		opts.Keyslot = &slot
+		if err := AddKey(loop, passphrase(0), passphrase(slot), &opts); err != nil {
+			t.Fatalf("AddKey into keyslot %d: %v", slot, err)
+		}
+		want = append(want, strconv.Itoa(slot))
+	}
+
+	if got := dumpedKeyslots(mustCryptsetupPassphrase(t, "", "luksDump", loop)); !slices.Equal(got, want) {
+		t.Fatalf("cryptsetup luksDump lists keyslots %v, want %v", got, want)
+	}
+	for _, slot := range []int{0, 15, 31} {
+		if !csOpens(t, loop, passphrase(slot), "--key-slot", strconv.Itoa(slot)) {
+			t.Errorf("cryptsetup does not open keyslot %d with its own passphrase", slot)
+		}
+	}
+	if csOpens(t, loop, passphrase(15), "--key-slot", "31") {
+		t.Error("cryptsetup opened keyslot 31 with keyslot 15's passphrase")
+	}
+
+	assertNo33rdKeyslot(t, loop)
+}
+
+// dumpedKeyslots returns the keyslot numbers of a cryptsetup luksDump, in
+// its order. Only a keyslot's own line is "  <number>: luks2"; tokens,
+// segments and digests name other types.
+func dumpedKeyslots(dump string) []string {
+	var slots []string
+	for line := range strings.Lines(dump) {
+		if number, ok := strings.CutSuffix(strings.TrimSpace(line), ": luks2"); ok {
+			slots = append(slots, number)
+		}
+	}
+	return slots
+}
+
+// assertNo33rdKeyslot requires that both tools refuse to add a keyslot to
+// the full header on loop, that go-luks2 does so with ErrNoSpace, and that
+// neither changes a header byte.
+func assertNo33rdKeyslot(t *testing.T, loop string) {
+	t.Helper()
 	before := deviceDigest(t, loop, 16<<20)
 	if _, ok := cryptsetupWithStdin(t, "", append(append([]string{"luksAddKey", "--key-file", matrixKeyFile(t, []byte(matrixPassphrase))}, matrixCheap...),
 		loop, matrixKeyFile(t, []byte(matrixNew)))...); ok {
