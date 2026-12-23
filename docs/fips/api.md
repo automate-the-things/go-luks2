@@ -1,6 +1,6 @@
 # FIPS 140-3 — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against a9c840c
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. go-luks2 is an embedded Go
@@ -9,7 +9,7 @@ library; it has no REST, gRPC, QUIC, MCP or Unix-socket transport.
 | Capability | Embedded (Go call) |
 |---|---|
 | Get the default KDF for the current mode | `DefaultKDFType() KDFType` (`KDFPBKDF2` in FIPS mode, `KDFArgon2id` otherwise) |
-| Check, before any device is touched, whether a KDF may be used in this process | `(KDFParams).Validate() error` (refuses an Argon2 KDF, named or implied by its cost, in FIPS mode with `ErrFIPSNotApproved`) |
+| Check, before any device is touched, whether a KDF may be used in this process | `(KDFParams).Validate() error` (in FIPS mode refuses an Argon2 KDF, named or implied by an Argon2 cost field, and a PBKDF2 `Hash` of SHA-1, with `ErrFIPSNotApproved`) |
 | Recognize a volume FIPS mode cannot open until it is imported | `(*Volume).Unlock` in a FIPS process fails with a `*FIPSImportRequiredError` naming the non-approved keyslots and digests; `errors.Is(err, ErrFIPSImportRequired)` |
 | Import a non-approved volume into FIPS compliance | `(*Volume).MigrateToFIPS(ctx context.Context, pass enclave.ByteAccess, p MigrateParams) (*Migration, error)` |
 
@@ -52,7 +52,7 @@ non-approved keyslots removed.
 
 | Identifier | Meaning |
 |---|---|
-| `ErrFIPSNotApproved` | A derivation would use Argon2 or SHA-1 in FIPS mode |
+| `ErrFIPSNotApproved` | The requested algorithm is not approved by the Go Cryptographic Module and the process runs in FIPS mode (Argon2, SHA-1) |
 | `ErrFIPSImportRequired`, `*FIPSImportRequiredError` (`Device`, `Keyslots`, `Digests`) | The refusal of a volume that needs `MigrateToFIPS`; `Keyslots` and `Digests` are `[]NonApprovedKDF` |
 | `NonApprovedKDF` (`ID`, `Type`, `Hash`, `Reason`), `(NonApprovedKDF).String()` | One keyslot or digest the policy does not approve, and why |
 | `ErrFIPSMigration`, `*FIPSMigrationError` (`Device`, `Stage`, `State`, `Err`) | A failed `MigrateToFIPS` |
