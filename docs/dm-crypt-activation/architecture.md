@@ -97,7 +97,10 @@ is already gone by the time a mapping exists.
 `Lookup(ctx, name)` reads device-mapper and returns a `Mapping` or
 `ErrNotActive`.
 
-Nothing is persisted by this package. The mapping lives in the kernel until
+Activation persists nothing. The package's one write to the medium is the data
+area pass `Volume.Format` runs through it for an authenticated segment: it
+writes the dm-integrity superblock and zeroes the data area
+([integrity](../integrity/architecture.md)). The mapping lives in the kernel until
 `Deactivate` or a reboot; the key entry lives in the kernel keyring only for
 the duration of the load and resume.
 

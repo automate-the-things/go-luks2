@@ -30,6 +30,7 @@ Each row is done by one tool and checked by the other; the tests are in
 | Reencryption: a finished rotation (`(*Volume).Reencrypt`) opens in cryptsetup | ✓ | – | `TestInteropOurRotationOpensInCryptsetup` |
 | Reencryption resumed by the other tool (`(*Volume).ResumeReencrypt`; `cryptsetup reencrypt --resume-only`), after `--init-only`, a killed run or a canceled rotation | ✓ | ✓ | `TestInteropCryptsetupResumesOurs`, `TestInteropResumeCryptsetupInitOnly`, `TestInteropResumeInterruptedCryptsetup` |
 | 32 keyslots: a full cryptsetup header opens; neither tool adds a 33rd | – | ✓ | `TestCompatCryptsetupsMaximumKeyslotsAndCostsAreNotRefused` |
+| `--integrity` with an `integrity.key_size` that matches the integrity type (LUKS2 1.1.4; written by hand, cryptsetup 2.7.5 cannot): kept byte for byte by cryptsetup's rewrite; one that does not match is refused with `ErrUnsupported` | ✓ | ✓ | `TestCompatIntegrityKeySizeSurvivesBothTools` |
 | Detached header (`--header`): read, keyslots managed | – | ✓ | `TestCompatMatrix/detached_header*`, `pkg/luks2` `TestDetachedHeaderKeyslotsAreManageable` |
 | Detached header: activation | – | refused | `test/integration/header` `TestADetachedHeaderIsNeverActivated` |
 | Concurrent writers: every write path against a cryptsetup write | ✓ | ✓ | `pkg/luks2` `TestCryptsetupWaitsForEveryWritePath`, `TestEveryWritePathWaitsForCryptsetup` |
@@ -67,7 +68,6 @@ Refused with a typed error and nothing written:
 
 | Container | go-luks2 | Test |
 |---|---|---|
-| `--integrity` with `integrity.key_size` (LUKS2 1.1.4; written by hand, cryptsetup 2.7.5 cannot) | Read and re-encoded byte for byte, also after cryptsetup's own rewrite; `Volume.Unlock`: `ErrUnsupported` | `TestCompatIntegrityKeySizeSurvivesBothTools` |
 | `inline-hw-tags` requirement (LUKS2 1.1.4; written by hand, cryptsetup 2.7.5 cannot) | Read with the flag kept; `Volume.Unlock` and `AddKeyslot`: `ErrUnsupportedRequirement` naming `inline-hw-tags`, device unchanged. cryptsetup 2.7.5 refuses it as an unknown requirement | `TestCompatInlineHWTagsIsKeptAndRefusedByBothTools` |
 | Mid-reencryption (`cryptsetup reencrypt` or `(*Volume).Reencrypt` not finished) | `Volume.Unlock`: `ErrUnsupportedRequirement`; `(*Volume).ResumeReencrypt` finishes it (see the matrix) | `test/integration/dmcrypt` `TestAnInterruptedCryptsetupReencryptIsRefusedForActivation` |
 | LUKS1 (convert it with `cryptsetup convert --type luks2`) | `ErrNotLUKS2` from `(*Volume).Header` | `pkg/luks2` `TestReadHeaderRefusesALUKS1Container` |

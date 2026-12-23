@@ -135,7 +135,7 @@ or allocation.
 
 | Field | Bound |
 |---|---|
-| `key_size` | declared 1–1024 bytes; only 16, 24, 32, 48 or 64 is tried (an AES data key) |
+| `key_size` | declared 1–1024 bytes; only 16, 24, 32, 48 or 64 is tried (an AES data key), or also 96 or 128 when every bound segment has integrity |
 | `area.key_size` | 32, 48 or 64 for an XTS area, 16, 24 or 32 for CBC |
 | `af.stripes` | 1–4000 |
 | `area.size` | 1 byte – 128 MiB (cryptsetup's `LUKS2_MAX_KEYSLOTS_SIZE`) |

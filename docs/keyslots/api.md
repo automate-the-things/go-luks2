@@ -33,7 +33,7 @@ The keyslot limit is `MaxKeyslots` (32, ids 0–31). `Key` is the volume key
 | `ErrUnsupported` | An area cipher or KDF this package does not implement; in FIPS mode also a non-XTS area cipher or an area key that is not 256 or 512 bits (then also `Is ErrFIPSNotApproved`) |
 | `ErrInvalidArgument` | `KeyslotKeySize` is not a whole number of bytes or cannot key the area cipher (`pkg/luks2/keyslotparams.go`) |
 | `*KDFCostError` | A KDF cost is outside its permitted range (`Is ErrInvalidArgument`) |
-| `*KDFCalibrationError`, `ErrKDFCalibration` | PBKDF2 calibration could not run |
+| `*KDFCalibrationError`, `ErrKDFCalibration` | PBKDF2 calibration could not run; fields `Hash`, `TargetMs` (requested budget), `Probe` (largest iteration count run), `Elapsed` (how long it took) and `Err` |
 
 No request/response schema, status code mapping or `scp` permission applies:
 there is no transport boundary inside this call. See

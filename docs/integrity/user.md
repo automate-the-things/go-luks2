@@ -27,6 +27,9 @@ file path.
 
 ```bash
 sudo luks2 open /dev/sdb1 data
+sudo mkfs.ext4 /dev/mapper/data   # first time only: create makes no filesystem here
+sudo luks2 mount data /mnt/data
+sudo luks2 unmount /mnt/data
 sudo luks2 close data
 ```
 
@@ -48,10 +51,10 @@ Set `luks2.FormatParams.Integrity` and link `pkg/dmcrypt`; see
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| `--integrity needs a block device` | The path is a file or does not exist | Attach the image to a loop device and pass the loop device |
+| `--integrity needs a block device`, or `file already exists` | The path is a file, or a file to be created | Attach the image to a loop device and pass the loop device |
 | `create` is slow | Every sector is written to give it a valid tag | Expected; it is a full-device write |
 | `open` refuses the volume as unsupported | A cryptsetup volume with another integrity type (e.g. `crc32c`), a dm-integrity journal, or an AES-GCM volume in FIPS mode | Only `hmac(sha256)` and `hmac(sha512)` over `aes-xts-plain64`, and `aead` over `aes-gcm-random` outside FIPS mode, are supported |
-| `open` exits 4 naming the dm-integrity superblock | The superblock is damaged or does not match the header | The data area was not formatted, or was overwritten; if `create` was interrupted, run it again |
+| `open` exits 4 naming the dm-integrity superblock | The superblock is damaged or does not match the header | The data area was not formatted, or was overwritten; if `create` was interrupted, run it again with `--force`, which overwrites the header it left |
 | Reads fail with `EIO` | The sector's data or tag changed on the medium | The sector is lost; restore it from a backup |
 | `close` reports `data_dif` could not be removed | Something still holds the dm-integrity device | Release it, then run the `dmsetup remove` command the message names |
 | A name is refused at `open` | `<name>_dif` must also fit the 127-byte limit | Use a shorter name |
