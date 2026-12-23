@@ -1385,7 +1385,7 @@ func (l *loader) basicOf(sf *srcFile, typ ast.Expr, depth int) (string, error) {
 	return "", undescribed("%s: not a constant type", sf.base)
 }
 
-// defaultType is the type a variable initialised with constant c takes.
+// defaultType is the type a variable initialized with constant c takes.
 func defaultType(c cval) string {
 	switch c.typ {
 	case "untyped bool":
