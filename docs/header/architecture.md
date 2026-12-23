@@ -325,7 +325,8 @@ work an unlock does before any passphrase is checked.
   header or keyslots area, including a detached header's offset 0
   (`ErrInvalidHeader`); unlocking refuses a segment on dm-integrity unless
   `internal/integrity` maps it to a supported combination for its volume key
-  size, and in FIPS mode an approved one (`ErrUnsupported`). A detached header's
+  size (`ErrUnsupported` otherwise), and in FIPS mode an approved one
+  (`ErrFIPSNotApproved` otherwise). A detached header's
   keyslots are still read and managed: its data, at offset 0 of another
   device, overlaps no keyslot area, as cryptsetup also holds.
 - A digest is derived to the length its hash implies, or to 32 bytes (older
