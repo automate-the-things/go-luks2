@@ -5,7 +5,7 @@
 
 No verb of its own: the keyring is exercised by `luks2 open`, and by
 `luks2 create` when it is given a file, which opens the new volume as
-`luks-auto`. There is no preflight verb; `CheckKeyring` is a library call
+`luks-auto`, or with `--integrity` on a block device. There is no preflight verb; `CheckKeyring` is a library call
 ([api.md](api.md)).
 
 Flags, arguments and exit codes for both verbs are in
