@@ -7,10 +7,12 @@
 package wipe_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -152,12 +154,50 @@ func TestWipeFull(t *testing.T) {
 }
 
 func TestWipeMultiplePasses(t *testing.T) {
-	tmpfile := "/tmp/test-luks-wipe-multi.img"
-	defer os.Remove(tmpfile)
-	formatTmp(t, tmpfile, 32*1024*1024)
+	// One sector past a whole number of 1 MiB chunks, so the last write of
+	// each pass is a short one.
+	const size = 32*1024*1024 + 512
+	tmpfile := filepath.Join(t.TempDir(), "test-luks-wipe-multi.img")
+	if err := os.WriteFile(tmpfile, markedBytes(size), 0o600); err != nil {
+		t.Fatalf("Failed to write the pattern: %v", err)
+	}
 
-	if err := wipe.Sanitize(context.Background(), tmpfile, wipe.Params{Patterns: patternsOf(3, true)}); err != nil {
+	// Two random passes, then zeros: a missing last pass leaves random data.
+	patterns := append(patternsOf(2, true), patternsOf(1, false)...)
+	var ran []wipe.Pattern
+	progress := func(p wipe.Progress) {
+		if p.Written == p.Total {
+			ran = append(ran, p.Pattern)
+		}
+	}
+	if err := wipe.Sanitize(context.Background(), tmpfile, wipe.Params{Patterns: patterns, Progress: progress}); err != nil {
 		t.Fatalf("Sanitize with 3 passes failed: %v", err)
+	}
+	if !slices.Equal(ran, patterns) {
+		t.Errorf("completed passes %v, want %v", ran, patterns)
+	}
+
+	got, err := os.ReadFile(tmpfile)
+	if err != nil {
+		t.Fatalf("Failed to read the wiped file: %v", err)
+	}
+	if len(got) != size {
+		t.Fatalf("the wiped file is %d bytes, want %d", len(got), size)
+	}
+	requireZeros(t, got)
+}
+
+// markedBytes returns size bytes of a repeating pattern with no zero byte.
+func markedBytes(size int) []byte {
+	const mark = "SENSITIVE_DATA_MARKER_"
+	return bytes.Repeat([]byte(mark), size/len(mark)+1)[:size]
+}
+
+// requireZeros fails the test at the first non-zero byte of b.
+func requireZeros(t *testing.T, b []byte) {
+	t.Helper()
+	if i := slices.IndexFunc(b, func(c byte) bool { return c != 0 }); i >= 0 {
+		t.Fatalf("Non-zero byte at offset %d: 0x%02x", i, b[i])
 	}
 }
 
