@@ -777,7 +777,6 @@ func TestSequenceIDRecordsTheContainersWriteHistory(t *testing.T) {
 	}
 }
 
-
 // TestTwoValidHeaderCopiesReadAsCryptsetupReadsThem gives one container two
 // valid header copies that differ -- a different sequence id, label and
 // keyslot priority -- in both orders, and checks that this package reads the
