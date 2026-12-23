@@ -1431,7 +1431,7 @@ func verifyWrittenKeyslot(ctx context.Context, dev *keyslotDevice, id string, kd
 		return &errs.Error{Kind: ErrWrongKey, Detail: "the header could not be read back to verify keyslot " + id, Err: err}
 	}
 	keyslot := metadata.Keyslots[id]
-	plan, err := screenKeyslot(id, keyslot, metadata.Digests, metadata.Segments, fips.Probe)
+	plan, err := screenKeyslot(id, keyslot, metadata.Digests, metadata.Segments, dev.sys.fipsMode)
 	if err != nil {
 		return &errs.Error{Kind: ErrWrongKey, Detail: "keyslot " + id + " as written is not one the unlock path opens", Err: err}
 	}
