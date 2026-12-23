@@ -1,6 +1,6 @@
 # go-luks2 docs
 
-> **Status: NORMATIVE** · Last verified: 2026-12-10 against 69c3e0c
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 Documentation is organized as one feature folder per capability, not as flat
@@ -20,7 +20,7 @@ feature table every folder below is a row of, interfaces and release criteria.
 | [keyslots](keyslots/) | Keyslot structure, KDF, cost inheritance, removal |
 | [recovery-keys](recovery-keys/) | Generated recovery credentials |
 | [tokens](tokens/) | Header token metadata, key providers (FIDO2, helper commands) |
-| [header](header/) | On-disk layout, binary header, JSON metadata, untrusted-header bounds |
+| [header](header/) | On-disk layout, binary header, JSON metadata, untrusted-header bounds, repair of the primary copy from the secondary |
 | [dm-crypt-activation](dm-crypt-activation/) | Turning an unlocked volume key into `/dev/mapper/<name>`; the dm-crypt table; teardown |
 | [kernel-keyring](kernel-keyring/) | Handing the volume key to dm-crypt through the kernel keyring; the startup preflight |
 | [loop-devices](loop-devices/) | Attaching a regular file as a block device and detaching it |
@@ -30,7 +30,8 @@ feature table every folder below is a row of, interfaces and release criteria.
 | [cryptsetup-interop](cryptsetup-interop/) | Compatibility policy, the two-way interop matrix |
 | [public-surface-stability](public-surface-stability/) | Every public surface with its version (the `pkg/` packages, the `luks2` verbs, the token types written), the stability rule and the exported-API gate |
 | [release](release/) | Publishing to the public mirror: what the archive export strips and the releasability rule (one reference page) |
-| [keyslot-parameters](keyslot-parameters/) | Keyslot cipher and digest as LUKS2 format parameters (planned) |
+| [integrity](integrity/) | Authenticated segments: dm-crypt over dm-integrity, the supported cipher and integrity modes, what each detects |
+| [keyslot-parameters](keyslot-parameters/) | Keyslot-area cipher and key size and the FIPS-migration digest as LUKS2 format parameters; see [architecture](keyslot-parameters/architecture.md) |
 
 [reference/](reference/README.md) is not a feature folder: it holds the
 standards the code implements, copied from their publishers where the licence
@@ -40,12 +41,14 @@ Each folder documents the API as shipped. Two checks in `test/tools/apidump`
 hold the exported surface. `make api-diff` (part of `make ci`) checks that
 every package under `pkg/` matches its listing in
 `test/tools/apidump/surface/` exactly: a removed export fails as an
-incompatible change, an unrecorded addition fails until `make api-baseline`
-records it, and the same target still checks that every export of the pre-1.0
+incompatible change, and an unrecorded addition fails until `make api-baseline`
+records it. The same target checks that every export of the pre-1.0
 `pkg/luks2` (`baseline/luks2.tsv`) went where its row in
-`baseline/disposition-luks2.tsv` says. The unit test
+`baseline/disposition-luks2.tsv` says, and that the `luks2` command surface
+and the token JSON written match their goldens. The unit test
 `TestEveryPkgExportIsNamedInAFeatureDoc` fails when an exported identifier of
-any package under `pkg/` is named in no feature folder. Neither checks prose
+any package under `pkg/` is named in no feature folder (a folder holding an
+`api.md`) and is not listed in `test/tools/apidump/doc-exceptions.tsv`. Neither checks prose
 against behaviour; that is what each file's `Last verified:` stamp records.
 The surfaces and the gate are described in
 [public-surface-stability](public-surface-stability/architecture.md).
@@ -65,7 +68,22 @@ or `-alpha` suffix is a prerelease (lower precedence than the version it
 precedes) and promises nothing outside this project: `-rc.N` says only "this
 is what `1.0.0` will be unless a defect is found".
 
-go-luks2 is at `1.0.3-rc.1`, which supersedes the alpha `1.0.3-alpha`. From `1.0.0`:
+The `VERSION` file reads `1.0.3-rc.1`, which supersedes the alpha `1.0.3-alpha`.
+
+How tags are made:
+
+- Every push to `main` that CI passes is tagged by
+  `.github/workflows/release-on-push.yml` as the next alpha: the highest `v*`
+  tag with its prerelease suffix dropped and PATCH + 1, with `-alpha`
+  (`v1.0.3-rc.1` gives `v1.0.4-alpha`). `VERSION` does not change.
+- A release cut by hand uses `make release-alpha`, `make release-candidate`
+  (`VERSION=vX.Y.Z-rc.N`) or `make release` (`VERSION=vX.Y.Z`); each refuses
+  a tag of any other kind.
+- `.github/workflows/release.yml` publishes a `v*` tag only when the tag
+  agrees with `VERSION` (a dispatched `-alpha` tag must not be below it) and
+  CI passed for the tagged commit on `main`.
+
+From `1.0.0`:
 
 | Bump | Means |
 |---|---|
@@ -117,7 +135,10 @@ Every document in this tree is a feature folder, this index, the
 specification [SPEC.md](SPEC.md), the release reference
 [release/public-releasability.md](release/public-releasability.md) or the
 standards directory [reference/](reference/README.md);
-no legacy topic file remains. The test-strategy detail is in
+no legacy topic file remains. Two further entries sit beside them:
+`plans/` holds the implementation plans of complex rows and is left out of
+every archive, and `licence-allowlist` is the dependency licence list of the
+planned sbom row. The test-strategy detail is in
 [volumes/engineering.md](volumes/engineering.md#test-strategy), which the
 other folders' test-strategy sections link to, and the releasability gate's
 rules are the package documentation of `test/internal/labstrings`
