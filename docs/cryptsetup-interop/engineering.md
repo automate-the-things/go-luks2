@@ -72,6 +72,7 @@ Refused with a typed error and nothing written:
 | Mid-reencryption (`cryptsetup reencrypt` or `(*Volume).Reencrypt` not finished) | `Volume.Unlock`: `ErrUnsupportedRequirement`; `(*Volume).ResumeReencrypt` finishes it (see the matrix) | `test/integration/dmcrypt` `TestAnInterruptedCryptsetupReencryptIsRefusedForActivation` |
 | LUKS1 (convert it with `cryptsetup convert --type luks2`) | `ErrNotLUKS2` from `(*Volume).Header` | `pkg/luks2` `TestReadHeaderRefusesALUKS1Container` |
 | Keyslot ciphers other than AES XTS/CBC | `ErrUnsupported` | `pkg/luks2` `TestParseKeyslotAreaEncryption` |
+| An integrity segment of a type other than `hmac(sha256)` or `hmac(sha512)` with `aes-xts-plain64`, or `aead` with `aes-gcm-random` (`crc32c`, `hmac(sha1)`, `cmac(aes)`, ...; `internal/integrity/integrity.go` table) | `Volume.Unlock`: `ErrUnsupported`, before any KDF runs; in FIPS 140-3 mode `aead` is `ErrFIPSNotApproved` | `pkg/luks2` `TestVolumeUnlockRefusesAnIntegritySegment` |
 
 ## Metadata lock
 
