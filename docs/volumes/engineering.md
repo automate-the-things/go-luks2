@@ -335,10 +335,12 @@ separate test (`TestSeamAllowlistNamesOnlyRealSeams`) keeps the allowlist
 honest if one is ever added.
 
 Integration tests live under `test/integration/<package>/`, except
-`test/internal/harness/system_integration_test.go` and four white-box files in
+`test/internal/harness/system_integration_test.go` and five white-box files in
 `pkg/luks2` (`canonicalconformance_integration_test.go`,
-`lockcompat_integration_test.go`, `lockwait_integration_test.go` and
-`pinnedpaths_integration_test.go`). Each of those four overrides a `volumeSys` field that
+`laneloop_integration_test.go`, `lockcompat_integration_test.go`,
+`lockwait_integration_test.go` and `pinnedpaths_integration_test.go`).
+`laneloop_integration_test.go` tests `laneDLoop`, the loop device helper that
+three of the others share. Each of the other four overrides a `volumeSys` field that
 no exported API may carry: `cryptoRand`, `newUUID` and `digestIterationsFor`
 for byte-for-byte conformance against a cryptsetup-written image,
 `calibratedCountFloor` for a cheap KDF cost in a real-cryptsetup lock test,
@@ -447,14 +449,24 @@ custom profile would mean changing the CI host.
 Device-mapper and loop devices are not namespaced. `dmsetup ls` in the
 container lists every mapping on the host, and the cgroup rules allow opening
 any loop device and any dm mapping. What keeps the suite off other devices is
-`test/internal/harness`: it records every loop device and mapping in a host-side ledger
+`test/internal/harness`: it records every loop device and mapping, with the one
+exception below, in a host-side ledger
 before creating it, removes only what it recorded, and never sweeps. Treat the
 state directory as part of that boundary. A loop device is recorded by the run
 root its backing file sits under, which is recorded before any test runs, and
 `SetupLoopDevice` refuses a file outside it. A mapping is recorded under the
 identity derived from its header before it is activated
 (`Ledger.ActivateRecordedAhead`). `TestEveryLoopDeviceAndMappingIsRecordedFirst`
-fails on an integration test that creates either any other way.
+fails on a test under `test/integration` or `pkg/` that creates either any
+other way, except the functions it names with a reason.
+
+The exception is `laneDLoop` in `pkg/luks2/pinnedfixtures_test.go`. `pkg/luks2`
+cannot import the harness, so no ledger records its loop devices. They release
+themselves instead: `laneDLoop` sets the autoclear flag and holds a descriptor
+on the device for the whole test, and the kernel detaches the device when that
+descriptor closes, at the test's cleanup or when the process is killed. A
+process killed in the short time between attaching the device and setting the
+flag still leaves it attached; an operator then clears it as described below.
 
 The state directory is opened once and checked through that
 handle, and every ledger read, lock, write and delete goes through the same
