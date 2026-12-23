@@ -204,6 +204,13 @@ refused, since a rotation does not move the data. An interrupted run resumes
 with `(*Volume).ResumeReencrypt` or with `cryptsetup reencrypt --resume-only`.
 Until it completes the header has two segments and `Unlock` refuses it.
 
+The online-key-rotation row in [SPEC.md](../SPEC.md#features) asks for more
+than main does: the rotation runs on an open, mounted volume as well, and the
+same operation changes the cipher or the integrity mode (caller parameters,
+the volume's current values by default; main refuses an authenticated
+volume), so retiring an algorithm is a rotation, never a new volume. Selection follows the cryptographic agility contract
+(go-xkms `docs/crypto-agility/engineering.md`).
+
 ### Volume, Target and activation
 
 A `*luks2.Volume` handle (`Open`) pins one descriptor and nothing else; every
