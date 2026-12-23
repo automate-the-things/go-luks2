@@ -53,7 +53,7 @@ separate read-only probe method: checking that a passphrase opens a volume is
 When the caller sets no Argon2 cost, `AddKeyslot` takes it from the
 volume's first Argon2 keyslot in unlock order (`containerArgon2Cost`,
 `pkg/luks2/keyslot.go`). `ChangeKeyslot` with a zero `KDFParams`
-keeps the cost of the slot it rewrites. Either may be below the create
+keeps the slot's KDF type and Argon2 cost, even below the create floor; a PBKDF2 count below 600,000 (SHA-256) or 210,000 (SHA-384, SHA-512) is raised to it. An inherited Argon2 cost may be below the create
 floor: a volume formatted small to stay openable on small hardware stays
 that way. `ChangeKeyslot` with a non-zero `KDFParams` re-costs the slot
 exactly as `AddKeyslot` would, as cryptsetup's luksChangeKey does.
@@ -82,7 +82,7 @@ volume key.
 |---|---|
 | `KDFArgon2id` (`argon2id`) | Default outside FIPS mode. Time 4, memory 1048576 KiB (1 GiB), 4 threads unless set. |
 | `KDFArgon2i` (`argon2i`) | Same parameters. |
-| `KDFPBKDF2` (`pbkdf2`) | The PRF is `KDFParams.Hash`: SHA-256 when it is zero, or SHA-512 when the type was left empty and FIPS mode defaulted it to PBKDF2. SHA-1 is never written: refused with `ErrInvalidArgument`. Existing SHA-1 keyslots (`pbkdf2` with hash `sha1` on disk) are read outside FIPS mode. |
+| `KDFPBKDF2` (`pbkdf2`) | The PRF is `KDFParams.Hash`: SHA-256 when it is zero, or SHA-512 when the type was left empty and FIPS mode defaulted it to PBKDF2. SHA-1 is never written: refused with `ErrInvalidArgument` (`ErrFIPSNotApproved` in FIPS mode). Existing SHA-1 keyslots (`pbkdf2` with hash `sha1` on disk) are read outside FIPS mode. |
 
 Public validation (`KDFParams.Validate`) accepts exactly these three types, plus
 the empty type, which means `DefaultKDFType()`; anything else is
@@ -96,7 +96,7 @@ are internal aliases the package's own on-disk and test code uses, and
 `DefaultKDFType()` returns the default for the current mode (`KDFPBKDF2` in
 FIPS mode, `KDFArgon2id` otherwise). A caller that names no type but sets an
 Argon2 cost gets `argon2id`. `ChangeKeyslot` with a zero `KDF` does not select
-the default: it keeps the slot's existing KDF type and cost (a PBKDF2-SHA1 slot
+the default: it keeps the slot's KDF type and Argon2 cost, even below the create floor; a PBKDF2 count below 600,000 (SHA-256) or 210,000 (SHA-384, SHA-512) is raised to it (a PBKDF2-SHA1 slot
 is rewritten as PBKDF2-SHA256), and a non-zero `KDF` re-costs the slot exactly
 as `AddKeyslot` would write it. Salts are 32 random bytes. FIPS rules:
 [fips/architecture.md](../fips/architecture.md). The examples below assume a
