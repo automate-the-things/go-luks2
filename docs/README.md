@@ -29,7 +29,6 @@ feature table every folder below is a row of, interfaces and release criteria.
 | [fips](fips/) | FIPS 140-3 mode, SHA-1 handling, `MigrateToFIPS` |
 | [cryptsetup-interop](cryptsetup-interop/) | Compatibility policy, the two-way interop matrix |
 | [public-surface-stability](public-surface-stability/) | Every public surface with its version (the `pkg/` packages, the `luks2` verbs, the token types written), the stability rule and the exported-API gate |
-| [release](release/) | Publishing to the public mirror: what the archive export strips and the releasability rule (one reference page) |
 | [keyslot-parameters](keyslot-parameters/) | Keyslot cipher and digest as LUKS2 format parameters (planned) |
 
 [reference/](reference/README.md) is not a feature folder: it holds the
@@ -114,15 +113,11 @@ interop contract is in
 ## Conversion state
 
 Every document in this tree is a feature folder, this index, the
-specification [SPEC.md](SPEC.md), the release reference
-[release/public-releasability.md](release/public-releasability.md) or the
+specification [SPEC.md](SPEC.md) or the
 standards directory [reference/](reference/README.md);
 no legacy topic file remains. The test-strategy detail is in
 [volumes/engineering.md](volumes/engineering.md#test-strategy), which the
 other folders' test-strategy sections link to, and the releasability gate's
 rules are the package documentation of `test/internal/labstrings`
 (`go doc ./test/internal/labstrings`). The releasability gate scans the whole
-tracked tree, so it does not depend on any docs path. How the files that stay
-private are excluded from every archive (`.gitattributes` export-ignore,
-`.dockerignore`), and what that does not cover, is in
-[release/public-releasability.md](release/public-releasability.md).
+tracked tree, so it does not depend on any docs path.

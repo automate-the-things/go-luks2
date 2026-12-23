@@ -12,7 +12,7 @@
 #
 # Not covered: the Go module zip (built from the public repository's tag, so
 # it is clean only because that tag's tree is the export) and a history push
-# (every commit carries these files). See docs/release/public-releasability.md.
+# (every commit carries these files). See go doc ./test/internal/labstrings.
 
 # Agent instructions and tool state, at any depth.
 **/CLAUDE.md export-ignore
