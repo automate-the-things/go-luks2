@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -26,7 +27,9 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
+	"golang.org/x/sys/unix"
 
+	"github.com/jeremyhahn/go-luks2/internal/dm"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 	kdfpkg "github.com/jeremyhahn/go-luks2/internal/kdf"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
@@ -1292,10 +1295,20 @@ func TestCompatOurIntegrityVolumeOpensInCryptsetup(t *testing.T) {
 				t.Errorf("cryptsetup did not stack dm-crypt over dm-integrity:\n %s\n %s", csCrypt, csDif)
 			}
 
+			layout := readIntegrityLayout(t, loop)
+			restored, _ := taggedBlocks(layout)
+			assertTagByteIsChecked(t, loop, layout)
+
 			// Flip one byte in the middle of the data area, past the
-			// header, the superblock and the journal.
+			// header, the superblock and the journal. The tag byte is
+			// restored: its sector reads, so only this byte can fail
+			// the whole read.
 			flipByte(t, loop, 56<<20)
 			cs = csMapping(t, loop, []byte(matrixPassphrase))
+			if err := readMappingBlock(cs, layout, restored); err != nil {
+				csClose(t, cs)
+				t.Fatalf("the block whose tag was restored reads back as %v, want no error", err)
+			}
 			err := readWholeMapping(cs)
 			csClose(t, cs)
 			if !errors.Is(err, syscall.EIO) {
@@ -1367,6 +1380,171 @@ func flipByte(t *testing.T, device string, off int64) {
 	if err := f.Sync(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// integrityLayout is where dm-integrity keeps a block's tag, computed from
+// the superblock on the device as the kernel computes it
+// (drivers/md/dm-integrity.c: calculate_journal_section_size,
+// calculate_device_limits, get_metadata_sector_and_offset). Positions and
+// lengths are in 512-byte sectors unless named otherwise.
+//
+// The area starts with 8 superblock sectors and the journal, then repeats
+// one unit: a run of tags, then the interleave sectors of data it covers.
+//
+//	superblock | journal | tags 0 | data 0 | tags 1 | data 1 | ...
+//
+// Journal: an entry is an 8-byte sector number, 8 bytes for each sector of a
+// block, and the tag, rounded up to 8 bytes. A journal sector holds the
+// entries that fit in 504 bytes (its last 8 are the commit ID). A section is
+// 8 such sectors followed by the data block of each of their entries.
+//
+// Tag run: one tag for each block of the interleave, rounded up to 4 KiB, or
+// to 128 KiB without the fixed-padding flag.
+type integrityLayout struct {
+	firstRun        uint64 // from the start of the device to tags 0
+	tagRun          uint64
+	interleave      uint64
+	sectorsPerBlock uint64
+	tagBytes        uint64
+	blocks          uint64 // blocks the mapping exposes
+}
+
+func readIntegrityLayout(t *testing.T, device string) integrityLayout {
+	t.Helper()
+	_, metadata, err := harness.ReadHeader(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segment, err := strconv.ParseInt(metadata.Segments["0"].Offset, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(filepath.Clean(device))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := make([]byte, dm.IntegritySuperblockSize)
+	if _, err := f.ReadAt(raw, segment); err != nil {
+		t.Fatal(err)
+	}
+	sb, err := dm.ParseIntegritySuperblock(raw, uint64(size-segment)/512) // #nosec G115 -- the segment starts inside the device
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other := sb.Flags &^ (dm.IntegrityFlagFixedPadding | dm.IntegrityFlagFixedHMAC); other != 0 {
+		t.Fatalf("superblock flags %#x: only the padding flags are laid out here", other)
+	}
+	log2Interleave, journalSections := raw[9], uint64(binary.LittleEndian.Uint32(raw[12:16]))
+	if log2Interleave < 3 || log2Interleave > 31 {
+		t.Fatalf("superblock log2_interleave_sectors = %d, outside the kernel's 3..31", log2Interleave)
+	}
+
+	const superblockSectors, journalBlockSectors, journalSectorData = 8, 8, 512 - 8
+	roundUp := func(n, to uint64) uint64 { return (n + to - 1) / to * to }
+
+	l := integrityLayout{
+		interleave:      1 << log2Interleave,
+		sectorsPerBlock: 1 << sb.Log2SectorsPerBlock,
+		tagBytes:        uint64(sb.TagBytes),
+	}
+	l.blocks = sb.ProvidedDataSectors / l.sectorsPerBlock
+
+	entryBytes := roundUp(8+8*l.sectorsPerBlock+l.tagBytes, 8)
+	sectionEntries := journalSectorData / entryBytes * journalBlockSectors
+	sectionSectors := journalBlockSectors + sectionEntries*l.sectorsPerBlock
+	l.firstRun = uint64(segment)/512 + superblockSectors + journalSections*sectionSectors // #nosec G115 -- a parsed, positive offset
+
+	padding := uint64(128 << 10)
+	if sb.Flags&dm.IntegrityFlagFixedPadding != 0 {
+		padding = 4 << 10
+	}
+	l.tagRun = roundUp(l.interleave/l.sectorsPerBlock*l.tagBytes, padding) / 512
+	return l
+}
+
+// tagOffset is the byte offset on the device of the first tag byte of the
+// mapping's block: past the units before its own, then one tag for each
+// block before it in its unit.
+func (l integrityLayout) tagOffset(block uint64) int64 {
+	sector := block * l.sectorsPerBlock
+	unit, within := sector/l.interleave, sector%l.interleave
+	run := l.firstRun + unit*(l.tagRun+l.interleave)
+	return int64(run*512 + within/l.sectorsPerBlock*l.tagBytes) // #nosec G115 -- a position on a 96 MiB image
+}
+
+// taggedBlocks returns the block whose tag byte the test changes and one
+// whose tag is in another sector, with the change's position on the device.
+//
+// The block is a third of the way in. mappingRegions writes only the head
+// and the tail and the zero pass ends at the tail, so the journal no longer
+// holds this block and a replay when the mapping opens cannot rewrite its
+// tag. The other block is 128 further: at least 64 KiB, so another page, and
+// at least 128 tags, more than a sector of the smallest (28 bytes).
+func taggedBlocks(l integrityLayout) (changed, other uint64) {
+	changed = l.blocks / 3 / 128 * 128
+	return changed, changed + 128
+}
+
+// assertTagByteIsChecked changes one byte in the tag area of the closed
+// volume on loop and requires, through cryptsetup's mapping and go-luks2's,
+// an I/O error for that tag's block and none for a block whose tag is in
+// another sector. It restores the byte.
+func assertTagByteIsChecked(t *testing.T, loop string, l integrityLayout) {
+	t.Helper()
+	changed, other := taggedBlocks(l)
+	at, otherAt := l.tagOffset(changed), l.tagOffset(other)
+	if at/512 == otherAt/512 {
+		t.Fatalf("both tags are in sector %d", at/512)
+	}
+
+	check := func(tool, name string) {
+		t.Helper()
+		if err := readMappingBlock(name, l, changed); !errors.Is(err, syscall.EIO) {
+			t.Errorf("with the tag byte at %d changed, block %d reads through %s's mapping as %v, want an I/O error",
+				at, changed, tool, err)
+		}
+		if err := readMappingBlock(name, l, other); err != nil {
+			t.Errorf("block %d, whose tag is in another sector, reads through %s's mapping as %v, want no error",
+				other, tool, err)
+		}
+	}
+
+	flipByte(t, loop, at)
+	cs := csMapping(t, loop, []byte(matrixPassphrase))
+	check("cryptsetup", cs)
+	csClose(t, cs)
+
+	name := runVolume(t, matrixName("matrix-tagbyte"))
+	t.Cleanup(func() { releaseVolume(t, name) })
+	if err := Unlock(loop, []byte(matrixPassphrase), name); err != nil {
+		t.Fatalf("Unlock with a changed tag byte: %v", err)
+	}
+	check("go-luks2", name)
+	releaseVolume(t, name)
+	flipByte(t, loop, at)
+}
+
+// readMappingBlock reads one block of the mapping name. FADV_RANDOM keeps
+// readahead from pulling a neighboring block's error into the read. The
+// read goes through the page cache, where a failed tag is EIO; a direct read
+// would return dm-crypt's own EILSEQ.
+func readMappingBlock(name string, l integrityLayout, block uint64) error {
+	f, err := os.Open(filepath.Clean(filepath.Join("/dev/mapper", name)))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if err := unix.Fadvise(int(f.Fd()), 0, 0, unix.FADV_RANDOM); err != nil { // #nosec G115 -- a file descriptor
+		return err
+	}
+	size := l.sectorsPerBlock * 512
+	_, err = f.ReadAt(make([]byte, size), int64(block*size)) // #nosec G115 -- a position on a 96 MiB image
+	return err
 }
 
 // TestCompatIntegrityReplayIsNotDetected pins the limit the integrity
@@ -1500,13 +1678,76 @@ func TestCompatCryptsetupsMaximumKeyslotsAndCostsAreNotRefused(t *testing.T) {
 		t.Fatalf("TestKey through all 32 keyslots of a cryptsetup header: %v", err)
 	}
 
+	assertNo33rdKeyslot(t, loop)
+}
+
+// TestCompatOurMaximumKeyslotsOpenInCryptsetup is the other direction: a
+// header go-luks2 filled with 32 keyslots, each with its own passphrase, is
+// listed in full by cryptsetup and opens by keyslot number.
+func TestCompatOurMaximumKeyslotsOpenInCryptsetup(t *testing.T) {
+	requireCryptsetupDeclared(t)
+	defer parallel(t)()
+
+	passphrase := func(slot int) []byte {
+		if slot == 0 {
+			return []byte(matrixPassphrase)
+		}
+		return []byte("matrix-our-slot-" + strconv.Itoa(slot))
+	}
+	loop, _ := activationLoop(t, "matrix.img", 96, nil)
+	if err := Format(FormatOptions{Device: loop, Passphrase: passphrase(0), PBKDFIterTime: 1}); err != nil {
+		t.Fatalf("Format: %v", err)
+	}
+	want := []string{"0"}
+	for slot := 1; slot < luks2.MaxKeyslots; slot++ {
+		opts := *matrixAddKeyOptions
+		opts.Keyslot = &slot
+		if err := AddKey(loop, passphrase(0), passphrase(slot), &opts); err != nil {
+			t.Fatalf("AddKey into keyslot %d: %v", slot, err)
+		}
+		want = append(want, strconv.Itoa(slot))
+	}
+
+	if got := dumpedKeyslots(mustCryptsetupPassphrase(t, "", "luksDump", loop)); !slices.Equal(got, want) {
+		t.Fatalf("cryptsetup luksDump lists keyslots %v, want %v", got, want)
+	}
+	for _, slot := range []int{0, 15, 31} {
+		if !csOpens(t, loop, passphrase(slot), "--key-slot", strconv.Itoa(slot)) {
+			t.Errorf("cryptsetup does not open keyslot %d with its own passphrase", slot)
+		}
+	}
+	if csOpens(t, loop, passphrase(15), "--key-slot", "31") {
+		t.Error("cryptsetup opened keyslot 31 with keyslot 15's passphrase")
+	}
+
+	assertNo33rdKeyslot(t, loop)
+}
+
+// dumpedKeyslots returns the keyslot numbers of a cryptsetup luksDump, in
+// its order. Only a keyslot's own line is "  <number>: luks2"; tokens,
+// segments and digests name other types.
+func dumpedKeyslots(dump string) []string {
+	var slots []string
+	for line := range strings.Lines(dump) {
+		if number, ok := strings.CutSuffix(strings.TrimSpace(line), ": luks2"); ok {
+			slots = append(slots, number)
+		}
+	}
+	return slots
+}
+
+// assertNo33rdKeyslot requires that both tools refuse to add a keyslot to
+// the full header on loop, that go-luks2 does so with ErrNoSpace, and that
+// neither changes a header byte.
+func assertNo33rdKeyslot(t *testing.T, loop string) {
+	t.Helper()
 	before := deviceDigest(t, loop, 16<<20)
 	if _, ok := cryptsetupWithStdin(t, "", append(append([]string{"luksAddKey", "--key-file", matrixKeyFile(t, []byte(matrixPassphrase))}, matrixCheap...),
 		loop, matrixKeyFile(t, []byte(matrixNew)))...); ok {
 		t.Fatal("cryptsetup added a 33rd keyslot")
 	}
-	if err := AddKey(loop, []byte(matrixPassphrase), []byte(matrixNew), matrixAddKeyOptions); err == nil {
-		t.Fatal("AddKey added a 33rd keyslot")
+	if err := AddKey(loop, []byte(matrixPassphrase), []byte(matrixNew), matrixAddKeyOptions); !errors.Is(err, luks2.ErrNoSpace) {
+		t.Fatalf("AddKey of a 33rd keyslot = %v, want ErrNoSpace", err)
 	}
 	if deviceDigest(t, loop, 16<<20) != before {
 		t.Fatal("a refused 33rd keyslot changed the header")

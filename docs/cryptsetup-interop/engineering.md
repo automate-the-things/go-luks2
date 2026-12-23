@@ -29,7 +29,7 @@ Each row is done by one tool and checked by the other; the tests are in
 | Header copy choice: with one copy torn, both tools use the valid one | ✓ | ✓ | `TestHeaderCopyChoiceMatchesCryptsetup` |
 | Reencryption: a finished rotation (`(*Volume).Reencrypt`) opens in cryptsetup | ✓ | – | `TestInteropOurRotationOpensInCryptsetup` |
 | Reencryption resumed by the other tool (`(*Volume).ResumeReencrypt`; `cryptsetup reencrypt --resume-only`), after `--init-only`, a killed run or a canceled rotation | ✓ | ✓ | `TestInteropCryptsetupResumesOurs`, `TestInteropResumeCryptsetupInitOnly`, `TestInteropResumeInterruptedCryptsetup` |
-| 32 keyslots: a full cryptsetup header opens; neither tool adds a 33rd | – | ✓ | `TestCompatCryptsetupsMaximumKeyslotsAndCostsAreNotRefused` |
+| 32 keyslots: the other tool's full header opens; neither tool adds a 33rd (`ErrNoSpace` here) | ✓ | ✓ | `TestCompatOurMaximumKeyslotsOpenInCryptsetup`, `TestCompatCryptsetupsMaximumKeyslotsAndCostsAreNotRefused` |
 | `--integrity` with an `integrity.key_size` that matches the integrity type (LUKS2 1.1.4; written by hand, cryptsetup 2.7.5 cannot): kept byte for byte by cryptsetup's rewrite; one that does not match is refused with `ErrUnsupported` | ✓ | ✓ | `TestCompatIntegrityKeySizeSurvivesBothTools`; the mismatch: `internal/integrity` `TestFromSegmentRefusals` |
 | Detached header (`--header`): read, keyslots managed | – | ✓ | `TestCompatMatrix/detached_header*`, `pkg/luks2` `TestDetachedHeaderKeyslotsAreManageable` |
 | Detached header: activation | – | refused | `test/integration/header` `TestADetachedHeaderIsNeverActivated` |
@@ -54,8 +54,10 @@ with `FormatParams.Integrity` (or `luks2 create --integrity`) as
 `hmac(sha256)` (256- and 512-bit cipher keys), `hmac(sha512)` or `aead` with
 `aes-gcm-random` opens in cryptsetup with the same `dmsetup table` lines,
 cryptsetup reads back what go-luks2 wrote and every other sector, and a byte
-flipped on the medium reads back as an I/O error through cryptsetup's mapping
-and through go-luks2's own (`TestCompatOurIntegrityVolumeOpensInCryptsetup`). A
+flipped on the medium, in the data or in the tag area, reads back as an I/O
+error through cryptsetup's mapping and through go-luks2's own; a sector whose
+tag is in another tag sector still reads
+(`TestCompatOurIntegrityVolumeOpensInCryptsetup`). A
 replayed older copy of data and tags is not detected
 (`TestCompatIntegrityReplayIsNotDetected`). `aead` with `aes-gcm-random` is
 refused in FIPS 140-3 mode (`internal/integrity/integrity.go`). The
@@ -123,7 +125,10 @@ cryptsetup binary) and the `pkg/luks2` tests under
 integration image as a compose service with `test/tools/docker-run`'s
 privilege set): the rest of the matrix above, plus
 the metadata-lock state table, run against cryptsetup 2.7.5 and the host
-kernel in the integration container. The container's capability set
+kernel in the integration container. The interop run fails when
+`cryptsetup --version` is not `CryptsetupVersion`
+(`test/internal/harness/cryptsetupversion.go`), and a unit test holds this
+page and [architecture.md](architecture.md) to the same version. The container's capability set
 (`SYS_ADMIN`, `MKNOD`, `SETUID`/`SETGID`, the keyring/mount seccomp allowances,
 the dm/loop device-cgroup rules) is documented and pinned flag by flag in
 `test/tools/docker-run`'s `privileges` function; this folder does

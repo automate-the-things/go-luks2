@@ -296,6 +296,12 @@ func deviceDigest(t *testing.T, device string, n int64) [32]byte {
 }
 
 func TestMain(m *testing.M) {
+	// The matrix states one cryptsetup release; another one measures
+	// something else.
+	if err := harness.RequireCryptsetupVersion(); err != nil {
+		os.Stderr.WriteString("interop suite: " + err.Error() + "\n")
+		os.Exit(1)
+	}
 	suite, err := harness.BeginSuite(os.Stderr)
 	if err != nil {
 		os.Stderr.WriteString("integration suite: " + err.Error() + "\n")
