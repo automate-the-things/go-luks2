@@ -143,7 +143,6 @@ func newLoader(dir string) (*loader, error) {
 	return l, nil
 }
 
-
 // readGoMod reads the go.mod in dir through an os.Root opened on dir, so
 // the name read cannot leave the directory being searched.
 func readGoMod(dir string) ([]byte, error) {
@@ -1349,7 +1348,6 @@ func (l *loader) convert(sf *srcFile, typ ast.Expr, x cval) (cval, error) {
 	}
 	return cval{v: v, typ: name, basic: basic}, nil
 }
-
 
 // codePointString is string(v) for a constant integer v, as Go converts
 // it: the UTF-8 form of v when v is a valid code point, and U+FFFD for any

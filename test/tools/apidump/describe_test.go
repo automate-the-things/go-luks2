@@ -561,7 +561,6 @@ func TestDumpRefusesAnUnparsableDependency(t *testing.T) {
 	}
 }
 
-
 // TestDumpConvertsIntegersToStringsAsGo checks string(x) of a constant
 // integer: a valid code point gives its UTF-8 form, and any other value,
 // however large, gives U+FFFD, as the Go spec has it. A value above 32 bits
