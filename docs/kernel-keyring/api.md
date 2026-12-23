@@ -32,5 +32,5 @@ has no process boundary. A consumer that re-exposes volume operations over a
 transport documents that mapping in its own repository.
 
 Versioning: the names above are exported from `pkg/dmcrypt` (`keyring.go`,
-`errors.go`). `make api-diff` pins only `pkg/luks2` and the CLI, so it does not
-guard them.
+`errors.go`). `make api-diff` checks them against
+`test/tools/apidump/surface/dmcrypt.tsv`; a change to them updates that listing.
