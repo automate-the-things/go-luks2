@@ -89,7 +89,8 @@ in the kernel runs.
    keyslots bound to every data segment. The key must match a digest binding
    each segment, or `*FIPSMigrationError` before any write.
 2. Require every non-approved digest to attest that key.
-3. Add a PBKDF2 keyslot (SHA-256 by default) wrapping the same key, through
+3. Unless the passphrase opened an approved keyslot, add a PBKDF2 keyslot
+   (SHA-256 by default) wrapping the same key, through
    the same path `AddKeyslot` uses ([keyslots](../keyslots/architecture.md)).
 4. Rewrite each non-approved digest as PBKDF2 over the same key.
 5. Verify: open through the new keyslot and approved digests only, check that
@@ -115,8 +116,8 @@ running `MigrateToFIPS` again finishes the job.
   written. At most one header copy can be torn. A torn primary is not
   repaired by the import: it refuses, and `(*Volume).RestorePrimaryHeader` or
   cryptsetup rebuilds it ([header/architecture.md](../header/architecture.md)).
-- A rerun first rewrites the secondary from the primary, and requires the two
-  copies to agree before its first removal.
+- If the header copies disagree, a rerun first rewrites the secondary from the
+  primary; the two must agree before its first removal.
 - Before reading, each run syncs the device, drops its page cache, and reads
   both header copies through the cache and with `O_DIRECT`. If they differ it
   stops with `ErrDeviceCacheStale`. A loop device's backing file is compared
@@ -147,16 +148,17 @@ digest.
   `pbkdf2-sha1` and a `sha1` hash before doing anything, with
   `ErrInvalidArgument`, or `ErrFIPSNotApproved` in FIPS mode
   (`refuseSHA1ForCreation`, `pkg/luks2/kdf.go`).
-- `ChangeKeyslot` upgrades a SHA-1 keyslot to a SHA-256 split and PBKDF2-SHA256.
-  The iteration count is converted, not copied: the larger of equal work and
+- `ChangeKeyslot` rewrites a SHA-1 split as SHA-256 and PBKDF2-SHA1 as
+  PBKDF2-SHA256; an Argon2 keyslot keeps its KDF. The PBKDF2 iteration count is converted, not copied: the larger of equal work and
   equal measured time, raised to the SHA-256 floor. A result over the
   ceiling fails with `ErrInvalidArgument` (a `*KDFCostError`) before
   anything is written.
 
 ### The PBKDF2-HMAC-SHA1 exemption
 
-`getPBKDF2HashFunc("sha1")` and the anti-forensic merge of a SHA-1 keyslot
-(`internal/af`) are the only uses of SHA-1 (Argon2, the other non-approved
+`getPBKDF2HashFunc("sha1")`, the anti-forensic merge of a SHA-1 keyslot
+(`internal/af`) and the timing that converts a SHA-1 keyslot's cost
+(`internal/kdf/sha1.go`) are the only uses of SHA-1 (Argon2, the other non-approved
 primitive, is covered above). They exist to read headers cryptsetup wrote
 before 1.7.0 and LUKS1 volumes converted to LUKS2, which cannot be opened any
 other way. No keyslot or digest is created with SHA-1.
