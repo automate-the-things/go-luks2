@@ -13,7 +13,7 @@ Purpose and boundaries are in [SPEC.md](docs/SPEC.md#purpose).
 
 ## Milestones
 
-- [Dev complete (M7)](../../milestone/1) — Dev complete — Due: 2026-10-16. Closes when every item of the dev-complete list of the [SPEC.md release criteria](docs/SPEC.md#release-criteria) is true: every own feature row shipped apart from release, maintenance and public-surface-stability, go-trusted-platform's seam rows on go-luks2 shipped on go-luks2's side. SPEC marks each item Done or Open; the API is stable from the release candidate on, not at dev complete; `-alpha` tags only until go-trusted-platform is dev complete, and the release-candidate tags already cut stay.
+- [Dev complete (M7)](../../milestone/1) — Dev complete — Due: 2026-10-16. Closes when every item of the dev-complete list of the [SPEC.md release criteria](docs/SPEC.md#release-criteria) is true: every own feature row shipped apart from release, maintenance and public-surface-stability, every seam row that a consumer's SPEC names on go-luks2 (go-xkms's `luks` row, and go-trusted-platform's `luks` criterion met through go-xkms) shipped on go-luks2's side. SPEC marks each item Done or Open; the API is stable from the release candidate on, not at dev complete; `-alpha` tags only until go-trusted-platform is dev complete, and the release-candidate tags already cut stay.
 
 ## Complete
 
@@ -47,7 +47,7 @@ Shipped features, with the release or closing issues that shipped them.
 
 ## Now
 
-- **maintenance** — standing maintenance row: dependency updates and CI configuration land as pull requests from `row/564-maintenance` — [#564](../../issues/564) — standing; no milestone, never gates a release
+- **maintenance** — standing maintenance row: dependency updates and CI configuration land as pull requests from `row/564-maintenance` — [#564](../../issues/564) — in progress; worked all the time, no milestone, never gates a release
 - **release** — public release readiness — [#533](../../issues/533) — blocked: go-enclave final release; go-trusted-platform dev complete; the joint staging run on the release candidate (publish approved and public version chosen, recorded on [#533](../../issues/533))
 - **online-key-rotation** — replace a volume key in place while the volume stays open, resumable, interoperable with cryptsetup — [#598](../../issues/598) — in progress
 - **public-surface-stability** — exported API, CLI and token types listed with versions; additive-only from the platform's version 1 freeze; guarded by the API gate, the interop matrix and golden headers — [docs/public-surface-stability/](docs/public-surface-stability/), [#599](../../issues/599) — in progress
