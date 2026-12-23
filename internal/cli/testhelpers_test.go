@@ -287,6 +287,7 @@ type fakeMounter struct {
 
 	makeErr   error
 	makeCalls []filesystem.MakeParams
+	makeTypes []filesystem.Type
 	onMake    func() // runs inside make, e.g. to cancel the caller's ctx
 
 	mountCalls   []filesystem.MountParams
@@ -315,8 +316,9 @@ func (f *fakeMounter) detect(context.Context, string) (filesystem.Type, error) {
 	return f.detected, f.detectErr
 }
 
-func (f *fakeMounter) make(_ context.Context, _ string, _ filesystem.Type, p filesystem.MakeParams) error {
+func (f *fakeMounter) make(_ context.Context, _ string, fs filesystem.Type, p filesystem.MakeParams) error {
 	f.makeCalls = append(f.makeCalls, p)
+	f.makeTypes = append(f.makeTypes, fs)
 	if f.onMake != nil {
 		f.onMake()
 	}
