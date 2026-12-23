@@ -1,6 +1,6 @@
 # Kernel keyring — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 How a LUKS2 volume key gets from locked memory into dm-crypt without ever
@@ -36,13 +36,14 @@ The flow for one activation:
 4. **`add_key`** the volume key as a `logon` key. The payload is borrowed from
    its locked-memory enclave for exactly this call and handed to the syscall
    with no copy. A `logon` key's payload cannot be read back from user space.
-5. **Load the table** naming that key.
+5. **Load the table** naming that key, and resume the target.
 6. **Revoke, unlink, and search again.** The entry is released before the
    activation step returns, on every path including a failed load, and the release is
    verified: a successful unlink is not accepted as proof the key is gone. If
-   the kernel still resolves the entry, activation fails with
-   `ErrKeyringKeyNotReleased` and the error names the `keyctl` commands that
-   remove it.
+   the revoke or unlink fails, or the kernel still resolves the entry, or the
+   ring cannot be searched, activation fails with `ErrKeyringKeyNotReleased`,
+   the target is rolled back, and the error names the `keyctl` commands that
+   remove the entry.
 
 The whole sequence runs on a goroutine locked to an OS thread that is allowed
 to exit afterwards. Keyrings belong to the task, and resolving the session
@@ -97,9 +98,10 @@ activation will succeed: the quota can fill in between.
 | `pkg/dmcrypt` | Re-exports the sentinels by value, owns the public `KeyringError`, and exposes `CheckKeyring`. Calls `internal/keyring` from `Activate`. |
 | `pkg/luks2` | Cannot import `internal/keyring`. `Unlock` derives and verifies the key and never touches the keyring. |
 
-The sentinels live below `pkg/dmcrypt` because the keyring package sits below
-it and below `pkg/keyprovider`. `pkg/dmcrypt` re-exports them by value, so
-`errors.Is` holds whichever package's name a caller matches against.
+The sentinels live in `internal/keyring`, the package that raises them.
+`pkg/dmcrypt` re-exports them by value, so `errors.Is` holds whichever
+package's name a caller matches against. `pkg/luks2` is kept from importing
+`internal/keyring` by `pkg/luks2/importclosure_test.go`.
 
 ## Trust boundaries
 
@@ -112,7 +114,7 @@ it and below `pkg/keyprovider`. `pkg/dmcrypt` re-exports them by value, so
 - Keyrings are not namespaced by container, so a container needs a seccomp
   profile that allows the three keyring syscalls. The `logon` type keeps the
   payload unreadable from user space.
-- The entry lives only for the duration of the activation ioctl.
+- The entry lives only while the table is loaded and the target resumed.
 - Error text carries the step that failed and the errno, never key content.
 
 ## What this feature does not do

@@ -1,6 +1,6 @@
 # Kernel keyring — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 The implementation contract for the keyring path. Design and rejected
@@ -47,7 +47,9 @@ foreign type, and `Remedy` is a method callers need. `Activate` and
   where size is the key length in bytes and the kernel checks it against the
   payload.
 - **Collision guard.** Before the add, the ring is searched for the description.
-  An existing entry returns `ErrKeyringEntryExists` and nothing is added.
+  An existing entry returns `ErrKeyringEntryExists` and nothing is added; its
+  message gives the `keyctl unlink <key> <ring>` command that removes it. A
+  search that fails for any reason but "not there" is a `*KeyringError`.
 - **Verified release.** `Release` revokes, unlinks, and searches again. On
   the revoke and the unlink, `ENOKEY`/`ENOENT` (already gone) and
   `EKEYREVOKED` (payload already freed) are success. The search must answer
@@ -55,12 +57,12 @@ foreign type, and `Remedy` is a method callers need. `Activate` and
   `EKEYREVOKED`, or a ring that cannot be searched, is not confirmed gone. Any
   other outcome returns `ErrKeyringKeyNotReleased`, naming the key type and
   description, with the `keyctl show <ring>` and `keyctl unlink <key> <ring>`
-  commands that remove the entry.
+  commands that remove the entry, followed by the remedy for the errno.
 - **Release always completes.** It runs regardless of context cancellation: a
   key already in the kernel must not stay there because its caller was
   cancelled.
-- **Cancellation.** `CheckKeyring` returns early with the context's error if
-  the context is already done.
+- **Cancellation.** `CheckKeyring` and the add return early with the
+  context's error if the context is already done. Nothing is added then.
 - **Idempotence.** `CheckKeyring` leaves nothing behind and may be called any
   number of times; its probe description is randomized per call.
 
@@ -97,7 +99,7 @@ key content.
 
 | Kind | Guidance |
 |---|---|
-| `ErrKeyringBlocked` | A container seccomp profile. Docker's default denies `add_key`, `keyctl` and `request_key`, and adding `SYS_ADMIN` does not lift that. Allow those three in a narrow custom profile; prefer that to `seccomp=unconfined`. Under Kubernetes, a localhost seccomp profile. |
+| `ErrKeyringBlocked` | A container seccomp profile. Docker's default denies `add_key`, `keyctl` and `request_key`, and adding `SYS_ADMIN` does not lift that. Allow those three in a narrow custom profile; prefer that to `seccomp=unconfined`. Under Kubernetes, a localhost seccomp profile. Call `CheckKeyring` at startup. |
 | `ErrKeyringUnsupported` | The kernel lacks `CONFIG_KEYS`. No runtime change helps, and there is no fallback. |
 | `ErrKeyringQuotaExhausted` | Raise `/proc/sys/kernel/keys/maxkeys` and `maxbytes` (`root_maxkeys` and `root_maxbytes` for uid 0), or find the leak with `keyctl show`. The library releases every entry it creates. |
 | anything else | The syscalls are reachable and the kernel refused; the reported cause is its answer. |
@@ -106,9 +108,12 @@ The Remedy text is the authority for operators; this table summarizes it.
 
 ### Fail-closed paths
 
-When the add fails, no table is loaded and `Activate` removes the target it
-created. A failed table load releases the entry. A release that cannot be confirmed is an error even
-though the activation itself otherwise finished.
+`Activate` creates the device-mapper target first, then adds the key. When the
+add fails, no table is loaded and `Activate` removes the target it created. A
+failed table load releases the entry. The entry is released on every path,
+panic included. A release that cannot be confirmed fails the activation even
+when the table loaded, and `Activate` removes the target it created
+(`activateTable` in `pkg/dmcrypt/activate.go`).
 
 ## Configuration
 
@@ -117,8 +122,8 @@ None in this library. The environment decides: the kernel's key quota
 
 ## Persistence
 
-None. Entries live in the kernel session keyring only for the duration of the
-activation ioctl. Nothing is written to the volume or to disk.
+None. An entry lives in the kernel session keyring only while the table is
+loaded and the target resumed. Nothing is written to the volume or to disk.
 
 ## Test strategy
 
@@ -130,7 +135,7 @@ activation ioctl. Nothing is written to the volume or to disk.
 - **Unit, `pkg/dmcrypt/activate_test.go`:** the table carries a reference and no
   key; the keyring being unavailable fails closed; an existing entry is refused;
   the entry is released when the load fails; an unreleasable entry is reported;
-  a cancelled context is honoured.
+  the entry is released on a panic; a cancelled context is honoured.
 - **Fault injection:** `internal/keyring.Syscalls` is a value of five function
   fields (`SessionRing`, `Add`, `Search`, `Revoke`, `Unlink`) that tests
   substitute. A seccomp block, a release that does not take and a pre-existing
