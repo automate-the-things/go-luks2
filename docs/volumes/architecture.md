@@ -109,7 +109,11 @@ disposition row says: a `KEEP` row (`ErrDeviceChanged`, for one) is still
 exported under its name, and a `RENAME`, `MOVE`, `UNEXPORT` or `DELETE` row
 is gone under its old one (`ErrIntegerOverflow` became
 `ErrInvalidArgument`). Exports added since, such as `DefaultKDFSpec` and
-`LegacyToken`, are not in the baseline, and the check does not see them.
+`LegacyToken`, are not in the baseline, and the honor check does not see them; they are held by the
+second comparison `make api-diff` runs, of every `pkg/` package's exported
+API with its listing in `test/tools/apidump/surface/` (`apidump surface`),
+which fails on any export added, removed or changed without a
+`make api-baseline`.
 
 ## Portability
 
