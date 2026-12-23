@@ -43,11 +43,13 @@ other is a defect in whichever is behind.
 - New passphrases are 8 to 512 bytes; an existing one may be 1 byte to 8 MiB.
   Without a terminal, use `--key-file`; see [key input](#key-input), below.
 - Options take `--name value` or `--name=value`, before or after the
-  positional arguments. An unknown option is refused rather than read as a
-  path. `close`, `unmount`, `info`, `keyslots`, every `token` verb but
+  positional arguments. A verb that uses the shared option parser refuses an
+  unknown option rather than read it as a path. `close`, `unmount`, `info`, `keyslots`, every `token` verb but
   `export` and `import`, and `header show` and `header secondary` take
   positional arguments only and do no option parsing; `mount` and every other
-  verb use the shared option parser.
+  verb use the shared option parser. `mount` and `wipe` refuse a surplus
+  positional argument; every other verb ignores it, and the verbs that do no
+  option parsing also ignore an option given after their required arguments.
 - The exit status is 0 on success and, on failure, one of the codes in
   [Exit status](#exit-status).
 - The destructive commands, `wipe`, `header restore` and `create` on a block
