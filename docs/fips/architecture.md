@@ -1,13 +1,15 @@
 # FIPS 140-3 — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against a9c840c
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 go-luks2 runs under the Go Cryptographic Module in FIPS 140-3 mode. "FIPS
 mode" below means `crypto/fips140.Enabled()` is true, which holds for both
 `GODEBUG=fips140=on` and `fips140=only`; the library treats them the same.
-Every policy decision goes through one function, `fipsMode`, which unit
-tests substitute so the policy is tested in every ordinary run.
+Every policy decision reads the mode from `fips.Probe()` (`internal/fips`),
+either directly or through a volume's `volumeSys.fipsMode`, which unit tests
+substitute so the policy is tested in every ordinary run
+([Component boundaries](#component-boundaries)).
 
 ## The problem and the shape chosen
 
@@ -133,8 +135,9 @@ digest.
   PBKDF2-SHA256 keyslot with a SHA-256 split, and rewrites the digest.
 - SHA-1 is never written. The split accepts SHA-256 and SHA-512 only.
   `Format`, `AddKeyslot`, `ChangeKeyslot` and the digest writer refuse
-  `pbkdf2-sha1` and a `sha1` hash with `ErrInvalidArgument` before doing
-  anything.
+  `pbkdf2-sha1` and a `sha1` hash before doing anything, with
+  `ErrInvalidArgument`, or `ErrFIPSNotApproved` in FIPS mode
+  (`refuseSHA1ForCreation`, `pkg/luks2/kdf.go`).
 - `ChangeKeyslot` upgrades a SHA-1 keyslot to a SHA-256 split and PBKDF2-SHA256.
   The iteration count is converted, not copied: the larger of equal work and
   equal measured time, raised to the SHA-256 floor. A result over the

@@ -1,6 +1,6 @@
 # dm-crypt activation — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Opening a LUKS2 volume gives you a plaintext device at `/dev/mapper/<name>`;
@@ -59,6 +59,8 @@ open. See [api.md](api.md).
 | `mapping is already active` | The name is in use. `luks2 close` it, or pick another name. |
 | `could not … keyring` error naming syscalls or a quota | The keyring is blocked (container seccomp profile), unsupported by the kernel, or out of quota. The message names the remedy; allow the syscalls in the container profile, or free keys. |
 | `master key verification failed` | Wrong passphrase, or the header changed since the key was checked. Try again. |
+| `permission denied` on open | The process is not root. Run the command with `sudo`. |
+| `volume is still mounted; unmount it first` on close | A filesystem on the mapping is mounted. `luks2 unmount` it, then close. |
 | `mapping is not active` on close | Nothing is open under that name. It may already be closed. |
 | `device-mapper target is held open` on close | Something is using the mapping. Unmount it and stop programs using it; the message names `lsof`, `mount` and `dmsetup info -c` to find the holder. `dmsetup remove --deferred <name>` removes it when it frees. |
 | `may still be live` on open | The open failed and the cleanup could not confirm the plaintext mapping is gone. Run `sudo luks2 close <name>` and check `dmsetup info <name>`. |
