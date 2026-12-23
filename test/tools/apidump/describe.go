@@ -37,6 +37,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // predeclared names the predeclared types, which are never qualified.
@@ -128,7 +129,7 @@ func newLoader(dir string) (*loader, error) {
 		return nil, fmt.Errorf("resolve %s: %w", dir, err)
 	}
 	for d := abs; ; d = filepath.Dir(d) {
-		data, err := os.ReadFile(filepath.Join(d, "go.mod")) // #nosec G304 -- the go.mod above the directory the operator names
+		data, err := readGoMod(d)
 		if err == nil {
 			if path := modulePath(data); path != "" {
 				l.modRoot, l.modPath = d, path
@@ -140,6 +141,18 @@ func newLoader(dir string) (*loader, error) {
 		}
 	}
 	return l, nil
+}
+
+
+// readGoMod reads the go.mod in dir through an os.Root opened on dir, so
+// the name read cannot leave the directory being searched.
+func readGoMod(dir string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile("go.mod")
 }
 
 // modulePath is the module path a go.mod declares, or "".
@@ -1329,13 +1342,25 @@ func (l *loader) convert(sf *srcFile, typ ast.Expr, x cval) (cval, error) {
 	case strings.HasPrefix(basic, "complex"):
 		v = constant.ToComplex(v)
 	case basic == "string" && v.Kind() == constant.Int:
-		r, _ := constant.Int64Val(v)
-		v = constant.MakeString(string(rune(r)))
+		v = constant.MakeString(codePointString(v))
 	}
 	if v.Kind() == constant.Unknown {
 		return cval{}, undescribed("%s: %s does not convert to %s", sf.base, x.v.ExactString(), name)
 	}
 	return cval{v: v, typ: name, basic: basic}, nil
+}
+
+
+// codePointString is string(v) for a constant integer v, as Go converts
+// it: the UTF-8 form of v when v is a valid code point, and U+FFFD for any
+// other value (negative, a surrogate, above unicode.MaxRune, or too large
+// for int64), never v cut down to a narrower integer.
+func codePointString(v constant.Value) string {
+	n, exact := constant.Int64Val(v)
+	if !exact || n < 0 || n > unicode.MaxRune || (n >= 0xD800 && n <= 0xDFFF) {
+		return string(unicode.ReplacementChar)
+	}
+	return string(rune(n))
 }
 
 // basicOf is the predeclared type underneath the type typ names in sf.
