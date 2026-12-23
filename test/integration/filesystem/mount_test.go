@@ -12,9 +12,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jeremyhahn/go-luks2/internal/dm"
+	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/pkg/filesystem"
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
@@ -93,20 +95,40 @@ func TestMountUnmount(t *testing.T) {
 func TestMountErrors(t *testing.T) {
 	requireRoot(t)
 
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "target")
+	if err := os.Mkdir(existing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
 	tests := []struct {
-		name string
-		opts harness.MountOptions
+		name  string
+		p     filesystem.MountParams
+		kind  error
+		cause error
 	}{
-		{"nonexistent-device", harness.MountOptions{Device: "nonexistent", MountPoint: "/tmp/test", FSType: "ext4"}},
-		{"invalid-mountpoint", harness.MountOptions{Device: "test", MountPoint: "/nonexistent/path/that/does/not/exist", FSType: "ext4"}},
+		// mount(2) itself refuses a source that does not exist.
+		{"missing-source", filesystem.MountParams{Source: filepath.Join(dir, "no-such-device"), Target: existing, Type: filesystem.Ext4}, errs.ErrIO, syscall.ENOENT},
+		// Mount refuses a missing mount point before it calls mount(2).
+		{"missing-target", filesystem.MountParams{Source: filepath.Join(dir, "no-such-device"), Target: filepath.Join(dir, "no-such-target"), Type: filesystem.Ext4}, filesystem.ErrInvalidArgument, os.ErrNotExist},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := harness.Mount(tt.opts)
+			err := filesystem.Mount(t.Context(), tt.p)
 			if err == nil {
-				harness.Unmount(tt.opts.MountPoint, 0)
-				t.Fatal("Expected error, got nil")
+				_ = filesystem.Unmount(t.Context(), tt.p.Target, 0)
+				t.Fatal("Mount succeeded, want an error")
+			}
+			var e *filesystem.Error
+			if !errors.As(err, &e) {
+				t.Fatalf("Mount = %v (%T), want a *filesystem.Error", err, err)
+			}
+			if e.Kind != tt.kind {
+				t.Errorf("Mount error kind = %v, want %v (error: %v)", e.Kind, tt.kind, err)
+			}
+			if !errors.Is(err, tt.cause) {
+				t.Errorf("Mount = %v, want its cause to be %v", err, tt.cause)
 			}
 		})
 	}
