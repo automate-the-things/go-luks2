@@ -1,6 +1,6 @@
 # Public-surface stability — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-10 against 69c3e0c
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against 933bde2
 > Conflicts with this document are defects. Fix them here first.
 
 What go-luks2 promises to keep, the version each promise is made under, and
@@ -27,24 +27,29 @@ cryptsetup and the reverse, and breaking that is a defect, not a version bump
 
 | Import path | What it is | Feature folder | Listing |
 |---|---|---|---|
-| `github.com/jeremyhahn/go-luks2/pkg/luks2` | The library: format, open, unlock, keyslots, tokens, recovery keys, headers, activation | [volumes](../volumes/), [keyslots](../keyslots/), [tokens](../tokens/), [recovery-keys](../recovery-keys/), [header](../header/) | `test/tools/apidump/surface/luks2.tsv` |
-| `github.com/jeremyhahn/go-luks2/pkg/dmcrypt` | The dm-crypt mapping: table, activation, teardown | [dm-crypt-activation](../dm-crypt-activation/) | `test/tools/apidump/surface/dmcrypt.tsv` |
+| `github.com/jeremyhahn/go-luks2/pkg/luks2` | The library: format, open, unlock, keyslots, tokens, recovery keys, headers, activation | [volumes](../volumes/), [keyslots](../keyslots/), [tokens](../tokens/), [recovery-keys](../recovery-keys/), [header](../header/), [fips](../fips/), [integrity](../integrity/), [keyslot-parameters](../keyslot-parameters/) | `test/tools/apidump/surface/luks2.tsv` |
+| `github.com/jeremyhahn/go-luks2/pkg/dmcrypt` | The dm-crypt mapping: table, activation, teardown | [dm-crypt-activation](../dm-crypt-activation/), [kernel-keyring](../kernel-keyring/), [integrity](../integrity/) | `test/tools/apidump/surface/dmcrypt.tsv` |
 | `github.com/jeremyhahn/go-luks2/pkg/keyprovider` | Key providers whose credential comes from outside the process: a helper command, FIDO2 through the libfido2 helpers | [tokens](../tokens/) | `test/tools/apidump/surface/keyprovider.tsv` |
 | `github.com/jeremyhahn/go-luks2/pkg/loop` | Loop devices: attach a file as a block device, detach | [loop-devices](../loop-devices/) | `test/tools/apidump/surface/loop.tsv` |
 | `github.com/jeremyhahn/go-luks2/pkg/filesystem` | Make, check, repair, detect, mount and unmount filesystems | [filesystems](../filesystems/) | `test/tools/apidump/surface/filesystem.tsv` |
 | `github.com/jeremyhahn/go-luks2/pkg/wipe` | Crypto-erase and full-device sanitization | [wipe](../wipe/) | `test/tools/apidump/surface/wipe.tsv` |
 
 Each listing is the package's exported API, one declaration per line, in the
-format `apidump dump` writes: kind, name, declaring file. Struct fields and
-interface methods are recorded with their type (`fields Params{...}`), so a
-removed field or method is a removed line. Nothing under `internal/` or
-`cmd/` is a Go surface.
+format `apidump dump` writes: kind, name, declaring file. A struct's field names
+and an interface's method names are recorded on one line per type
+(`fields KDFParams{Type,Hash,...}`, `ifacemethods KeyProvider{...}`), so a
+removed field or method changes that line. Nothing under `internal/` or
+`cmd/` is a Go surface by itself, but seven exported types are aliases of
+internal ones: `Key`, `Error`, `LockTimeoutError`, `NotLockedMemoryError`,
+`KDFCalibrationError`, `DroppedEntry` and `LegacyToken`. Their fields and
+methods are part of the surface, and the listing records only the type name
+and an `alias` line, so the exported-API gate does not see a change to them.
 
 ## The `luks2` command
 
-Every verb the command registers (`internal/cli.RegisteredVerbs`), with the
-feature page that holds its flags and output. The flags and output are
-documented there, once, not copied here.
+Every verb the command registers (`internal/cli.RegisteredVerbs`), plus the
+global `help` and `version` forms, with the feature page that holds its flags
+and output. The flags and output are documented there, once, not copied here.
 
 | Verb | Flags and output |
 |---|---|
@@ -97,7 +102,8 @@ aliases, no upgrade path. The cleanest API wins.
 What counts as incompatible is the list in the [versioning
 policy](../README.md#versioning-policy): a removed or renamed export, a
 changed signature, a changed error a caller is documented to match, a refused
-input that used to be accepted.
+input that used to be accepted, a change to what is written to a LUKS2
+header.
 
 ## Guards
 

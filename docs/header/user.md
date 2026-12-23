@@ -1,10 +1,11 @@
 # Header — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-08 against main (bd23163)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Prerequisites: a LUKS2 device or container file. Inspecting the header and
-restoring it needs no root on a file you own.
+Prerequisites: a LUKS2 device or container file. On a container file you
+own, inspecting and restoring the header need no root; a block device needs
+root.
 
 ## Check whether a device is a LUKS2 container
 
@@ -26,13 +27,28 @@ check, use [testkey](../keyslots/cli.md#testkey).
 Always keep a backup before attempting a repair:
 
 ```bash
-cryptsetup luksHeaderBackup /dev/sdb1 --header-backup-file /root/sdb1.header
+sudo cryptsetup luksHeaderBackup /dev/sdb1 --header-backup-file /root/sdb1.header
 sudo luks2 header restore /dev/sdb1
 ```
 
 `restore` refuses if the primary is already current, to avoid rolling the
 volume back to a state where a since-removed passphrase would work again. If
-you are certain you want that anyway, add `--force`.
+you are certain you want that anyway, add `--force`. Add `--yes` to skip the
+`YES` question in a script.
+
+## Back up and restore the whole header
+
+`luks2` has no header-backup command; use `cryptsetup`, and close the volume
+before a restore:
+
+```bash
+sudo cryptsetup luksHeaderBackup /dev/sdb1 --header-backup-file /root/sdb1.header
+sudo cryptsetup luksHeaderRestore /dev/sdb1 --header-backup-file /root/sdb1.header
+```
+
+Take a new backup after every keyslot change: restoring an old one brings
+removed passphrases back. A backup from before a key rotation holds the old
+key and cannot read the data; destroy it.
 
 ## Troubleshooting
 
@@ -40,4 +56,5 @@ you are certain you want that anyway, add `--force`.
 |---|---|---|
 | `header show` prints `Secondary header:` and a stderr note | The primary copy is damaged, missing or older; `header show` prints the current valid copy, here the secondary | `header restore` to rebuild the primary from it |
 | `header restore` refuses without `--force` | The primary header's sequence ID is not lower than the secondary's | Confirm you actually want a rollback before adding `--force` |
+| `header show` prints `WARNING: ... written as JSON null` | The header holds `null` entries; they are ignored, and the next write removes them | Back the header up with `cryptsetup luksHeaderBackup` before any change |
 | `isluks` exits 1 on a device you believe is LUKS2 | Either it genuinely is not, its header fails validation, or it cannot be read (permissions, wrong path, lock) | `isluks --verbose` prints the reason on stderr. `isluks` without `--luks2` also accepts LUKS1 |

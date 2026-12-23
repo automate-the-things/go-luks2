@@ -1,6 +1,6 @@
 # Loop devices — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against base/331 (a9c840c)
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 Turning a regular file into a block device and back. dm-crypt activates a
@@ -28,7 +28,7 @@ Two kernel facts shape the package.
   `Deferred`, a success, the way `losetup -d` does on a busy device.
 
 The package is `pkg/loop`, a public package of its own: it is LUKS-independent
-(its `depguard` rule allows no `pkg/` package), consumed directly by go-trusted-platform, and
+(its `depguard` rule `pkg-loop` in `.golangci.yml` allows no `pkg/` package), and
 has its own trust boundary (root-only loop ioctls). Callers import only what
 they use.
 
@@ -55,7 +55,7 @@ const (Released DetachState = iota; Deferred) // Deferred is success
 | Return as soon as `LOOP_CLR_FD` succeeds | A caller that asks `Find` right after could be told the file is still attached, intermittently. |
 | Fail a detach the kernel deferred | It is what `losetup -d` reports success for. Failing it breaks callers detaching a device that is legitimately still in use. |
 | A `loop.Option` on `Attach` (read-only and so on) | Nothing attaches any other way yet. It is added with the first caller that needs it. |
-| Building on darwin | The loop ioctls do not exist there. The package is `//go:build linux`; only `pkg/luks2` and `pkg/keyprovider` are cross-platform. |
+| Building on darwin | The loop ioctls do not exist there. The package is `//go:build linux`, as is `pkg/filesystem`; of the `pkg/` packages only `pkg/luks2`, `pkg/keyprovider` and `pkg/wipe` build for darwin. |
 
 ## Component boundaries
 
@@ -64,7 +64,7 @@ const (Released DetachState = iota; Deferred) // Deferred is success
 | `pkg/loop` | Attach (`LOOP_CTL_GET_FREE`, `LOOP_SET_FD`), find (sysfs scan, `LOOP_GET_STATUS64`), lookup, detach (`LOOP_CLR_FD`) and the release wait |
 | `internal/device`, `internal/errs`, `internal/clock` | The shared `ErrPermissionDenied`, the module's one error shape, and the clock the waits are measured on |
 | `internal/cli` | The `looper` boundary: `create`'s file-volume flow is its only caller |
-| `pkg/luks2` | Nothing here. Its depguard rule denies `pkg/loop`; a `Volume` opened on a loop device's path neither knows nor cares that it is one |
+| `pkg/luks2` | Nothing here. Its depguard rule `pkg-luks2` does not allow `pkg/loop`; a `Volume` opened on a loop device's path neither knows nor cares that it is one |
 
 The CLI reaches `pkg/loop` through a small unexported interface, so its unit
 tests run without root. `realLooper` is the production implementation and
@@ -109,8 +109,8 @@ filesystem ([filesystems](../filesystems/)). On success the device stays
 attached for the open volume. On a failure after the attach, the device
 `Attach` returned is detached again.
 
-`open` does not attach. Given an image file it refuses with "not a block
-device"; the operator attaches one first (`losetup -f --show <file>`) and
+`open` does not attach. Given an image file it refuses with `not a block
+device: <path>`; the operator attaches one first (`losetup -f --show <file>`) and
 opens the loop device.
 
 Nothing is persisted. The only state is the kernel's, read back from

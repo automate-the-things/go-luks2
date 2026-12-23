@@ -1,6 +1,6 @@
 # Wipe — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against a9c840c
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Destroying a volume, two ways: a crypto-erase that destroys only the header
@@ -76,8 +76,8 @@ func Sanitize(ctx context.Context, path string, p Params) error
 
 `VerifyMode` is one three-valued field rather than a boolean pair, because
 the API takes no boolean arguments. `Pattern` and `Standard` both have a
-`String` method. Single-keyslot zeroing is
-`(*Volume).RemoveKeyslot`, documented with
+`String` method. Destroying a single keyslot area, by overwriting it with
+random data, is `(*Volume).RemoveKeyslot`, documented with
 [keyslots](../keyslots/engineering.md#persistence).
 
 ## Data flow
@@ -91,11 +91,13 @@ copy has a valid checksum, the keyslots area cannot be located: the first
 32 KiB and every recognizable copy are zeroed, and a full wipe is the only
 remaining option.
 
-**Full device.** Overwrites the whole device, then syncs. A standard
+**Full device.** Overwrites the whole device once per pass, syncing after
+each pass. A standard
 (`nist`/`dod3`/`dod7`) is a fixed pattern sequence overriding passes/random;
 verification reads the device back with `O_DIRECT`, past the page cache (for
 a loop device, its backing file too), and compares every byte with the final
-pass. `dod3` and `dod7` turn verification on by default.
+pass. `dod3` and `dod7` turn verification on by default. A discard, if asked,
+comes after the verification and its failure is ignored.
 
 Both modes open the device with `O_EXCL`: a mounted, mapped or otherwise held
 device is refused before anything is written. The exclusive open reopens the

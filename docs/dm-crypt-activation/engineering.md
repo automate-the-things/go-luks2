@@ -1,6 +1,6 @@
 # dm-crypt activation — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Design and boundaries: [architecture.md](architecture.md).
@@ -111,7 +111,7 @@ out.
 | `ErrActive` | `Activate` found the name in use, or lost the create race | Pick another name, or `Lookup` and reuse |
 | `ErrNotActive` | `Deactivate` or `Lookup` found no target under the name | Treat as already closed |
 | `ErrBusy` | `Deactivate` could not remove a target something holds open, after the retry budget | Find and release the holder; `dmsetup remove --deferred` |
-| `ErrStillLive` | `Activate` failed after its create and could not confirm the removal | Close the name with `Deactivate`; a plaintext mapping may exist |
+| `ErrStillLive` | `Activate` failed after its create and could not confirm the removal, or `Deactivate` could not remove `<name>_dif` | Close the name with `Deactivate`; a plaintext mapping may exist |
 | `ErrNodeUnverified` | No `/dev` node could be made or confirmed to name the new target | Treat as a failed activation (it was rolled back) |
 | `ErrDeviceChanged` | The target was replaced or removed between create and load/resume | Retry the whole activation |
 | `ErrPermissionDenied` | The process lacks the privilege for device-mapper or keyring access | Run as root |
@@ -129,6 +129,12 @@ out.
 verify the key, and the `pkg/luks2` errors from reading the header and
 describing the target. They pass through unchanged.
 
+`Activate` also uses three shared kinds of `pkg/luks2`:
+`luks2.ErrInvalidArgument` for a nil volume or key and a zero or negative
+sector size, `luks2.ErrInvalidHeader` for a dm-integrity superblock that does
+not match the header, and `luks2.ErrIO` for a device-mapper or device failure
+with no finer kind. `Deactivate` and `Lookup` use `luks2.ErrIO` the same way.
+
 When a rollback also fails, the returned error joins the cause with the
 rollback's, so `errors.Is` matches both (for instance `ErrKeyringFailed` and
 `ErrStillLive`).
@@ -138,8 +144,8 @@ unverifiable node, an inspection error during rollback (reported as
 `ErrStillLive`, not as success), and an identity the caller cannot establish
 before a `Deactivate` removal.
 
-`ErrDeviceInUse`, `ErrDeviceCacheStale` and the other shared device kinds are
-not raised by this package.
+`luks2.ErrDeviceInUse`, `luks2.ErrDeviceCacheStale` and the other shared
+device kinds are not raised by this package.
 
 ## Configuration
 
@@ -149,8 +155,10 @@ for a transient device-mapper hold is a constant of `internal/dm` (3 seconds,
 
 ## Persistence
 
-None. The mapping lives in the kernel; the keyring entry lives from table load
-to resume.
+None for activation: the mapping lives in the kernel; the keyring entry lives
+from table load to resume. `pkg/dmcrypt/formatintegrity.go` does write the
+medium: `Volume.Format` of an authenticated segment has it write the
+dm-integrity superblock and zero the data area.
 
 ## Test strategy
 

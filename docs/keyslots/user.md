@@ -1,6 +1,6 @@
 # Keyslots — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-08 against main (bd23163)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Prerequisites: an existing LUKS2 volume ([volumes/user.md](../volumes/user.md)).
@@ -12,6 +12,8 @@ Managing keyslots on a file you own needs no root.
 sudo luks2 addkey --key-file current.key --new-key-file next.key /dev/sdb1
 sudo luks2 keyslots /dev/sdb1   # confirm the new slot
 ```
+
+Leave out `--key-file` or `--new-key-file` to type that passphrase at a prompt.
 
 ## Revoke a lost or compromised passphrase
 
@@ -43,6 +45,9 @@ correctly before trusting it for unattended unlock.
 
 | Symptom | Likely cause | Next step |
 |---|---|---|
-| `addkey`/`changekey` fails with the master-key-verification message | The existing passphrase given is wrong | Re-check which slot it belongs to with `luks2 keyslots` and `testkey` |
-| `removekey`/`killslot` refuses to remove a slot | It is the last keyslot that can open the volume | Add another keyslot or recovery key first |
+| `addkey`, `changekey`, `removekey` or `killslot` fails with `master key verification failed` (exit 2) | The existing passphrase is wrong; for `changekey` and `removekey` it must be the one in the named slot | Check it with `testkey`; use `killslot` to remove a slot with another slot's passphrase |
+| `removekey`/`killslot` fails with `removal would leave no keyslot that can open the volume` | It is the last keyslot that can open the volume | Add another keyslot or recovery key first |
+| `removekey`/`killslot` fails with `keyslot area overlaps a keyslot that can still open the volume` | Wiping the slot's area would destroy another working keyslot | Leave the slot; inspect the header with `luks2 header show` |
+| `addkey` fails with `no space` | The keyslots area has no room for another keyslot | Remove an unused keyslot first |
+| `addkey --keyslot-cipher` is refused in FIPS 140-3 mode | FIPS mode takes only AES-XTS keyslot areas at 256 or 512 bits | Use `aes-xts-plain64` with `--keyslot-key-size 256` or `512` |
 | A credential from `cryptsetup luksAddKey --unbound` cannot authorize anything | Unbound keyslots are never tried by unlock and do not count toward the last-keyslot guard | Use a bound keyslot's credential instead |

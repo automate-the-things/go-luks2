@@ -1,6 +1,6 @@
 # Volumes — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against base/331 (a9c840c)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 `luks2` creates, opens, mounts and closes LUKS2 volumes. It is a thin layer
@@ -34,7 +34,9 @@ other is a defect in whichever is behind.
 ## Rules for every command
 
 - A relative device or file path is resolved against the working directory
-  before it reaches the library, which takes absolute paths only.
+  before it reaches the library, which takes absolute paths only. `unmount`
+  is the exception: it uses its mountpoint as written, so give it an
+  absolute path.
 - Root is needed to create a mapping, a loop device or a mount, and to
   write a block device. `info`, `keyslots`, `testkey`, the keyslot and token
   edits, and `header` work on a file you own without root.
@@ -42,8 +44,8 @@ other is a defect in whichever is behind.
   Without a terminal, use `--key-file`; see [key input](#key-input), below.
 - Options take `--name value` or `--name=value`, before or after the
   positional arguments. An unknown option is refused rather than read as a
-  path. `close`, `unmount`, `info`, `keyslots`, the `token` verbs that take
-  only a device and an id, and `header show` and `header secondary` take
+  path. `close`, `unmount`, `info`, `keyslots`, every `token` verb but
+  `export` and `import`, and `header show` and `header secondary` take
   positional arguments only and do no option parsing; `mount` and every other
   verb use the shared option parser.
 - The exit status is 0 on success and, on failure, one of the codes in
@@ -98,13 +100,15 @@ than the Go API and this process. See [api.md](api.md).
 
 ```
 luks2 create [--key-file <path>] [KDF options] [keyslot cipher options]
-             [--batch-mode | --yes] [--force]
+             [--batch-mode | --yes] [--force] [--integrity <type>]
              <path> [size] [filesystem]
 ```
 
 A block device is formatted in place; a path that does not exist yet is a new
-file volume. A relative path is resolved against the working directory. A path
-under `/dev/` (other than `/dev/shm/`) that is not a block device is refused.
+file volume. A relative path is resolved against the working directory. Any
+other path that exists is refused (`file already exists`), and a path under
+`/dev/` (other than `/dev/shm/`) that does not exist is refused
+(`no such block device`).
 
 ### Block device
 
@@ -173,7 +177,8 @@ mkfs wrote may be partial.
 `--integrity <type>` formats an authenticated segment as cryptsetup's
 `luksFormat --integrity` does: dm-integrity under dm-crypt, with the data
 area written once with zeros so every sector carries a valid tag. `<type>` is
-`hmac-sha256` or `hmac-sha512` (cryptsetup's spelling); the cipher is
+`hmac-sha256` or `hmac-sha512` (cryptsetup's spelling; `hmac(sha256)` and
+`hmac(sha512)` are accepted too); the cipher is
 `aes-xts-plain64`. It needs a block device: a file volume with `--integrity`
 exits 1 before the file is made. The zero pass covers the whole device, so
 `create` takes as long as writing it. cryptsetup opens the result, and
@@ -280,11 +285,11 @@ that needs a seccomp profile allowing the keyring syscalls; see
 | `master key verification failed` | A keyslot was tried and the key did not match, or the passphrase opens only an unbound keyslot. Usually a wrong passphrase, but damaged key material looks the same. |
 | `no valid keyslots` | Nothing in the header can be tried. No passphrase will help. |
 | `mandatory requirement` | The header declares a feature this tool does not implement, such as `online-reencrypt-v2` from an interrupted `cryptsetup reencrypt`. Finish it with `cryptsetup reencrypt --resume-only <device>`. |
-| `segment layout cannot be activated` | The header has more than one segment. |
+| `select the segment to activate` | The header has more than one segment, or no crypt segment. |
 | `not a block device` | `<device>` is a file; attach a loop device first. |
 | `invalid keyslot`, `invalid LUKS header` | The header or a keyslot is malformed. The passphrase may be correct. |
 | `mapping is already active` | `<name>` is in use; close it or pick another. |
-| `kernel keyring` | The keyring syscalls are blocked or unsupported. |
+| `could not resolve the session keyring`, `could not search the session keyring`, `could not add the volume key to the session keyring` | The keyring syscalls are blocked or unsupported, or the key quota is exhausted; the text before `could not` names which. The message ends with the remedy. |
 | `may still be live` | The open failed and its cleanup did not finish; run `luks2 close <name>`. |
 
 ## close
@@ -342,9 +347,9 @@ luks2 unmount <mountpoint>
 ```
 
 Unmounts `<mountpoint>` with no flags. It refuses a path that `/proc/mounts`
-does not list as a mount point. If the kernel says the mount is busy, find the
-holder with `fuser -mv <mountpoint>`; the command suggests `umount -l` as a
-last resort.
+does not list as a mount point (`Not mounted: <mountpoint>`, exit 1). If the
+kernel says the mount is busy, the command fails with `unmount syscall
+failed`; find the holder with `fuser -mv <mountpoint>`.
 
 ```bash
 sudo luks2 unmount /mnt/backup
@@ -362,7 +367,6 @@ device or a container file.
 
 ```
 $ luks2 info /srv/data.luks
-
 LUKS2 Volume Manager
 Pure Go LUKS2 Implementation
 Volume Information: /srv/data.luks
@@ -440,8 +444,8 @@ Every other byte is content, spaces and NUL included.
 A credential that opens an existing keyslot may be 1 byte to 8 MiB, as with
 cryptsetup, so a 4 KiB key file or a short legacy passphrase works. A new
 passphrase (`create`, and the new credential of `addkey` and `changekey`) must
-be 8 to 512 bytes. A key file over 8 MiB is refused while it is read, with
-`key file is too large`.
+be 8 to 512 bytes. A key file, or a piped line, over 8 MiB is refused while it
+is read, with `key material is too large`.
 
 ### Confirmation
 

@@ -1,18 +1,21 @@
 # FIPS 140-3 — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against a9c840c
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 go-luks2 runs under the Go Cryptographic Module in FIPS 140-3 mode. "FIPS
 mode" below means `crypto/fips140.Enabled()` is true, which holds for both
 `GODEBUG=fips140=on` and `fips140=only`; the library treats them the same.
-Every policy decision goes through one function, `fipsMode`, which unit
-tests substitute so the policy is tested in every ordinary run.
+Every policy decision reads the mode from `fips.Probe()` (`internal/fips`),
+either directly or through a volume's `volumeSys.fipsMode`, which unit tests
+substitute so the policy is tested in every ordinary run
+([Component boundaries](#component-boundaries)).
 
 ## The problem and the shape chosen
 
-Argon2 comes from `golang.org/x/crypto`, outside the Go Cryptographic Module,
-so `GODEBUG=fips140=only` cannot stop it running — the runtime flag alone is
+Argon2 comes from `golang.org/x/crypto/argon2`, outside the Go Cryptographic
+Module; only `internal/kdf` (`kdf.go`) imports it. Being outside the module,
+it is not something `GODEBUG=fips140=only` can stop running — the runtime flag alone is
 not enough. The library adds its own refusal rather than relying on the
 module boundary: `fips.Mode.RequireKDF` (`internal/fips`) refuses Argon2 in
 FIPS mode with `ErrFIPSNotApproved`, and it is called wherever an Argon2 KDF
@@ -23,8 +26,16 @@ could be chosen or run:
   `Volume` methods that take a `KDFParams`. It resolves an empty type to the
   default first, so an Argon2 cost with no type is refused too.
 - `createKDF`, when a keyslot's KDF is built.
-- `screenKDFParameters`, when a keyslot already on disk is screened.
-- `kdf.Deriver` (`internal/kdf`), before any derivation runs.
+- `screenKDFParameters` (`pkg/luks2/keyslotscreen.go`), when a keyslot already
+  on disk is screened.
+- `kdf.Deriver` (`internal/kdf`), in `DerivePlain`, which `Derive` calls,
+  before any derivation runs.
+
+`RequireKDF` refuses the names `argon2i` and `argon2id`, compared without case
+or surrounding space, and passes every other name. `internal/kdf` also exports
+`DeriveArgon2i` and `DeriveArgon2id`, which run with no FIPS check. In
+`pkg/luks2` only the `deriveArgon2i` and `deriveArgon2id` wrappers in
+`kdf.go` call them, and only tests call those wrappers.
 
 So a FIPS process can neither create nor open an Argon2 keyslot regardless of
 how the header got there. `MigrateToFIPS` decides what it must replace with a
@@ -133,8 +144,9 @@ digest.
   PBKDF2-SHA256 keyslot with a SHA-256 split, and rewrites the digest.
 - SHA-1 is never written. The split accepts SHA-256 and SHA-512 only.
   `Format`, `AddKeyslot`, `ChangeKeyslot` and the digest writer refuse
-  `pbkdf2-sha1` and a `sha1` hash with `ErrInvalidArgument` before doing
-  anything.
+  `pbkdf2-sha1` and a `sha1` hash before doing anything, with
+  `ErrInvalidArgument`, or `ErrFIPSNotApproved` in FIPS mode
+  (`refuseSHA1ForCreation`, `pkg/luks2/kdf.go`).
 - `ChangeKeyslot` upgrades a SHA-1 keyslot to a SHA-256 split and PBKDF2-SHA256.
   The iteration count is converted, not copied: the larger of equal work and
   equal measured time, raised to the SHA-256 floor. A result over the

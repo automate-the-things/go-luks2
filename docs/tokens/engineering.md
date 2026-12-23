@@ -1,6 +1,6 @@
 # Tokens — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -95,7 +95,8 @@ for its own header codec; callers use `Token`.
   operation under one device lock: the keyslot and its token are written
   together, and a token-write failure rolls the keyslot back (see
   [architecture.md](architecture.md#data-flow)).
-- The three FIDO2 requirement flags are `*bool` on `LegacyToken` because
+- The three FIDO2 requirement flags (`FIDO2ClientPinRequired`,
+  `FIDO2UPRequired`, `FIDO2UVRequired`) are `*bool` on `LegacyToken` because
   systemd writes `false` deliberately and `omitempty` on a plain `bool`
   would drop it. `Token.Members` carries the same fields as raw JSON, so the
   same rule applies to whatever writes them (`pkg/keyprovider`).
@@ -137,7 +138,8 @@ does it, and `(*Volume).Enroll` writes the keyslot and the token together
 
 To check for a token, look up the id in `(*Header).Tokens()` or take its
 `len`. A token key that no LUKS2 implementation can address, such as `"01"` or
-`"40"`, is not listed or counted.
+`"40"`, is not listed or counted, nor is a token that does not decode
+(`(*Header).Tokens`, `pkg/luks2/header_v2.go`).
 
 ## `pkg/keyprovider.Command`
 
@@ -154,15 +156,26 @@ func WithEnv(kv ...string) CommandOption
 func WithToken(t luks2.Token) CommandOption // the token to record; absent means anonymous
 ```
 
-The helper does not inherit the process environment: it gets
+The path is never looked up on `PATH`. Each run opens it with the
+trusted-executable checks of `internal/command`'s `Open` and executes the
+descriptor that was checked ([architecture.md](architecture.md)); a helper that
+fails them is not run and gives `ErrHelperFailed`. The helper does not inherit
+the process environment: it gets
 `PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin` and
-`LC_ALL=C`, plus whatever `WithEnv` adds. `WithLine(n)`
-with `n > 0` takes that line without its newline; with no `WithLine`, all of
-stdout is taken verbatim, newline included, as `cryptsetup --key-file` would.
+`LC_ALL=C`, plus whatever `WithEnv` adds. `WithStdin` bytes are its stdin.
+`WithLine(n)` with `n > 0` takes that line without its newline or a trailing
+`\r`; with no `WithLine`, all of stdout is taken verbatim, newline included,
+as `cryptsetup --key-file` would. A missing line or an empty credential gives
+`ErrHelperOutput`.
 Stdout is read straight into locked memory; more than 64 KiB is refused, not
 truncated. A helper that exits non-zero gives `ErrHelperFailed`; one that
 exits 0 with unusable output gives `ErrHelperOutput`. `HelperError{Path,
 ExitCode, Stderr, Kind, Err}` carries up to 4 KiB of the helper's stderr.
+
+`Command` has no timeout of its own: `ctx` bounds the run. When `ctx` ends,
+the read stops and the error matches `ctx.Err()`. When the helper exits but a
+process it started still holds stdout open, the read is cut off after 2
+seconds with `ErrHelperOutput`.
 `HelperError.Unwrap` returns `Kind` and `Err`, so `errors.Is` matches the
 classifying sentinel and the underlying cause alike.
 
@@ -218,15 +231,15 @@ Two details that would otherwise enroll a credential that never opens:
 | Error | Meaning | Package |
 |---|---|---|
 | `ErrKeyProvider` | Matched by an `OrphanedKeyslotError`, alongside `ErrOrphanedKeyslot`. A provider's own failure is returned as the provider reported it (from `pkg/keyprovider`: the rows marked `keyprovider` below), not as `ErrKeyProvider` | `luks2` |
-| `ErrInvalidArgument` | No provider, a provider whose token names no keyslot (`UnlockWithProvider`), a token with no type (`AddToken`, `SetToken`), or a token id outside 0–31 | `luks2` |
+| `ErrInvalidArgument` | No key (`Enroll`), no provider, a provider whose token names no keyslot (`UnlockWithProvider`), a token with no type (`AddToken`, `SetToken`), or a token id outside 0–31 | `luks2` |
 | `ErrKeyslotNotFound` | `UnlockWithProvider`: the token names a keyslot that does not exist or is not bound to the data segment | `luks2` |
 | `ErrUnsupportedToken` | The token names a mechanism this provider cannot drive (`FromToken`) | `keyprovider` |
 | `ErrOrphanedKeyslot` | A keyslot is live with no token and could not be removed | `luks2` |
 | `ErrTokenNotFound` | `RemoveToken` found no token at that id (`SetToken` writes the id whether or not one is there) | `luks2` |
-| `ErrNoSpace` | All 32 token slots are in use | `luks2` |
+| `ErrNoSpace` | All 32 token slots are in use (`AddToken`, `Enroll`), or the header's JSON area cannot hold the new token | `luks2` |
 | `ErrInvalidArgument` | A helper path that is not absolute or not configured, a negative line number | `keyprovider` |
-| `ErrHelperFailed` | The helper exited non-zero: refused, timed out, wrong PIN | `keyprovider` |
-| `ErrHelperOutput` | The helper succeeded but its output is unusable | `keyprovider` |
+| `ErrHelperFailed` | The helper failed the trusted-executable checks, could not start, or exited non-zero: refused, timed out, wrong PIN | `keyprovider` |
+| `ErrHelperOutput` | The helper succeeded but its output is unusable: over 64 KiB, the line is missing or empty, or stdout was held open after it exited | `keyprovider` |
 | `ErrNoDevice` | A FIDO2 operation was given no device | `keyprovider` |
 | `ErrInvalidBinding` | A FIDO2 binding is missing a field or does not decode | `keyprovider` |
 

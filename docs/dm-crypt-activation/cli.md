@@ -1,10 +1,10 @@
 # dm-crypt activation — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Two `luks2` verbs reach `pkg/dmcrypt`: `open` calls `dmcrypt.Activate` and
-`close` calls `dmcrypt.Deactivate`. The command syntax, key input and the rest
+Two `luks2` verbs reach `pkg/dmcrypt`: `open` calls `dmcrypt.Activate`, and
+`close` calls `dmcrypt.Lookup` and then `dmcrypt.Deactivate`. The command syntax, key input and the rest
 of the verb set are documented once, in [volumes/cli.md](../volumes/cli.md);
 this file states what those two verbs add from the activation side and does
 not repeat the flag tables. `luks2 mount` also calls `dmcrypt.Lookup` to find
@@ -44,7 +44,9 @@ syscalls.
 Exit status per [the exit-status table](../volumes/cli.md#exit-status), with
 the error on stderr. From activation: a name already in use (`ErrActive`)
 exits 5; `ErrInvalidName`, `ErrStillLive`, `ErrNodeUnverified` and the
-keyring errors exit 1; a wrong key exits 2.
+keyring errors exit 1; a wrong key and a missing privilege
+(`ErrPermissionDenied`) exit 2; a dm-integrity superblock that does not match
+the header (`luks2.ErrInvalidHeader`) exits 4.
 
 ```bash
 sudo luks2 open /dev/sdb1 backup
@@ -61,6 +63,7 @@ sudo luks2 open --key-file /etc/luks/backup.key /dev/sdb1 backup
 | `may still be live` | `ErrStillLive` | 1 | The open failed and the cleanup could not confirm the removal; run `luks2 close <name>` |
 | `no device node verifiably names` | `ErrNodeUnverified` | 1 | The device node could not be confirmed; the mapping was rolled back |
 | `master key verification failed` | `luks2.ErrWrongKey` | 2 | The key does not verify against the header |
+| `permission denied` | `dmcrypt.ErrPermissionDenied` | 2 | The process lacks the privilege for device-mapper or the keyring; run as root |
 
 The messages for failures that come from reading the header or trying
 keyslots (`no valid keyslots`, `mandatory requirement`, `segment layout cannot
@@ -88,7 +91,7 @@ sudo luks2 unmount /mnt/backup
 sudo luks2 close backup
 ```
 
-Behaviour that comes from `Deactivate`:
+Behaviour that comes from `Lookup` and `Deactivate`:
 
 - A name with no mapping fails with `mapping is not active`
   (`dmcrypt.ErrNotActive`) and exits 1. Closing twice exits 1 the second time.

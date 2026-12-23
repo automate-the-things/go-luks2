@@ -1,6 +1,6 @@
 # Keyslots — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against base/331 (a9c840c)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 A LUKS2 volume has up to 32 keyslots (0–31). Each normally wraps the same
@@ -14,10 +14,9 @@ This folder covers keyslot structure, unlock order, cost inheritance and
 removal. The credential that fills a keyslot is covered per kind: a plain
 passphrase here, a generated credential in [recovery-keys](../recovery-keys/architecture.md),
 and a helper- or hardware-backed one in [tokens](../tokens/architecture.md).
-AES-XTS/CBC encryption of the keyslot area and the anti-forensic split are
-[volumes/architecture.md#kernel-keyring](../volumes/architecture.md)'s sibling
-topic, [volumes/encryption](../volumes/engineering.md); the header's byte
-layout is [header](../header/architecture.md).
+The keyslot area cipher (AES-XTS or AES-CBC) is `internal/areacipher` and the
+anti-forensic split is `internal/af`; the header's byte layout is
+[header](../header/architecture.md).
 
 ## The problem and the shape chosen
 
@@ -82,7 +81,7 @@ policy around it (cost inheritance, removal guards).
 
 The keyslot is a value the caller reads (`KeyslotInfo`, via
 `(*Header).Keyslots()`) and a params struct it writes (`KeyslotParams{Slot,
-Priority, KDF}`, via `(*Volume).AddKeyslot`/`ChangeKeyslot`); see
+Priority, KDF, KeyslotCipher, KeyslotKeySize}`, via `(*Volume).AddKeyslot`/`ChangeKeyslot`); see
 [engineering.md](engineering.md#exported-surface).
 
 ## Data flow: unlock order
@@ -136,7 +135,7 @@ or allocation.
 
 | Field | Bound |
 |---|---|
-| `key_size` | declared 1–1024 bytes; only 16, 24, 32, 48 or 64 is tried (an AES data key) |
+| `key_size` | declared 1–1024 bytes; only 16, 24, 32, 48 or 64 is tried (an AES data key), or also 96 or 128 when every bound segment has integrity |
 | `area.key_size` | 32, 48 or 64 for an XTS area, 16, 24 or 32 for CBC |
 | `af.stripes` | 1–4000 |
 | `area.size` | 1 byte – 128 MiB (cryptsetup's `LUKS2_MAX_KEYSLOTS_SIZE`) |
@@ -148,8 +147,8 @@ The `area` must lie inside the keyslots area and clear of every data segment
 on the same device (a detached header's data, at offset 0 of another device,
 is not), or the keyslot is not opened and never wiped. A `reencrypt` keyslot
 is validated against cryptsetup's rules for it (`key_size` 1, a known mode,
-direction and resilience area) and is readable through `Keyslot.Reencrypt`,
-but it holds no wrapped volume key and is never tried as a passphrase slot.
+direction and resilience area) and is listed by `(*Header).Keyslots()` with a
+zero `KDF.Type` (`KeyslotInfo`, `pkg/luks2/keyslot.go`), but it holds no wrapped volume key and is never tried as a passphrase slot.
 Keyslots of any other type this library does not implement are never tried
 either, and neither is a keyslot id outside 0–31.
 

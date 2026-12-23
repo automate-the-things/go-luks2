@@ -1,6 +1,6 @@
 # dm-crypt activation — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Activation turns an unlocked volume key into a plaintext block device,
@@ -56,7 +56,8 @@ library consumer makes. See [cli.md](cli.md).
 
 `Activate(ctx, v, key, name)`:
 
-1. Refuse a cancelled context and an invalid name (`ValidateName`).
+1. Refuse a cancelled context, an invalid name (`ValidateName`) and a nil
+   volume or key (`luks2.ErrInvalidArgument`).
 2. Look the name up in device-mapper. If it is in use, fail with
    `ErrActive` before any key material is touched. This check is a cheap early
    refusal, not the guard: the check and the create are not atomic, and the
@@ -96,7 +97,10 @@ is already gone by the time a mapping exists.
 `Lookup(ctx, name)` reads device-mapper and returns a `Mapping` or
 `ErrNotActive`.
 
-Nothing is persisted by this package. The mapping lives in the kernel until
+Activation persists nothing. The package's one write to the medium is the data
+area pass `Volume.Format` runs through it for an authenticated segment: it
+writes the dm-integrity superblock and zeroes the data area
+([integrity](../integrity/architecture.md)). The mapping lives in the kernel until
 `Deactivate` or a reboot; the key entry lives in the kernel keyring only for
 the duration of the load and resume.
 
@@ -130,9 +134,10 @@ two devices, the stack cryptsetup builds for the same header:
    [allow_discards] [fix_padding] [fix_hmac]`, the form of cryptsetup's
    `get_dm_integrity_params` in `lib/libdevmapper.c`. The length is the
    `provided_data_sectors` of the dm-integrity superblock at the segment
-   offset, read through the pinned device; a superblock with a bad magic, a
-   size past the segment, or a tag or block size other than the header's is
-   refused before any device-mapper call.
+   offset, read through the pinned device; a superblock with a bad magic or
+   version, a zero or wrong tag size, a block size other than the header's
+   sector size, or a data size of zero or past the segment is refused with
+   `luks2.ErrInvalidHeader` before any device-mapper call.
 2. `<name>`, a crypt target over `<name>_dif` at offset 0, with the
    authenticated cipher (`capi:authenc(hmac(sha256),xts(aes))-plain64`) and
    the `integrity:<tag>:aead` argument. The whole volume key, cipher key

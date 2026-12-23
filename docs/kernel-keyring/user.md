@@ -1,6 +1,6 @@
 # Kernel keyring — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 When you unlock a volume, the key is handed to the kernel through its keyring
@@ -33,6 +33,7 @@ the three syscalls:
 docker run --security-opt seccomp=/path/to/profile.json …
 ```
 
+`test/integration/seccomp.json` in this repository is such a profile.
 Prefer a narrow profile over `--security-opt seccomp=unconfined`, which also
 drops every other syscall restriction. Under Kubernetes, use a localhost
 profile in `securityContext.seccompProfile`.
