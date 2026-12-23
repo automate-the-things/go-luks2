@@ -106,42 +106,52 @@ type KDFParams struct {
 }
 
 // Validate refuses a KDFParams this package cannot create: a Type outside
-// the three KDFType constants, an Argon2 cost (named or implied by a nonzero
-// Time/MemoryKiB/Parallel) outside the floors and ceilings
-// validateArgon2CreateCost enforces, and -- the FIPS approval check -- an
-// Argon2 KDF, named or implied, while the process runs in
-// FIPS 140-3 mode (ErrFIPSNotApproved). An empty Type is judged by what it
-// resolves to, the same way Format and AddKeyslot resolve it, so a
-// FIPS-mode caller that gives no Type but an Argon2 cost sees the refusal
-// here rather than after a device is claimed.
+// the three KDFType constants (ErrUnsupported), an Argon2 cost (named or
+// implied by a nonzero Time/MemoryKiB/Parallel) outside the package's floors
+// and ceilings, SHA-1 (ErrInvalidArgument, or ErrFIPSNotApproved in FIPS
+// 140-3 mode), an Argon2 KDF, named or implied, in FIPS 140-3 mode
+// (ErrFIPSNotApproved), and, for a KDF that resolves to PBKDF2, a Hash it
+// cannot write (ErrUnsupported), an Iterations outside 1000 to 100,000,000,
+// and, when Iterations is zero, an IterTime that is negative or over 600 s
+// (ErrInvalidArgument and ErrKDFCalibration). An empty Type is judged by what
+// it resolves to, the same way Format and AddKeyslot resolve it, so a refusal
+// is seen here rather than after a device is claimed.
+//
+// Validate cannot know the credential, and AddRecoveryKey takes counts from
+// 1000 for the 256-bit credential this package generates. For a caller's own
+// passphrase Format, AddKeyslot, ChangeKeyslot and Enroll hold Iterations to a
+// higher floor, 600,000 for SHA-256 and 210,000 for SHA-384 and SHA-512, so a
+// count between the two passes Validate and is refused by them.
+// FormatParams.Validate applies the higher floor.
 func (p KDFParams) Validate() error {
-	return p.validateWith(fips.Probe)
+	return p.validateWith(fips.Probe, libraryGeneratedCredential)
 }
 
-// validateWith is Validate against a given FIPS policy source, the volume's sys's for Volume methods.
-func (p KDFParams) validateWith(fipsMode func() fips.Mode) error {
+// validateWith is the one judgment of a KDFParams, shared by Validate and every
+// call that writes a keyslot: against a given FIPS policy source (the volume's
+// sys's for Volume methods) and the PBKDF2 floor of the credential's policy.
+func (p KDFParams) validateWith(fipsMode func() fips.Mode, policy keyslotCostPolicy) error {
 	switch p.Type {
 	case "", KDFArgon2id, KDFArgon2i, KDFPBKDF2:
 	default:
 		return &errs.Error{Kind: ErrUnsupported, Detail: string(p.Type)}
 	}
 	if p.Iterations < 0 {
-		// Zero asks for calibration, so the smallest count Validate can
-		// accept here is 0; the hash-dependent floor applies at creation.
+		// Refused whatever the type; zero asks for calibration.
 		return &KDFCostError{Param: "pbkdf2 iterations", Value: p.Iterations, Min: 0, Max: header.MaxKDFIterations}
 	}
 
+	mode := fipsMode()
 	argon2CostGiven := p.Time != 0 || p.MemoryKiB != 0 || p.Parallel != 0
-	resolved := resolveKDFTypeFor(string(p.Type), argon2CostGiven, fipsMode())
-	if err := fipsMode().RequireKDF(resolved); err != nil {
+	resolved := resolveKDFTypeFor(string(p.Type), argon2CostGiven, mode)
+	if err := refuseSHA1ForCreation(resolved, hashAlgoName(p.Hash), mode); err != nil {
 		return err
 	}
-	// The PBKDF2 PRF is judged too: SHA-1 is not FIPS-approved, so in FIPS
-	// mode a PBKDF2 KDF naming it is refused here, not later at creation.
-	if isPBKDF2Type(resolved) && p.Hash != 0 {
-		if err := fipsMode().RequireHash("pbkdf2 hash "+p.Hash.String(), p.Hash); err != nil {
-			return err
-		}
+	if err := mode.RequireKDF(resolved); err != nil {
+		return err
+	}
+	if isPBKDF2Type(resolved) {
+		return p.validatePBKDF2(resolved, mode, policy)
 	}
 
 	return validateArgon2CreateCost(formatOptionsForTest{
@@ -150,6 +160,48 @@ func (p KDFParams) validateWith(fipsMode func() fips.Mode) error {
 		Argon2Memory:   p.MemoryKiB,
 		Argon2Parallel: p.Parallel,
 	})
+}
+
+// validatePBKDF2 is validateWith's judgment of the PBKDF2 fields, for the
+// resolved type's own hash when p names none.
+func (p KDFParams) validatePBKDF2(resolved string, mode fips.Mode, policy keyslotCostPolicy) error {
+	if p.Hash != 0 {
+		if err := mode.RequireHash("pbkdf2 hash "+p.Hash.String(), p.Hash); err != nil {
+			return err
+		}
+	}
+	hashAlgo := getHashAlgoForKDFType(resolved, hashAlgoName(p.Hash))
+	if _, err := pbkdf2Hash(hashAlgo); err != nil {
+		return reclassifyUnsupportedKDF(err)
+	}
+
+	// An explicit count takes precedence over the time budget, as in createPBKDF2KDF.
+	if p.Iterations != 0 {
+		_, err := forcedPBKDF2Iterations(hashAlgo, p.Iterations, policy)
+		return err
+	}
+	if p.IterTime == 0 {
+		return nil
+	}
+	if err := kdf.CheckIterTimeTarget(hashAlgo, iterTimeMs(p.IterTime)); err != nil {
+		return &errs.Error{Kind: ErrInvalidArgument, Detail: "IterTime " + p.IterTime.String(), Err: err}
+	}
+	return nil
+}
+
+// iterTimeMs converts an IterTime to whole milliseconds, truncating. A nonzero
+// value under a millisecond keeps its sign as 1 or -1, because 0 means the
+// default budget.
+func iterTimeMs(d time.Duration) int {
+	ms := int(d / time.Millisecond)
+	switch {
+	case ms == 0 && d > 0:
+		return 1
+	case ms == 0 && d < 0:
+		return -1
+	default:
+		return ms
+	}
 }
 
 // DefaultKDFType returns the KDFType a keyslot is created with when
@@ -611,37 +663,6 @@ func cryptoHashFromName(name string) crypto.Hash {
 		}
 	}
 	return 0
-}
-
-// cryptoHashName is cryptoHashFromName's inverse.
-func cryptoHashName(h crypto.Hash) string {
-	for _, e := range cryptoHashNames {
-		if e.hash == h {
-			return e.name
-		}
-	}
-	return ""
-}
-
-// addKeyOptionsFromKeyslotParams converts a KeyslotParams into the
-// addKeyOptionsForTest addKeyslotWithMasterKey takes, so Enroll (provider.go)
-// is built on that existing internal rather than a second cost-handling path.
-func addKeyOptionsFromKeyslotParams(kp KeyslotParams) *addKeyOptionsForTest {
-	opts := &addKeyOptionsForTest{
-		Keyslot:         kp.Slot,
-		KDFType:         string(kp.KDF.Type),
-		Hash:            cryptoHashName(kp.KDF.Hash),
-		Argon2Time:      kp.KDF.Time,
-		Argon2Memory:    kp.KDF.MemoryKiB,
-		Argon2Parallel:  kp.KDF.Parallel,
-		PBKDFIterations: kp.KDF.Iterations,
-		KeyslotCipher:   kp.KeyslotCipher,
-		KeyslotKeySize:  kp.KeyslotKeySize,
-	}
-	if kp.KDF.IterTime > 0 {
-		opts.PBKDFIterTime = int(kp.KDF.IterTime.Milliseconds())
-	}
-	return opts
 }
 
 // kdfParamsFromHeaderKDF converts a keyslot's on-disk KDF into KDFParams for listing; an unknown hash reports the zero crypto.Hash.

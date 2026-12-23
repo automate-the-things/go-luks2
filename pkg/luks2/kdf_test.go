@@ -596,10 +596,10 @@ func TestKDFParamsValidateRejectsANegativeCostParameter(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name+"/non-FIPS", func(t *testing.T) {
-			requireKDFCostError(t, tt.p.validateWith(nonFIPS))
+			requireKDFCostError(t, tt.p.validateWith(nonFIPS, libraryGeneratedCredential))
 		})
 		t.Run(tt.name+"/FIPS", func(t *testing.T) {
-			err := tt.p.validateWith(fipsOnly)
+			err := tt.p.validateWith(fipsOnly, libraryGeneratedCredential)
 			if !tt.argon2Cost {
 				requireKDFCostError(t, err)
 				return

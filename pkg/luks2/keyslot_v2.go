@@ -79,7 +79,7 @@ func (v *Volume) AddKeyslot(ctx context.Context, key *Key, pass enclave.ByteAcce
 	if key == nil {
 		return KeyslotInfo{}, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "key is required"})
 	}
-	if err := p.KDF.validateWith(v.sys.fipsMode); err != nil {
+	if err := p.KDF.validateWith(v.sys.fipsMode, callerSuppliedCredential); err != nil {
 		return KeyslotInfo{}, errAt(op, v.path, err)
 	}
 	if !p.Priority.valid() {
@@ -88,12 +88,6 @@ func (v *Volume) AddKeyslot(ctx context.Context, key *Key, pass enclave.ByteAcce
 
 	opts := p.toAddKeyOptions()
 	opts.Keyslot = p.Slot
-	if err := refuseSHA1ForCreation(opts.KDFType, opts.Hash, v.sys.fipsMode()); err != nil {
-		return KeyslotInfo{}, errAt(op, v.path, err)
-	}
-	if err := validateArgon2CreateCost(callerArgon2Options(opts)); err != nil {
-		return KeyslotInfo{}, errAt(op, v.path, err)
-	}
 
 	locked, err := v.lockFor(ctx, device.LockExclusive)
 	if err != nil {
@@ -166,16 +160,10 @@ func (v *Volume) ChangeKeyslot(ctx context.Context, key *Key, pass enclave.ByteA
 	// the lock is taken; a zero one is the slot's own cost and needs none.
 	var recost *addKeyOptionsForTest
 	if p.KDF != (KDFParams{}) {
-		if err := p.KDF.validateWith(v.sys.fipsMode); err != nil {
+		if err := p.KDF.validateWith(v.sys.fipsMode, callerSuppliedCredential); err != nil {
 			return KeyslotInfo{}, errAt(op, v.path, err)
 		}
 		recost = p.toAddKeyOptions()
-		if err := refuseSHA1ForCreation(recost.KDFType, recost.Hash, v.sys.fipsMode()); err != nil {
-			return KeyslotInfo{}, errAt(op, v.path, err)
-		}
-		if err := validateArgon2CreateCost(callerArgon2Options(recost)); err != nil {
-			return KeyslotInfo{}, errAt(op, v.path, err)
-		}
 	}
 
 	slot := key.Keyslot()

@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jeremyhahn/go-enclave"
 
@@ -198,8 +197,9 @@ type KeyslotParams struct {
 	// --keyslot-key-size; zero: the volume key's length when it keys AES-XTS
 	// (else 512; in FIPS mode 512 also for a 384-bit volume key) for an XTS
 	// area, 256 for an AES-CBC area. FIPS mode takes only AES-XTS at 256 or
-	// 512 bits. ChangeKeyslot ignores both: the rewritten slot keeps its area
-	// cipher.
+	// 512 bits. ChangeKeyslot ignores both: a slot whose area is AES-XTS keeps
+	// its area cipher and key size, and a slot with any other area cipher, such
+	// as AES-CBC, is re-encrypted as aes-xts-plain64.
 	KeyslotCipher  string
 	KeyslotKeySize int
 }
@@ -218,9 +218,7 @@ func (p KeyslotParams) toAddKeyOptions() *addKeyOptionsForTest {
 	opts.Argon2Time = p.KDF.Time
 	opts.Argon2Memory = p.KDF.MemoryKiB
 	opts.Argon2Parallel = p.KDF.Parallel
-	if p.KDF.IterTime != 0 {
-		opts.PBKDFIterTime = int(p.KDF.IterTime / time.Millisecond)
-	}
+	opts.PBKDFIterTime = iterTimeMs(p.KDF.IterTime)
 	opts.PBKDFIterations = p.KDF.Iterations
 	opts.KeyslotCipher = p.KeyslotCipher
 	opts.KeyslotKeySize = p.KeyslotKeySize
