@@ -6,8 +6,10 @@ cryptsetup. Volumes interoperate with cryptsetup in both directions.
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-The newest release is the release candidate `v1.0.3-rc.1`, which supersedes
-the alpha `v1.0.3-alpha`. See
+Last verified: 2026-12-23
+
+Releases are prerelease tags (`vX.Y.Z-alpha`); the newest is the latest
+release on the project's GitHub releases page. See
 [docs/README.md](docs/README.md#versioning-policy) for what a version number
 promises and the compatibility policy.
 
@@ -27,9 +29,10 @@ go get github.com/jeremyhahn/go-luks2/pkg/luks2               # library
   or editing the header of a file you own does not need root.
 - `RLIMIT_MEMLOCK` headroom of about 1 MiB per concurrent operation. See
   [Key custody](docs/volumes/architecture.md#key-custody).
-- `mkfs.ext4`, `mkfs.xfs` or `mkfs.fat` when the CLI's `create` is asked to
-  make a filesystem. Everything else in the CLI is pure Go.
-- Go 1.27.5 to build.
+- `mkfs.ext4`, `mkfs.xfs` or `mkfs.fat` when the CLI's `create` makes a
+  filesystem (`ext4`, the default, `xfs` or `vfat`). Everything else in the
+  CLI is pure Go.
+- The Go version `go.mod` names, to build.
 
 ## CLI quick start
 
@@ -44,14 +47,15 @@ sudo luks2 mount luks-auto /mnt/secret
 sudo luks2 unmount /mnt/secret
 sudo luks2 close luks-auto
 
-# A block device: formats only.
+# A block device: formats only; size and filesystem are ignored.
 sudo luks2 create /dev/sdb1
 sudo luks2 open /dev/sdb1 backup
 sudo mkfs.ext4 /dev/mapper/backup
 ```
 
-Every command, flag and exit code is in the [CLI reference](docs/volumes/cli.md)
-and its sibling feature folders (see [Documentation](#documentation), below).
+`luks2 help` lists every command. Each command's flags and exit codes are in
+the [CLI reference](docs/volumes/cli.md) and the `cli.md` of its feature
+folder (see [Documentation](#documentation), below).
 Scripts and systemd units pass passphrases with `--key-file`; see
 [key input](docs/volumes/cli.md#key-input).
 
@@ -149,20 +153,29 @@ by task, the errors to branch on, and key custody; the on-disk format is
 
 ## Documentation
 
-Documentation is organized as one feature folder per CLI command group, each
-with architecture, engineering, CLI, API and user-guide pages; start at
-[docs/README.md](docs/README.md) for the index and versioning policy.
+[docs/SPEC.md](docs/SPEC.md) is the specification: purpose, boundaries, the
+feature table and release criteria. The documentation is one folder per
+feature; each holds the pages that have content, drawn from architecture,
+engineering, CLI, API and user guide. [docs/README.md](docs/README.md) is the
+index and the versioning policy.
 
 | Folder | Contents |
 |---|---|
-| [docs/volumes/](docs/volumes/) | Create, open, mount, close; packages, key custody, device layer, trust boundaries |
+| [docs/volumes/](docs/volumes/) | Create, open, mount, close; packages, key custody, device layer, error model, trust boundaries |
 | [docs/keyslots/](docs/keyslots/) | Keyslot structure, KDF, cost inheritance, removal |
+| [docs/keyslot-parameters/](docs/keyslot-parameters/) | Keyslot cipher and digest as format parameters |
 | [docs/recovery-keys/](docs/recovery-keys/) | Generated recovery credentials |
 | [docs/tokens/](docs/tokens/) | Header token metadata, key providers (FIDO2, helper commands) |
 | [docs/header/](docs/header/) | On-disk layout, binary header, JSON metadata |
+| [docs/dm-crypt-activation/](docs/dm-crypt-activation/) | Mapping an unlocked volume to `/dev/mapper/<name>`; teardown |
+| [docs/kernel-keyring/](docs/kernel-keyring/) | Handing the volume key to dm-crypt through the kernel keyring |
+| [docs/loop-devices/](docs/loop-devices/) | Attaching a file as a block device and detaching it |
+| [docs/filesystems/](docs/filesystems/) | Making, checking, detecting, mounting and unmounting filesystems |
 | [docs/wipe/](docs/wipe/) | Crypto-erase and full-device sanitization |
 | [docs/fips/](docs/fips/) | FIPS 140-3 mode, approved KDFs, importing Argon2 volumes |
-| [docs/cryptsetup-interop/](docs/cryptsetup-interop/) | Versioning policy; interoperability with cryptsetup, and where this library is stricter |
+| [docs/cryptsetup-interop/](docs/cryptsetup-interop/) | Interoperability with cryptsetup, and where this library is stricter |
+| [docs/public-surface-stability/](docs/public-surface-stability/) | Every public surface with its version, and the exported-API gate |
+| [docs/reference/](docs/reference/README.md) | The standards the code implements |
 | [docs/volumes/engineering.md](docs/volumes/engineering.md#test-strategy) | Test tiers, coverage gate, the integration container |
 | [`test/internal/labstrings`](test/internal/labstrings/labstrings.go) | What may be published, and the gate that checks it (package documentation) |
 | [changelog.d/](changelog.d/README.md) | How changelog entries are written |
@@ -170,7 +183,7 @@ with architecture, engineering, CLI, API and user-guide pages; start at
 ## Development
 
 ```bash
-make ci                # format, vet, lint, security scans, releasability, unit tests, coverage gate, build
+make ci                # format, vet, lint, security scans, releasability, API diff, unit tests, coverage gate, calibration, build
 make integration-test  # integration suite in a scoped container (needs Docker)
 make help              # every target
 ```
@@ -178,15 +191,23 @@ make help              # every target
 ## Limitations
 
 - Linux only.
-- LUKS2 only. `(*Volume).Header` reports a LUKS1 header with `ErrNotLUKS2`;
-  it is not opened.
-- Keyslot areas are AES: `aes-xts-plain64` is written; `aes-xts-plain`,
-  `aes-cbc-essiv:sha256`, `aes-cbc-plain64` and `aes-cbc-plain` are also read.
-  The data segment cipher is passed to dm-crypt as the header declares it.
-- No online reencryption and no dm-integrity: such containers are refused for
-  activation with a typed error. Detached headers are read and their keyslots
-  managed, but not activated. See
-  [cryptsetup-interop](docs/cryptsetup-interop/architecture.md).
+- LUKS2 only. `(*Volume).Header` refuses a LUKS1 header with `ErrNotLUKS2`.
+- Keyslot areas are AES. `aes-xts-plain64` is the default;
+  `FormatParams.KeyslotCipher` (CLI `--keyslot-cipher`) selects
+  `aes-xts-plain`, `aes-cbc-essiv:sha256`, `aes-cbc-plain64` or
+  `aes-cbc-plain`. FIPS mode writes AES-XTS only. The data segment cipher is
+  passed to dm-crypt as the header declares it.
+- Authenticated volumes (dm-integrity under dm-crypt) are formatted with
+  `FormatParams.Integrity` (CLI `create --integrity`, block devices only) and
+  activated by `dmcrypt.Activate`.
+- Reencryption is a key rotation of an inactive volume only:
+  `(*Volume).Reencrypt`, resumed by `(*Volume).ResumeReencrypt` or
+  `cryptsetup reencrypt --resume-only`. An open volume is not reencrypted, and
+  data-shift resilience is refused. The CLI has no reencryption command.
+- A container that carries a requirement this library does not implement is
+  refused for activation with `ErrUnsupportedRequirement`.
+- Detached headers are read and their keyslots managed, but not activated.
+  See [cryptsetup-interop](docs/cryptsetup-interop/architecture.md).
 
 ## License
 
