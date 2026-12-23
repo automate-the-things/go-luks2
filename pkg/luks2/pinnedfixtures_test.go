@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -38,10 +39,21 @@ const cryptsetupWriteHold = 5 * time.Second
 // it in both. See that file's own comment.
 func boolPtr(b bool) *bool { return &b }
 
+// loopReleaseTimeout bounds the wait for the kernel to release a loop device
+// after its last descriptor closed.
+const loopReleaseTimeout = 10 * time.Second
+
 // laneDLoop formats a fresh image attached to a loop device without direct
 // I/O, and returns the loop device and the image. Shared by
-// pinnedpaths_integration_test.go, lockwait_integration_test.go and
-// lockcompat_integration_test.go.
+// pinnedpaths_integration_test.go, lockwait_integration_test.go,
+// lockcompat_integration_test.go and laneloop_integration_test.go.
+//
+// No ledger records this device, because this package cannot import the test
+// harness. The kernel releases it instead: the device carries the autoclear
+// flag, and this process holds a descriptor on it for the whole test, so it is
+// released when the test's cleanup closes that descriptor or when the process
+// is killed. A kill in the short time between Attach and setting the flag
+// still leaves the device attached.
 func laneDLoop(t *testing.T) (loop, image string) {
 	t.Helper()
 	requireRoot(t)
@@ -51,12 +63,86 @@ func laneDLoop(t *testing.T) (loop, image string) {
 	if err != nil {
 		t.Fatalf("loop.Attach: %v", err)
 	}
-	t.Cleanup(func() { _, _ = loopDevice.Detach(context.Background()) })
 	loop = loopDevice.Path()
+	// Before Format: without this descriptor, the first close of the device
+	// after the flag is set would release it.
+	held, err := holdAutoclear(loop)
+	if err != nil {
+		_, detachErr := loopDevice.Detach(context.Background())
+		t.Fatalf("setting autoclear on %s: %v (detach: %v)", loop, err, detachErr)
+	}
+	t.Cleanup(func() {
+		if err := held.Close(); err != nil {
+			t.Errorf("closing %s: %v", loop, err)
+		}
+		requireLoopReleased(t, image)
+	})
 	if err := formatForTest(formatOptionsForTest{Device: loop, Passphrase: []byte(laneDPassphrase), KDFType: kdfTypePBKDF2, PBKDFIterTime: 1}); err != nil {
 		t.Fatalf("Format: %v", err)
 	}
+	// While held is open, closing another descriptor does not flush the device
+	// to the image that imageDigest reads.
+	if err := held.Sync(); err != nil {
+		t.Fatalf("syncing %s: %v", loop, err)
+	}
 	return loop, image
+}
+
+// holdAutoclear sets the autoclear flag on the loop device and returns the
+// descriptor that keeps it attached. On an error no descriptor is left open.
+func holdAutoclear(loop string) (_ *os.File, err error) {
+	f, err := os.Open(loop) // #nosec G304 -- a loop device this test attached
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+		}
+	}()
+	// The kernel takes the whole struct, so the flag goes into the one it
+	// reported: a fresh struct would clear the offset and the file name.
+	info, err := unix.IoctlLoopGetStatus64(int(f.Fd()))
+	if err != nil {
+		return nil, fmt.Errorf("LOOP_GET_STATUS64: %w", err)
+	}
+	info.Flags |= unix.LO_FLAGS_AUTOCLEAR
+	if err := unix.IoctlLoopSetStatus64(int(f.Fd()), info); err != nil {
+		return nil, fmt.Errorf("LOOP_SET_STATUS64: %w", err)
+	}
+	info, err = unix.IoctlLoopGetStatus64(int(f.Fd()))
+	if err != nil {
+		return nil, fmt.Errorf("LOOP_GET_STATUS64 after setting the flag: %w", err)
+	}
+	if info.Flags&unix.LO_FLAGS_AUTOCLEAR == 0 {
+		return nil, fmt.Errorf("the kernel reports flags %#x, without autoclear", info.Flags)
+	}
+	return f, nil
+}
+
+// requireLoopReleased fails the test unless the loop device backing image is
+// released within loopReleaseTimeout. A device still attached then is
+// detached, so that the failure does not leave it behind.
+func requireLoopReleased(t *testing.T, image string) {
+	t.Helper()
+	deadline := time.Now().Add(loopReleaseTimeout)
+	for {
+		device, err := looppkg.Find(context.Background(), image)
+		if errors.Is(err, looppkg.ErrNotFound) {
+			return
+		}
+		if time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		if err != nil {
+			t.Errorf("cannot tell whether the loop device of %s was released after %s: %v", image, loopReleaseTimeout, err)
+			return
+		}
+		state, detachErr := device.Detach(context.Background())
+		t.Errorf("%s is still attached to %s after %s (detach: state %d, error %v)", device.Path(), image, loopReleaseTimeout, state, detachErr)
+		return
+	}
 }
 
 const laneDPassphrase = "lane-d-passphrase"
