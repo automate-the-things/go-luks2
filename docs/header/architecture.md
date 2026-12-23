@@ -231,7 +231,7 @@ started. It is the only writer of a header in reencryption: it encodes
 with `EncodeMetadataIgnoringRequirements`, and every other write still refuses
 the container (`EncodeMetadata` refuses an online reencryption header). The
 final header drops the requirement and goes through the normal write path.
-See [the volumes engineering notes](../volumes/engineering.md#online-reencryption-data-path).
+See [the volumes engineering notes](../volumes/engineering.md#offline-reencryption-data-path).
 
 That includes `inline-hw-tags` (LUKS2 On-Disk Format 1.1.4): the data
 segment uses only dm-crypt, with authentication tags kept inline by the

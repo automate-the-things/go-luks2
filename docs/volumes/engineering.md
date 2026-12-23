@@ -626,7 +626,7 @@ does not stop a `core_pattern` that pipes to a handler; the dumpable flag does.
   own `/proc/self` access is unaffected, and a program it execs (cryptsetup,
   a key-provider helper) is dumpable again.
 
-## Online reencryption data path
+## Offline reencryption data path
 
 The rotation runs offline, on an inactive device only (see **Open volumes**
 below). `pkg/luks2/reencrypt.go` rewrites a volume from an old volume key to a new
