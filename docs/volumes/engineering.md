@@ -1,6 +1,6 @@
 # Volumes — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020.
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against ffd751c.
 > The container flag table follows `test/tools/docker-run`'s `privileges`;
 > its measurements were not re-run.
 > Conflicts with this document are defects. Fix them here first.
@@ -108,7 +108,7 @@ sentinels:
 | Sentinel | Meaning |
 |---|---|
 | `loop.ErrNotFound` | `Find`: no loop device is attached to the file |
-| `loop.ErrDetachIncomplete` | The detach was accepted but the release was not observed before the wait expired: something else still holds the device |
+| `loop.ErrDetachIncomplete` | The detach was accepted but neither a release nor the kernel's autoclear flag was observed before the wait expired |
 | `loop.ErrNodeAbsent` | The kernel allocated a loop device but its `/dev` node did not appear in time. The allocation succeeded; this is not "no loop devices available" |
 | `loop.ErrDeviceReassigned` | `Detach` refused: the device is now backed by a different file |
 
@@ -272,7 +272,7 @@ function or method takes a boolean argument. Constructors take functional option
 | `FormatParams` field | Zero means |
 |---|---|
 | `Cipher` | `DefaultCipher` (`aes-xts-plain64`) |
-| `KeySize` | `DefaultKeySize` (512 bits) |
+| `KeySize` | `DefaultKeySize` (512 bits); 256 bits for `aes-gcm-random` |
 | `Hash` | `DefaultHash` (SHA-256) |
 | `SectorSize` | `DefaultSectorSize` (512) |
 | `MetadataSize` | 16 KiB header area |
@@ -334,11 +334,12 @@ with its own `volumeSys` and nothing is shared through package state. A
 separate test (`TestSeamAllowlistNamesOnlyRealSeams`) keeps the allowlist
 honest if one is ever added.
 
-Integration tests live under `test/integration/<package>/`, with one
-exception: four white-box files stay in `pkg/luks2`
-(`canonicalconformance_integration_test.go`,
+Integration tests live under `test/integration/<package>/`, except
+`pkg/dmcrypt/activate_integration_test.go`,
+`test/internal/harness/system_integration_test.go` and four white-box files in
+`pkg/luks2` (`canonicalconformance_integration_test.go`,
 `lockcompat_integration_test.go`, `lockwait_integration_test.go` and
-`pinnedpaths_integration_test.go`). Each overrides a `volumeSys` field that
+`pinnedpaths_integration_test.go`). Each of those four overrides a `volumeSys` field that
 no exported API may carry: `cryptoRand`, `newUUID` and `digestIterationsFor`
 for byte-for-byte conformance against a cryptsetup-written image,
 `calibratedCountFloor` for a cheap KDF cost in a real-cryptsetup lock test,
@@ -357,7 +358,7 @@ here rather than restate it.
 
 ```bash
 make test-unit          # unit tests, -race, per-package coverage profiles
-make test-unit-norace   # the same legs and profiles without -race (CI's PR tier)
+make test-unit-norace   # the same legs and profiles without -race (not run by CI)
 make coverage-gate      # refuse unit coverage below any package's floor
 make ci                 # everything CI's fast tier runs, including the above
 make integration-test   # integration suite as the devcontainer's compose service (Docker)
@@ -378,7 +379,7 @@ aggregate above 90% does not excuse a package below it. Floors are in
 
 | Tier | Measured by | Gated in |
 |---|---|---|
-| `unit` | `make test-unit-norace` in CI (`make test-unit`, the same legs with `-race`, locally): every package from `go list ./...`, default tags | CI's `Devcontainer image` job and `make ci` |
+| `unit` | `make test-unit-shard` in CI (three `-race` shards), `make test-unit` locally: every package from `go list ./...`, default tags | CI's `Race` jobs and `make ci` |
 | `combined` | `make coverage-combined` inside the container: unit plus integration, with `-coverpkg` over the packages `coverage-floors.txt` lists as `combined` | CI's `Integration coverage` job and `make ci-full` |
 
 `pkg/luks2`, `pkg/dmcrypt`, `pkg/filesystem`, `pkg/loop`, `internal/dm`,
@@ -396,8 +397,7 @@ for a package that no longer exists, and a package held to 90% in no tier.
 `make test-unit`, in the `Race` jobs.
 
 The race detector covers the default-tag build of every package in the `Race`
-jobs; the `Devcontainer image` job runs the same unit legs without `-race`,
-with their coverage gate. The `integration`-tagged tests run in the container
+jobs, which also gate unit coverage. The `integration`-tagged tests run in the container
 without `-race`. The jobs, their triggers and the one required check,
 `CI Gate`, are defined in `.github/workflows/ci.yml`, an instance of the shared
 CI template. `make vet` vets both the default and `integration`
@@ -679,7 +679,8 @@ belongs to another digest, and a credential that does not open its slot
 (`ErrInvalidArgument`, `ErrWrongKey`). Each named slot gets a twin keyslot
 for the new key, bound to no segment, with the same KDF type and priority:
 argon2 keeps its time, memory and parallelism, pbkdf2 keeps its hash and
-re-benchmarks the count, as cryptsetup does. Every token that names an old
+re-benchmarks the count, as cryptsetup does; a PBKDF2-SHA1 keyslot is refused
+with `ErrInvalidArgument` (`ErrFIPSNotApproved` in FIPS mode). Every token that names an old
 keyslot gains its twin. At the finish the old keyslots and the old digest go.
 
 **Cipher change**. `Cipher` and `KeySize` choose among `Format`'s ciphers:

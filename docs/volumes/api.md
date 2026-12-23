@@ -1,6 +1,6 @@
 # Volumes — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against ffd751c
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. go-luks2 is an embedded Go
@@ -30,7 +30,7 @@ Signatures are in [engineering.md](engineering.md#exported-surface) and
 |---|---|
 | Open a container | `Open(ctx, path, ...Option) (*Volume, error)`; options `WithReadOnly()` and `WithLockWait(d)` (default `DefaultLockWait`) |
 | The handle | `Volume`, `(*Volume).Path()`, `(*Volume).Close()` (idempotent) |
-| Create a container | `(*Volume).Format(ctx, pass, FormatParams)`; `FormatParams.Validate`; zero fields mean `DefaultCipher`, `DefaultKeySize`, `DefaultHash`, `DefaultSectorSize` and `DefaultKDFType()`; `FormatParams.Integrity` formats an authenticated segment (dm-integrity under dm-crypt, data area zeroed through the pair; needs `pkg/dmcrypt` linked in) |
+| Create a container | `(*Volume).Format(ctx, pass, FormatParams)`; `FormatParams.Validate`; zero fields mean `DefaultCipher`, `DefaultKeySize` (256 bits for `aes-gcm-random`), `DefaultHash`, `DefaultSectorSize` and `DefaultKDFType()`; `FormatParams.Integrity` formats an authenticated segment (dm-integrity under dm-crypt, data area zeroed through the pair; needs `pkg/dmcrypt` linked in) |
 | Unlock | `(*Volume).Unlock`, `(*Volume).UnlockKeyslot`, `(*Volume).UnlockWithProvider`, `(*Volume).UnlockWithVolumeKey`, each returning a `*Key` (`Key.Keyslot`, `Key.Size`, `Key.Destroy`) |
 | Geometry for activation | `(*Volume).Target(ctx, key) (*Target, error)`; `Segment` (a `Size` of `SizeDynamic` runs to the end of the device); `TargetIntegrity` (`Target.Integrity`: tag size, authenticated dm-crypt cipher and `integrity:` argument of an authenticated segment, nil otherwise); `Target` fields: `Major`, `Minor` (backing device), `Offset`, `Length` (bytes), `Cipher`, `KeySize` (bits), `IVOffset` (the segment's IV tweak), `SectorSize`, `Flags`, `Integrity` |
 | Crypto-erase | `(*Volume).Erase(ctx)` |

@@ -1,6 +1,6 @@
 # Volumes — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against ffd751c
 > Conflicts with this document are defects. Fix them here first.
 
 ## Prerequisites
@@ -16,7 +16,9 @@
   with `make build` and copy it to `/usr/local/bin`.
 - Kernel support for dm-crypt, for loop devices (file volumes) and for
   dm-integrity (`--integrity` volumes). `luks2` loads no kernel module itself.
-- About 1 MiB of `RLIMIT_MEMLOCK` per concurrent operation.
+- `RLIMIT_MEMLOCK` for each concurrent operation: about 512 KiB for a volume
+  this library created, and a budget of 8 MiB for a volume whose header another
+  tool wrote.
 - No configuration file: the CLI reads none. `create` has no data-cipher,
   key-size or sector-size option; the library's `FormatParams` sets the sector
   size.
@@ -44,8 +46,8 @@ sudo losetup -d "$(sudo losetup -n -O NAME -j /srv/secret.luks)"   # the loop de
 ### Reopen an existing volume
 
 ```bash
-sudo losetup -f --show /srv/secret.luks   # prints e.g. /dev/loop0
-sudo luks2 open /dev/loop0 secret
+dev=$(sudo losetup -f --show /srv/secret.luks)   # the device attach chose
+sudo luks2 open "$dev" secret
 sudo luks2 mount secret /mnt/secret
 ```
 
