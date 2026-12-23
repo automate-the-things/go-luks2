@@ -58,3 +58,30 @@ func TestExitCodeWrapsThroughCustomErrors(t *testing.T) {
 		t.Errorf("exitCode(wrapped) = %d, want 3", got)
 	}
 }
+
+
+// TestExitCodeFirstMatchingRowWins joins an error of every two exit-status rows, in both orders, and wants the lower
+// status: the order of the rows decides, not the order of the joined errors. The table is written by hand so that a
+// reordered exitTable fails here.
+func TestExitCodeFirstMatchingRowWins(t *testing.T) {
+	rows := []struct {
+		code int
+		err  error
+	}{
+		{2, luks2.ErrWrongKey},
+		{3, luks2.ErrProtectedMemory},
+		{4, luks2.ErrDeviceNotFound},
+		{5, luks2.ErrDeviceInUse},
+	}
+	for i := range rows {
+		for j := i + 1; j < len(rows); j++ {
+			lo, hi := rows[i], rows[j]
+			if got := exitCode(errors.Join(lo.err, hi.err)); got != lo.code {
+				t.Errorf("exitCode(Join(%v, %v)) = %d, want %d", lo.err, hi.err, got, lo.code)
+			}
+			if got := exitCode(errors.Join(hi.err, lo.err)); got != lo.code {
+				t.Errorf("exitCode(Join(%v, %v)) = %d, want %d", hi.err, lo.err, got, lo.code)
+			}
+		}
+	}
+}
