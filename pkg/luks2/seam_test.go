@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/fips140"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -243,7 +244,7 @@ func (p consumerProvider) Token() luks2.Token { return p.token }
 // assertEnrollAndUnlock enrolls p and unlocks with it, and checks that the
 // provider's keyslot is the one that opened, and that a token was written
 // exactly when the provider names one.
-func assertEnrollAndUnlock(t *testing.T, p luks2.KeyProvider, unlockWith func(luks2.Token) (luks2.KeyProvider, error)) {
+func assertEnrollAndUnlock(t *testing.T, p luks2.KeyProvider, unlockWith func(luks2.Token) (luks2.KeyProvider, error), credentials ...[]byte) {
 	t.Helper()
 	v := seamVolume(t)
 	key := seamUnlock(t, v, seamPassphrase)
@@ -252,6 +253,13 @@ func assertEnrollAndUnlock(t *testing.T, p luks2.KeyProvider, unlockWith func(lu
 	if err != nil {
 		t.Fatalf("Enroll failed: %v", err)
 	}
+	// The token's own type is there when one was written, so the search
+	// is shown to see the header's text before it is trusted to miss.
+	known := []byte(`"keyslots"`)
+	if typ := p.Token().Type; typ != "" {
+		known = []byte(typ)
+	}
+	assertNotInHeaderCopies(t, v.Path(), known, credentials...)
 
 	// The binding as unlock time sees it: the token Enroll recorded on the
 	// device, or, for an anonymous provider, the keyslot the caller kept.
@@ -287,16 +295,66 @@ func assertEnrollAndUnlock(t *testing.T, p luks2.KeyProvider, unlockWith func(lu
 	}
 }
 
+// assertNotInHeaderCopies reads both raw header copies of the image at path
+// and fails if either holds any of credentials. known must be found in both,
+// or a search that sees nothing would pass.
+func assertNotInHeaderCopies(t *testing.T, path string, known []byte, credentials ...[]byte) {
+	t.Helper()
+	if len(credentials) == 0 {
+		return
+	}
+	hdr, _, err := readPrimaryForTest(path)
+	if err != nil {
+		t.Fatalf("reading the header failed: %v", err)
+	}
+	size := int64(hdr.HeaderSize)
+	copies := make([]byte, 2*size)
+	if err := readAtForTest(path, copies, 0); err != nil {
+		t.Fatalf("reading the header copies failed: %v", err)
+	}
+	for i, name := range []string{"primary", "secondary"} {
+		area := copies[int64(i)*size : int64(i+1)*size]
+		if !bytes.Contains(area, known) {
+			t.Fatalf("the %s header copy does not hold %q, so the search cannot be trusted", name, known)
+		}
+		for _, c := range credentials {
+			if bytes.Contains(area, c) {
+				t.Errorf("the %s header copy holds the credential %q", name, c)
+			}
+		}
+	}
+}
+
+// TestSeamRecoveryKeyIsNotInTheHeader: AddRecoveryKey records a token, and
+// neither header copy holds the recovery key's text.
+func TestSeamRecoveryKeyIsNotInTheHeader(t *testing.T) {
+	v := seamVolume(t)
+	key := seamUnlock(t, v, seamPassphrase)
+	rk, err := luks2.NewRecoveryKey()
+	if err != nil {
+		t.Fatalf("NewRecoveryKey failed: %v", err)
+	}
+	t.Cleanup(rk.Destroy)
+	var text bytes.Buffer
+	if _, err := rk.WriteTo(&text); err != nil {
+		t.Fatalf("WriteTo failed: %v", err)
+	}
+	if _, err := v.AddRecoveryKey(context.Background(), key, rk, luks2.KeyslotParams{KDF: seamKDF()}); err != nil {
+		t.Fatalf("AddRecoveryKey failed: %v", err)
+	}
+	assertNotInHeaderCopies(t, v.Path(), []byte("systemd-recovery"), text.Bytes())
+}
+
 func TestSeamEnrollAConsumerKeyProvider(t *testing.T) {
 	const credential = "consumer-sealed-credential"
 	unlockWith := func(tok luks2.Token) (luks2.KeyProvider, error) {
 		return consumerProvider{credential: credential, token: tok}, nil
 	}
 	t.Run("named", func(t *testing.T) {
-		assertEnrollAndUnlock(t, consumerProvider{credential: credential, token: luks2.Token{Type: "consumer-tpm2"}}, unlockWith)
+		assertEnrollAndUnlock(t, consumerProvider{credential: credential, token: luks2.Token{Type: "consumer-tpm2"}}, unlockWith, []byte(credential))
 	})
 	t.Run("anonymous", func(t *testing.T) {
-		assertEnrollAndUnlock(t, consumerProvider{credential: credential}, unlockWith)
+		assertEnrollAndUnlock(t, consumerProvider{credential: credential}, unlockWith, []byte(credential))
 	})
 }
 
@@ -329,7 +387,7 @@ func TestSeamEnrollACommandKeyProvider(t *testing.T) {
 	}
 	assertEnrollAndUnlock(t, p, func(tok luks2.Token) (luks2.KeyProvider, error) {
 		return keyprovider.NewCommand(helper, keyprovider.WithLine(1), keyprovider.WithToken(tok))
-	})
+	}, []byte("helper-sealed-credential"))
 }
 
 func TestSeamEnrollAFIDO2KeyProvider(t *testing.T) {
@@ -365,7 +423,7 @@ func TestSeamEnrollAFIDO2KeyProvider(t *testing.T) {
 	// tries, so the caller unlocks with it as it is.
 	assertEnrollAndUnlock(t, p, func(tok luks2.Token) (luks2.KeyProvider, error) {
 		return keyprovider.FromToken(tok, tools, device)
-	})
+	}, secret, []byte(base64.StdEncoding.EncodeToString(secret)), []byte(hex.EncodeToString(secret)))
 }
 
 // TestSeamFIPSArgon2IsRefused: a FIPS process can neither format nor add an
