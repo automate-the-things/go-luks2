@@ -126,7 +126,6 @@ func TestUnsupportedRequirementIsReadableFromLuks2Error(t *testing.T) {
 	assertRequirementInError(t, "RemoveKeyslot", err, requirement)
 }
 
-
 // TestUnsupportedRequirementRefusesEveryOperationAndLeavesTheImage: every
 // Volume operation that reads or writes the header refuses a header with an
 // unsupported mandatory requirement, naming it, and leaves every byte of the
