@@ -1,6 +1,6 @@
 # Public-surface stability — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against 933bde2
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against 0d996bb
 > Conflicts with this document are defects. Fix them here first.
 
 What go-luks2 promises to keep, the version each promise is made under, and
@@ -99,8 +99,12 @@ the verbs is in [fips/cli.md](../fips/cli.md).
 The checked listing of this surface is
 `internal/cli/testdata/surface/luks2-cli.tsv`: one line per verb, per flag
 (verb, name, kind, default) and per error of the exit-status table, plus the
-global `help` and `version` forms. The machine-readable output scripts read
-is pinned beside it in `internal/cli/testdata/surface/*.golden`.
+global `help` and `version` forms. The global forms are found by running each
+candidate through the dispatcher, so a form dropped from it drops out of the
+listing. The machine-readable output scripts read is pinned beside it in
+`internal/cli/testdata/surface/*.golden`, and `surplus-arguments.golden` holds
+what each verb, and the global forms, do with a surplus positional argument
+and a surplus option: ignored or refused.
 
 ## Token types written into a header
 
@@ -170,7 +174,14 @@ Each guard fails the build on an incompatible change.
   byte for byte, the bare numbers of `token free` and `token count`, the
   indented JSON of `token show` and `token export` for a `systemd-recovery`
   token, and the exit statuses of `token exists` (present, absent) and
-  `isluks` (LUKS2, not LUKS2).
+  `isluks` (LUKS2, not LUKS2). `TestCLISurfaceSurplusArguments` appends a
+  surplus word, then a surplus option, to a valid call of every registered
+  verb and compares the result, ignored or refused, with
+  `surplus-arguments.golden`; a verb with no case fails it.
+- **The exit-status order.** `TestExitCodeFirstMatchingRowWins`
+  (`internal/cli/exit_test.go`) joins an error of every two exit-status rows,
+  in both orders, and wants the lower status, so a reordered `exitTable`
+  fails.
 - **The token goldens.** `TestTokenGoldenSystemdRecovery`
   (`pkg/luks2/testdata/tokens/systemd-recovery.json`) and
   `TestTokenGoldenSystemdFIDO2`
