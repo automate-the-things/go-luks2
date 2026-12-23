@@ -8,7 +8,9 @@ package filesystem_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -377,4 +379,92 @@ func TestCheckFilesystemRepairsCorruptExt4(t *testing.T) {
 	if err := harness.CheckFilesystem(img, harness.FilesystemExt4, false); err != nil {
 		t.Errorf("read-only check after the repair = %v, want a clean filesystem", err)
 	}
+}
+
+// TestMakeInspectCheckRepairXFS drives the real mkfs.xfs, blkid and
+// xfs_repair through Make, Inspect, Check and Repair on an image file: a
+// fresh filesystem checks clean, a zeroed AGF magic fails the read-only
+// check without a byte written, and Repair restores a filesystem that checks
+// clean again.
+func TestMakeInspectCheckRepairXFS(t *testing.T) {
+	ctx := context.Background()
+	img := filepath.Join(t.TempDir(), "xfs.img")
+	if err := os.WriteFile(img, nil, 0o600); err != nil {
+		t.Fatalf("creating the image: %v", err)
+	}
+	if err := os.Truncate(img, 320<<20); err != nil {
+		t.Fatalf("sizing the image: %v", err)
+	}
+
+	const label = "itest-xfs"
+	if err := filesystem.Make(ctx, img, filesystem.XFS, filesystem.MakeParams{
+		Label: label, XFS: &filesystem.XFSParams{SectorSize: 512},
+	}); err != nil {
+		t.Fatalf("Make xfs: %v", err)
+	}
+	info, err := filesystem.Inspect(ctx, img)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.Type != filesystem.XFS || info.Label != label || info.UUID == "" {
+		t.Fatalf("Inspect = type %q label %q UUID %q, want xfs, %q and a UUID", info.Type, info.Label, info.UUID, label)
+	}
+	if _, err := filesystem.Check(ctx, img, filesystem.XFS); err != nil {
+		t.Fatalf("Check of a fresh xfs = %v, want clean", err)
+	}
+
+	// The first allocation group's free-space header (AGF) is the second
+	// 512-byte sector; zero its magic.
+	f, err := os.OpenFile(img, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	magic := make([]byte, 4)
+	if _, err := f.ReadAt(magic, 512); err != nil {
+		t.Fatal(err)
+	}
+	if string(magic) != "XAGF" {
+		_ = f.Close()
+		t.Fatalf("offset 512 holds %q, want the AGF magic XAGF", magic)
+	}
+	if _, err := f.WriteAt(make([]byte, 4), 512); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	before := imageDigest(t, img)
+	_, err = filesystem.Check(ctx, img, filesystem.XFS)
+	var ce *filesystem.CommandError
+	if !errors.As(err, &ce) {
+		t.Fatalf("Check of the damaged xfs = %v, want a *filesystem.CommandError", err)
+	}
+	if imageDigest(t, img) != before {
+		t.Fatal("the read-only Check wrote to the image")
+	}
+
+	if _, err := filesystem.Repair(ctx, img, filesystem.XFS); err != nil {
+		t.Fatalf("Repair of the damaged xfs = %v, want success", err)
+	}
+	if _, err := filesystem.Check(ctx, img, filesystem.XFS); err != nil {
+		t.Fatalf("Check after the repair = %v, want clean", err)
+	}
+}
+
+// imageDigest returns the SHA-256 of the file at path.
+func imageDigest(t *testing.T, path string) [sha256.Size]byte {
+	t.Helper()
+	f, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		t.Fatal(err)
+	}
+	var sum [sha256.Size]byte
+	copy(sum[:], h.Sum(nil))
+	return sum
 }

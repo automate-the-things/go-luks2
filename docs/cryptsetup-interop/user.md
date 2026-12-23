@@ -10,9 +10,8 @@ with `cryptsetup open`, and vice versa. The two tools write and read the same
 on-disk format, measured by the matrix in
 [engineering.md](engineering.md#the-interop-matrix). This includes
 authenticated (`--integrity`) volumes of the integrity types
-`hmac(sha256)` and `hmac(sha512)` (with `aes-xts-plain64`). The matrix does not
-measure `aead` with `aes-gcm-random`, which go-luks2 accepts outside FIPS 140-3
-mode. A segment of any other integrity type, `crc32c` or `hmac(sha1)` for
+`hmac(sha256)` and `hmac(sha512)` (with `aes-xts-plain64`), and `aead` with
+`aes-gcm-random`, which go-luks2 accepts outside FIPS 140-3 mode. A segment of any other integrity type, `crc32c` or `hmac(sha1)` for
 instance, is refused.
 
 ```bash
