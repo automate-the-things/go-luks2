@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -160,5 +161,87 @@ func TestVolumeEraseOnAReadOnlyVolumeFailsWithErrReadOnly(t *testing.T) {
 	}
 	if !bytes.Equal(before, readAreaBytes(t, path, 0, goldenPrefixBytes)) {
 		t.Fatal("Erase on a read-only Volume wrote to the device")
+	}
+}
+
+
+// eraseClaimOpening returns a volumeSys whose exclusive claim (the O_EXCL
+// open of the locked descriptor's /proc/self/fd entry) is answered by
+// reopen instead; every other open goes to os.OpenFile unchanged.
+func eraseClaimOpening(reopen func(name string) (*os.File, error)) volumeSys {
+	sys := testVolumeSys()
+	sys.openFile = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		if strings.HasPrefix(name, "/proc/self/fd/") && flag&os.O_EXCL != 0 {
+			return reopen(name)
+		}
+		return os.OpenFile(name, flag, perm) // #nosec G304 -- test images under t.TempDir()
+	}
+	return sys
+}
+
+// TestVolumeEraseReportsAWriteFailure: when the claimed descriptor refuses
+// the zeroing writes, Erase fails with ErrIO and the image is unchanged.
+func TestVolumeEraseReportsAWriteFailure(t *testing.T) {
+	defer parallel(t)()
+
+	path := formattedVolumeImage(t, "volume-erase-writefail.img", "", "")
+	before, err := os.ReadFile(path) // #nosec G304 -- under t.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sys := eraseClaimOpening(func(name string) (*os.File, error) {
+		return os.Open(name) // #nosec G304 -- the locked descriptor's own fd entry
+	})
+	v, err := Open(context.Background(), path, withTestSys(sys))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = v.Close() }()
+
+	if err := v.Erase(context.Background()); !errors.Is(err, ErrIO) {
+		t.Fatalf("Erase whose writes fail = %v, want ErrIO", err)
+	}
+	after, err := os.ReadFile(path) // #nosec G304 -- under t.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("Erase whose writes fail changed the image")
+	}
+}
+
+// TestVolumeEraseReportsASyncFailure: when every write succeeds but the
+// final sync fails, Erase still fails with ErrIO rather than reporting a
+// crypto-erase that may not have reached the medium.
+func TestVolumeEraseReportsASyncFailure(t *testing.T) {
+	defer parallel(t)()
+
+	// /dev/null takes every write and refuses fsync (EINVAL); confirm that
+	// here so the case below really exercises the sync.
+	probe, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := probe.WriteAt(make([]byte, 512), 4096); err != nil {
+		t.Fatalf("precondition: a write to %s failed: %v", os.DevNull, err)
+	}
+	if err := probe.Sync(); err == nil {
+		t.Fatalf("precondition: Sync on %s succeeded, want it to fail", os.DevNull)
+	}
+	_ = probe.Close()
+
+	path := formattedVolumeImage(t, "volume-erase-syncfail.img", "", "")
+	sys := eraseClaimOpening(func(string) (*os.File, error) {
+		return os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	})
+	v, err := Open(context.Background(), path, withTestSys(sys))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = v.Close() }()
+
+	if err := v.Erase(context.Background()); !errors.Is(err, ErrIO) {
+		t.Fatalf("Erase whose sync fails = %v, want ErrIO", err)
 	}
 }
