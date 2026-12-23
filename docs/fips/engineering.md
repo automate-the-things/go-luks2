@@ -88,8 +88,9 @@ The combined `pbkdf2-sha*` spellings are internal aliases, not public types.
 `DefaultKDFType()` applies when `Format`, `AddKeyslot` or `AddRecoveryKey` is
 given no KDF type; `ChangeKeyslot` with a zero `KDF` keeps the slot's existing
 KDF instead. The FIPS default is calibrated to
-`PBKDFIterTime` (2000 ms by default) and never below the SHA-512 floor for
-that budget (210,000 at 2000 ms). A caller that names no type but sets an
+`KDFParams.IterTime` (2000 ms by default) and, for a caller's passphrase, never
+below 210,000 iterations whatever the budget; a generated recovery key's floor
+is lower. A caller that names no type but sets an
 Argon2 cost gets `argon2id`, which FIPS mode refuses.
 
 ## Error semantics
@@ -181,7 +182,7 @@ default, refused in FIPS mode), decides it instead.
 ## Test strategy
 
 CI's `FIPS` job (`.github/workflows/ci.yml`, full tier: every push to `main`,
-every merge-queue run, a `workflow_dispatch` on `main` and a pull request
+every merge-queue run, a `workflow_dispatch` on `main` or `ci/deps-bump` and a pull request
 labelled `ci:full`; a docs-only change skips it; gated by `CI Gate`) runs
 `make test-fips-mode`. That target sets `GOFIPS140=latest` and
 `GODEBUG=fips140=only`, builds `./...`, runs the cross-process import tests
