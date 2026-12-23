@@ -50,9 +50,10 @@ unexported into `internal/header`.
 - A header write syncs the primary, then writes and syncs the
   secondary, so a crash tears at most one copy. `sequence_id` advances on
   every keyslot or token change.
-- Every write applies the full structural validator first, so this library
-  never writes a header cryptsetup would refuse. `RestorePrimaryHeader` is
-  the one exception, applying only the header-wide rules.
+- Every write applies the full structural validator first, with these
+  exceptions. `RestorePrimaryHeader`, `ReplacePrimaryHeader` and stale-copy
+  repair apply only the header-wide rules. Reencryption init and checkpoint
+  headers are written without the validator.
 - `(*Volume).SecondaryHeader`/`RestorePrimaryHeader` never read or derive
   against the data segment; the import/migration code that shares this
   invariant is [fips/engineering.md](../fips/engineering.md).
@@ -83,8 +84,8 @@ cryptsetup function that enforces it.
 `ValidateKeyslot` applies the keyslot rules, after the area bounds every
 keyslot type shares. The read path applies the ambiguous-digest rule as a
 header-wide structure check (`validateReencryptDigestsStructure` in
-`ValidateHeaderWideStructure`), so a read is never stricter than
-cryptsetup's. `Metadata.ReencryptState` returns `ok == false` when no
+`ValidateHeaderWideStructure`), so a read refuses ambiguous digests, which
+cryptsetup resolves by digest-id order. `Metadata.ReencryptState` returns `ok == false` when no
 reencryption requirement is declared. The normal write path and unlock refuse
 a header that declares the requirement with `ErrUnsupportedRequirement`. The
 one writer that may write it is the key rotation of `(*Volume).Reencrypt` and
@@ -165,7 +166,7 @@ answer for every table cryptsetup writes.
 | Plain `datashift` takes the first gap of `roundup(1 × 4000, 4096)` bytes; every other resilience takes the largest gap, the first one on ties | `ErrInvalidHeader` when none | `LUKS2_keyslot_reencrypt_allocate`, `LUKS2_find_area_gap`, `LUKS2_find_area_max_gap` |
 | The keyslot is `reencrypt`, `key_size` 1, priority 0, with `mode` and `direction`; its area carries `hash` and `sector_size` (checksum) or `shift_size` (datashift) | `ErrInvalidArgument` when `reencryptView` refuses it | `reenc_keyslot_alloc`, `reenc_keyslot_store_data` |
 | Backups take ids from one past the largest: moved (a copy of segment 0, only when moving the first segment), previous, final | — | `reencrypt_make_backup_segments`, `LUKS2_segment_first_unused_id` |
-| `backup-previous` is a copy of the default segment. When moving, it is crypt at the data offset with segment 0's cipher. In encrypt mode it is linear over the data size, at 0 when moving | — | `reencrypt_make_backup_segments`, `LUKS2_get_data_size` |
+| `backup-previous` is a copy of the default segment. In encrypt mode it is instead linear over the data size (dynamic when a segment is dynamic), at the data offset, or at 0 when moving the first segment | — | `reencrypt_make_backup_segments`, `LUKS2_get_data_size` |
 | `backup-final` is crypt in the new cipher (linear for decrypt), dynamic, at the data offset. Outside encrypt mode, a forward run moves it down by the shift and a backward run up | `ErrInvalidHeader` when the shift passes the offset | `reencrypt_make_backup_segments`, `modify_offset` |
 | The data offset is the smallest segment offset | — | `LUKS2_get_data_offset` |
 | A forward data shift on an attached header sets `keyslots_size` to the new data offset less both header copies, capped and aligned down to 4096; the keyslot area is allocated after | `ErrInvalidHeader` | `LUKS2_set_keyslots_size` |
