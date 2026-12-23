@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -472,6 +473,104 @@ func TestReleaseOnPushSignsOrPushesNothing(t *testing.T) {
 			}
 			if calls := ghCalls(t, rec); calls != "" {
 				t.Errorf("gh was called: %q", calls)
+			}
+		})
+	}
+}
+
+// flakyVerify puts a git and a sleep on PATH in front of env's: the git fails
+// `git verify-tag` its first fails calls as gitsign does when the Rekor log
+// has no entry yet, records every `git tag -s`, `git verify-tag` and `git push`, and
+// hands everything else to the real git; the sleep records its argument and
+// returns at once. It returns env with PATH replaced and the record's path.
+func flakyVerify(t *testing.T, env []string, fails int) ([]string, string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	rec, count := filepath.Join(bin, "calls"), filepath.Join(bin, "verify.count")
+	gitStub := "#!/bin/sh\n" +
+		"case \"$1\" in\n" +
+		"tag) [ \"$2\" = -s ] && echo sign >> '" + rec + "' ;;\n" +
+		"push) echo push >> '" + rec + "' ;;\n" +
+		"verify-tag)\n" +
+		"  echo verify >> '" + rec + "'\n" +
+		"  n=$(cat '" + count + "' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '" + count + "'\n" +
+		"  if [ $n -le " + strconv.Itoa(fails) + " ]; then\n" +
+		"    echo 'error: no signer could be verified online: signer 0: looking up rekor entry: could not find matching tlog entry' >&2; exit 1\n" +
+		"  fi ;;\n" +
+		"esac\n" +
+		"exec '" + realGit + "' \"$@\"\n"
+	sleepStub := "#!/bin/sh\necho \"sleep $1\" >> '" + rec + "'\n"
+	for name, body := range map[string]string{"git": gitStub, "sleep": sleepStub} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o700); err != nil { // #nosec G306 -- an executable test stub
+			t.Fatal(err)
+		}
+	}
+	out := make([]string, 0, len(env))
+	for _, v := range env {
+		if p, ok := strings.CutPrefix(v, "PATH="); ok {
+			v = "PATH=" + bin + string(os.PathListSeparator) + p
+		}
+		out = append(out, v)
+	}
+	return out, rec
+}
+
+// TestReleaseOnPushRetriesTheTagCheck: gitsign's check of a fresh signature
+// can fail until the Rekor log returns its entry. The step's own script
+// retries `git verify-tag` with growing waits, never signing again: a check
+// that passes on the first or a later attempt pushes once and dispatches
+// once; one that never passes deletes the local tag, pushes nothing and
+// fails the job.
+func TestReleaseOnPushRetriesTheTagCheck(t *testing.T) {
+	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
+	for _, tc := range []struct {
+		name  string
+		fails int
+		ok    bool
+		calls string
+	}{
+		{"first attempt", 0, true, "sign\nverify\npush"},
+		{"a later attempt", 2, true, "sign\nverify\nsleep 5\nverify\nsleep 10\nverify\npush"},
+		{"never", 99, false, "sign\nverify\nsleep 5\nverify\nsleep 10\nverify\nsleep 20\nverify\nsleep 30\nverify\nsleep 55\nverify"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, origin, head := releaseRepo(t, "v1.0.3-alpha")
+			env, gh := fakeGH(t)
+			env, rec := flakyVerify(t, append(env, sshSigning(t, "")...), tc.fails)
+			rc, out := runIn(t, work, script, append(env, "HEAD_SHA="+head)...)
+			if (rc == 0) != tc.ok {
+				t.Fatalf("rc %d\n%s", rc, out)
+			}
+			if got := ghCalls(t, rec); got != tc.calls {
+				t.Errorf("sign, verify and sleep calls\n%s\nwant\n%s", got, tc.calls)
+			}
+			if !tc.ok {
+				if tags := git(t, origin, "tag", "--list"); tags != "v1.0.3-alpha" {
+					t.Errorf("origin's tags changed: %q", tags)
+				}
+				if tags := git(t, work, "tag", "--list", "v1.0.4-alpha"); tags != "" {
+					t.Errorf("the unverified tag was kept: %q", tags)
+				}
+				if calls := ghCalls(t, gh); calls != "" {
+					t.Errorf("gh was called: %q", calls)
+				}
+				if !strings.Contains(out, "attempt 5 of 6 failed") || !strings.Contains(out, "does not verify after 6 attempts; nothing pushed") {
+					t.Errorf("the job must say which attempt failed and that nothing was pushed:\n%s", out)
+				}
+				return
+			}
+			if got := git(t, origin, "rev-parse", "v1.0.4-alpha^{commit}"); got != head {
+				t.Errorf("origin's v1.0.4-alpha names %s, want the head %s", got, head)
+			}
+			if got, want := ghCalls(t, gh), "workflow run release.yml --ref v1.0.4-alpha"; got != want {
+				t.Errorf("gh called with %q, want %q", got, want)
+			}
+			if tc.fails > 0 && !strings.Contains(out, "attempt "+strconv.Itoa(tc.fails)+" of 6 failed") {
+				t.Errorf("the job must say which attempt failed:\n%s", out)
 			}
 		})
 	}
