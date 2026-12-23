@@ -80,9 +80,10 @@ reads or writes a header by device path.
 - `(*Volume).Header` reads each copy's area once and checks magic, version,
   area size, checksum and the JSON, then cryptsetup's structural rules, and
   returns the current copy: the one with the higher sequence ID, the primary
-  at a tie, the other copy when one fails those checks. Every write runs the full structural validator first, except
-  `RestorePrimaryHeader`, which copies an existing secondary and applies only
-  the header-wide rules.
+  at a tie, the other copy when one fails those checks. Every write runs the full structural validator first,
+  with these exceptions. `RestorePrimaryHeader`, `ReplacePrimaryHeader` and
+  stale-copy repair apply only the header-wide rules. Reencryption init and
+  checkpoint headers are written without the validator.
 - Keyslots are screened one at a time before use: geometry, key size and KDF
   cost are bounded before any derivation or allocation, and one bad keyslot
   does not block the others (see "Untrusted headers", below).
@@ -315,10 +316,11 @@ work an unlock does before any passphrase is checked.
   keyslots area between the header copies and the data, digests and tokens
   naming keyslots and segments that exist. On read, a rule about the header
   as a whole fails with `ErrInvalidHeader`; a damaged keyslot or token does
-  not. Every write applies all the rules, so this library never writes a
-  header cryptsetup would refuse. The one exception is `RestorePrimaryHeader`,
-  which copies an existing secondary back and applies only the header-wide
-  rules, so a damaged keyslot or token cannot block the repair.
+  not. Every write applies all the rules first, with these exceptions.
+  `RestorePrimaryHeader`, `ReplacePrimaryHeader` and stale-copy repair apply
+  only the header-wide rules, so a damaged keyslot or token cannot block the
+  repair. Reencryption init and checkpoint headers are written without the
+  validator.
 - Segment fields that go straight into the dm-crypt table are also
   whitelisted: cipher characters, `sector_size` (512, 1024, 2048 or 4096) and
   `iv_tweak`. Activation (`Target`) refuses a segment that starts inside the
