@@ -16,12 +16,13 @@
   with `make build` and copy it to `/usr/local/bin`.
 - Kernel support for dm-crypt, for loop devices (file volumes) and for
   dm-integrity (`--integrity` volumes). `luks2` loads no kernel module itself.
-- `RLIMIT_MEMLOCK` for each concurrent operation: about 512 KiB for a volume
-  this library created, and a budget of 8 MiB for a volume whose header another
-  tool wrote.
+- `RLIMIT_MEMLOCK` for each concurrent operation: about 1 MiB, whoever wrote
+  the header. A volume this library created without `--integrity` needs about
+  512 KiB; keyslots with a volume key over 128 bytes are refused before
+  anything is derived.
 - No configuration file: the CLI reads none. `create` has no data-cipher,
-  key-size or sector-size option; the library's `FormatParams` sets the sector
-  size.
+  key-size or sector-size option; the library's `FormatParams` sets the data
+  cipher, key size and sector size.
 
 ## First run: encrypt a file as a volume
 

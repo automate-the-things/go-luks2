@@ -8,7 +8,7 @@
 and then `dmcrypt.Deactivate`, and `create` opens a new file volume as
 `luks-auto` or zeroes an `--integrity` volume's data area through the mapping. The command syntax, key input and the rest
 of the verb set are documented once, in [volumes/cli.md](../volumes/cli.md);
-this file states what those two verbs add from the activation side and does
+this file states what those three verbs add from the activation side and does
 not repeat the flag tables. `luks2 mount` also calls `dmcrypt.Lookup` to find
 the mapping it mounts; it is documented in volumes/cli.md.
 
@@ -68,8 +68,8 @@ sudo luks2 open --key-file /etc/luks/backup.key /dev/sdb1 backup
 | `permission denied` | `dmcrypt.ErrPermissionDenied` | 2 | The process lacks the privilege for device-mapper; run as root. A refused keyring is `ErrKeyringBlocked` (CLI exit 1) |
 
 The messages for failures that come from reading the header or trying
-keyslots (`no valid keyslots`, `mandatory requirement`, `segment layout cannot
-be activated` and the others) are in
+keyslots (`no valid keyslots`, `mandatory requirement`, `select the segment to
+activate` and the others) are in
 [volumes/cli.md](../volumes/cli.md#failures).
 
 ## close

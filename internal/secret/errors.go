@@ -42,12 +42,16 @@ import (
 //
 // The locked memory one operation needs is dominated by the anti-forensic
 // stripes, key_size * stripes bytes, held alongside their decrypted
-// counterpart. For a container this library wrote that is 256 KiB each, about
-// 512 KiB per operation in flight. That is the DEFAULT GEOMETRY, not the
-// requirement: the header bounds allow key_size up to 1024 bytes and stripes up
-// to 4000, so budget 8 MiB per concurrent operation for containers whose
-// headers are not yours. 8 MiB is a typical host default exactly, and well
-// above the 64 KiB some container runtimes still impose.
+// counterpart. For a plain container this library wrote that is 256 KiB each,
+// about 512 KiB per operation in flight. That is the DEFAULT GEOMETRY, not the
+// requirement: a keyslot is opened only when its key_size is an AES data key
+// or a supported dm-integrity combination (validateKeyslotVolumeKeySize in
+// pkg/luks2), at most 128 bytes (a 64-byte XTS key and a 64-byte
+// hmac(sha512) key), so 4000 stripes held twice come to about 1 MiB. Budget
+// 1 MiB per concurrent operation, whoever wrote the header; a volume this
+// library formats with integrity needs that much too. That is well below a
+// typical 8 MiB host default, and well above the 64 KiB some container
+// runtimes still impose.
 //
 // # The aggregate bounds
 //
