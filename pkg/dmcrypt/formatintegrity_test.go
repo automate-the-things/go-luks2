@@ -276,6 +276,95 @@ func TestWipeDeviceZeroesEveryByteAndHonoursCtx(t *testing.T) {
 	}
 }
 
+// wipeCancelAfter is a context whose Err reports context.Canceled from its
+// (n+1)th call on, so wipeDevice, which checks ctx once per chunk, is
+// canceled after exactly n chunks.
+type wipeCancelAfter struct {
+	context.Context
+	n, calls int
+}
+
+func (c *wipeCancelAfter) Err() error {
+	c.calls++
+	if c.calls > c.n {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestWipeDeviceStopsAtTheChunkBoundaryOnCancellation: a cancellation
+// observed after the first chunk leaves that chunk zeroed and every later
+// one untouched.
+func TestWipeDeviceStopsAtTheChunkBoundaryOnCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dev")
+	size := 2*wipeChunk + 4096
+	if err := os.WriteFile(path, bytes.Repeat([]byte{0xa5}, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := &wipeCancelAfter{Context: context.Background(), n: 1}
+	if err := wipeDevice(ctx, path); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wipeDevice canceled after one chunk = %v, want context.Canceled", err)
+	}
+	got, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got[:wipeChunk], make([]byte, wipeChunk)) {
+		t.Error("the first chunk is not zero")
+	}
+	if !bytes.Equal(got[wipeChunk:], bytes.Repeat([]byte{0xa5}, size-wipeChunk)) {
+		t.Error("wipeDevice wrote past the chunk at which it was canceled")
+	}
+}
+
+// TestWipeDeviceReportsAWriteFailure: a device that opens for writing but
+// refuses the write fails the wipe. A memfd sealed against writes is that
+// device: the open succeeds, every write returns EPERM.
+func TestWipeDeviceReportsAWriteFailure(t *testing.T) {
+	fd, err := unix.MemfdCreate("wipe-sealed", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
+	if err != nil {
+		t.Fatalf("memfd_create: %v", err)
+	}
+	memfd := os.NewFile(uintptr(fd), "wipe-sealed")
+	defer func() { _ = memfd.Close() }()
+	if err := memfd.Truncate(2 * wipeChunk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unix.FcntlInt(memfd.Fd(), unix.F_ADD_SEALS, unix.F_SEAL_WRITE|unix.F_SEAL_SHRINK|unix.F_SEAL_GROW); err != nil {
+		t.Fatalf("F_ADD_SEALS: %v", err)
+	}
+
+	path := "/proc/self/fd/" + strconv.Itoa(int(memfd.Fd())) // #nosec G115 -- a descriptor number fits an int
+	probe, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("precondition: the sealed memfd does not open for writing: %v", err)
+	}
+	_ = probe.Close()
+
+	if err := wipeDevice(context.Background(), path); err == nil {
+		t.Fatal("wipeDevice on a device that refuses writes succeeded")
+	}
+}
+
+// TestWipeDeviceReportsASyncFailure: every write succeeds but the final
+// sync fails; the wipe must fail rather than claim the zeros are durable.
+// /dev/null takes the writes and refuses fsync with EINVAL.
+func TestWipeDeviceReportsASyncFailure(t *testing.T) {
+	probe, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := probe.Sync(); err == nil {
+		t.Fatalf("precondition: Sync on %s succeeded, want it to fail", os.DevNull)
+	}
+	_ = probe.Close()
+
+	if err := wipeDevice(context.Background(), os.DevNull); err == nil {
+		t.Fatal("wipeDevice whose sync fails succeeded")
+	}
+}
+
 func TestZeroIntegritySuperblockRefusesANonBlockDevice(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dev")
 	if err := os.WriteFile(path, make([]byte, 8192), 0o600); err != nil {
