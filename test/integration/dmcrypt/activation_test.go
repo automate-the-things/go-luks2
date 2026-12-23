@@ -336,7 +336,6 @@ func TestActivateUnderTheLongestValidNameOnTheRealKernel(t *testing.T) {
 	}
 }
 
-
 // TestActivateDeactivateLookupRoundTrip is the end-to-end happy path: a
 // real dm-crypt target is created, named, found by Lookup, read from and
 // written to through its mapped path, and torn down again.
@@ -408,7 +407,6 @@ func TestDeactivateReportsErrNotActiveOnTheRealKernel(t *testing.T) {
 		t.Fatalf("Deactivate of a name nothing opened = %v, want ErrNotActive", err)
 	}
 }
-
 
 // mappingUUIDFor is the dm UUID activating device under name gives the
 // mapping, derived from the header as the write-ahead ledger derives it.

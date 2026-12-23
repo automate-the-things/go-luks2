@@ -7,8 +7,8 @@ package makefile
 import (
 	"bytes"
 	"errors"
-	"go/build/constraint"
 	"fmt"
+	"go/build/constraint"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -692,7 +692,6 @@ func TestPerPackageQuartetCoversEveryCurrentPackage(t *testing.T) {
 		})
 	}
 }
-
 
 // shardProbeTarget prints the three integration shard variables, read
 // through the real Makefile with a second -f as probeTarget does.
