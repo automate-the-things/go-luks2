@@ -1,6 +1,6 @@
 # Wipe — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against a9c840c
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -20,7 +20,9 @@ func (s Standard) Patterns() []Pattern
 ```
 
 `Progress.Written`/`Total` give the completed fraction; `Standard.Patterns()`
-returns a standard's pass sequence. Single-keyslot zeroing is `(*Volume).RemoveKeyslot(ctx, slot)`, documented in
+returns a standard's pass sequence. Destroying a single keyslot area, by
+overwriting it with random data, is `(*Volume).RemoveKeyslot(ctx, slot)`,
+documented in
 [keyslots/engineering.md](../keyslots/engineering.md#persistence).
 
 ## Invariants
@@ -78,9 +80,12 @@ refuses, or a regular file, is ignored silently.
 | Error | Meaning |
 |---|---|
 | `ErrDeviceInUse` | The device is mounted, mapped, or otherwise held; refused before any write |
+| `ErrPermissionDenied` | The process may not open the device |
+| `luks2.ErrReadOnly` | `Erase` on a volume opened with `luks2.WithReadOnly()`; nothing is written |
 | `ErrDeviceChanged` | Declared by `pkg/wipe` for consistency with `luks2` and `dmcrypt`; never returned by a wipe, whose claim reopens the locked inode rather than the path |
 | `ErrLockContended` | Another holder kept the device's lock for the whole wait budget (`LockTimeoutError`) |
-| `wipe.ErrVerification` | A verification pass found a byte that did not match |
+| `wipe.ErrVerification` | A verification pass found a byte that did not match, or the read-back ended early; the detail names the offset |
+| `luks2.ErrInvalidArgument` | An unknown `Standard` or `Pattern`, or a device that reports a size of zero or less; refused before any write |
 | `ErrLastKeyslot`, `ErrKeyslotAreaOverlap` | `RemoveKeyslot`'s removal guards ([keyslots](../keyslots/engineering.md#error-semantics)) |
 
 ## Persistence
