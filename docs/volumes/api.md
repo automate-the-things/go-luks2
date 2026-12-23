@@ -1,6 +1,6 @@
 # Volumes — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. go-luks2 is an embedded Go
@@ -41,7 +41,8 @@ Signatures are in [engineering.md](engineering.md#exported-surface) and
 |---|---|
 | `Error` | The one error struct (`Op`, `Path`, `Kind`, `Detail`, `Err`); `Kind` is a sentinel below or `ctx.Err()` |
 | `ErrClosed`, `ErrReadOnly` | The handle was closed, or opened `WithReadOnly` and asked to write |
-| `ErrNotLUKS2`, `ErrInvalidHeader`, `ErrUnsupported`, `ErrUnsupportedRequirement` | The device holds no LUKS2 header, a malformed one, or one this library does not implement |
+| `ErrNotLUKS2`, `ErrInvalidHeader`, `ErrUnsupported`, `ErrUnsupportedRequirement` | The header is LUKS of another version (LUKS1, most often), is malformed, or declares a mandatory requirement or a layout this library does not implement |
+| `ErrWrongKey`, `ErrNoKeyslots` | A credential was tried and did not verify against the segment's digest; or no usable keyslot exists, so no credential was tried |
 | `ErrInvalidArgument`, `ErrInvalidCredential`, `ErrIO`, `ErrNoSpace` | Module-wide kinds: a bad operand, a credential outside the policy, an I/O failure, no room in the header |
 | `ErrDeviceNotFound`, `ErrPermissionDenied`, `ErrDeviceInUse`, `ErrDeviceChanged`, `ErrDeviceCacheStale` | The device layer's refusals |
 | `ErrLockContended`, `ErrMetadataLockUnavailable`, `LockTimeoutError` | A lock could not be taken within `WithLockWait` |
