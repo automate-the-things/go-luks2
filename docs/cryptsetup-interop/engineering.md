@@ -29,7 +29,7 @@ Each row is done by one tool and checked by the other; the tests are in
 | Header copy choice: with one copy torn, both tools use the valid one | ✓ | ✓ | `TestHeaderCopyChoiceMatchesCryptsetup` |
 | Reencryption: a finished rotation (`(*Volume).Reencrypt`) opens in cryptsetup | ✓ | – | `TestInteropOurRotationOpensInCryptsetup` |
 | Reencryption resumed by the other tool (`(*Volume).ResumeReencrypt`; `cryptsetup reencrypt --resume-only`), after `--init-only`, a killed run or a canceled rotation | ✓ | ✓ | `TestInteropCryptsetupResumesOurs`, `TestInteropResumeCryptsetupInitOnly`, `TestInteropResumeInterruptedCryptsetup` |
-| 32 keyslots: a full cryptsetup header opens; neither tool adds a 33rd | – | ✓ | `TestCompatCryptsetupsMaximumKeyslotsAndCostsAreNotRefused` |
+| 32 keyslots: the other tool's full header opens; neither tool adds a 33rd (`ErrNoSpace` here) | ✓ | ✓ | `TestCompatOurMaximumKeyslotsOpenInCryptsetup`, `TestCompatCryptsetupsMaximumKeyslotsAndCostsAreNotRefused` |
 | `--integrity` with an `integrity.key_size` that matches the integrity type (LUKS2 1.1.4; written by hand, cryptsetup 2.7.5 cannot): kept byte for byte by cryptsetup's rewrite; one that does not match is refused with `ErrUnsupported` | ✓ | ✓ | `TestCompatIntegrityKeySizeSurvivesBothTools`; the mismatch: `internal/integrity` `TestFromSegmentRefusals` |
 | Detached header (`--header`): read, keyslots managed | – | ✓ | `TestCompatMatrix/detached_header*`, `pkg/luks2` `TestDetachedHeaderKeyslotsAreManageable` |
 | Detached header: activation | – | refused | `test/integration/header` `TestADetachedHeaderIsNeverActivated` |
