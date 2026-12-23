@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -21,15 +22,39 @@ import (
 	dmpkg "github.com/jeremyhahn/go-luks2/internal/dm"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	keyringpkg "github.com/jeremyhahn/go-luks2/internal/keyring"
+	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
 
 // seams is this package's substitutable state: dm and keyring mechanism, device directory, node stat and clock.
 type seams struct {
 	create     func(ctx context.Context, name, uuid string) (uint64, error)
-	load       func(name string, table devmapper.Table) error
+	load       func(name string, tables ...devmapper.Table) error
+	suspend    func(name string) error
 	resume     func(name string) error
 	infoByName func(name string) (*devmapper.DeviceInfo, error)
 	remove     func(name string) error
+
+	// liveTable returns the backing device ("major:minor") of each target in
+	// the live table of a mapping and the table's length in sectors, and
+	// nothing else of the table; holders lists the devices stacked on a
+	// block device (sysfs holders, "dm-<minor>" for a mapping).
+	liveTable func(name string) (dmpkg.LiveTable, error)
+	// inactiveTable reads the table pending in a mapping's inactive slot
+	// as liveTable reads the live one; clearDev discards that pending
+	// table (DM_TABLE_CLEAR) by device number.
+	inactiveTable func(name string) (dmpkg.LiveTable, error)
+	clearDev      func(devNo uint64) error
+	// suspendDev, resumeDev and loadDev drive an online rotation's mapping
+	// by its device number alone (no name or UUID in the request), so a
+	// rename or a new mapping under the old name cannot redirect them;
+	// pinDevice opens the mapping's block node read-only and checks it is
+	// devNo, so the device cannot be removed and its number reused while
+	// the returned file is open.
+	suspendDev func(devNo uint64) error
+	resumeDev  func(devNo uint64) error
+	loadDev    func(devNo uint64, targets ...dmpkg.CryptTarget) error
+	pinDevice  func(ctx context.Context, name string, info *devmapper.DeviceInfo) (io.Closer, error)
+	holders    func(major, minor uint32) ([]string, error)
 	ensureNode func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
 	waitReady  func(ctx context.Context, name string, info *devmapper.DeviceInfo) error
 
@@ -53,7 +78,13 @@ type seams struct {
 	zeroIntegritySuperblock func(path string, devNo, offset uint64) error
 	wipeDevice              func(ctx context.Context, path string) error
 
-	keyring       keyringpkg.Syscalls
+	keyring keyringpkg.Syscalls
+	// joinSessionRing gives the calling (discarded) thread a private
+	// session keyring before an online rotation's table load.
+	joinSessionRing func() error
+	// withTarget is (*luks2.Volume).WithTarget: Activate reads its target
+	// and installs its table inside it, under the volume's shared lock.
+	withTarget    func(ctx context.Context, v *luks2.Volume, key *luks2.Key, install func(headerUUID string, t *luks2.Target) error) error
 	devDir        string
 	blockNodeRdev func(path string) (uint64, error)
 	makeBlockNode func(path string, devNo uint64) error
@@ -70,7 +101,8 @@ func init() {
 func liveSeams() seams {
 	return seams{
 		create:     createTarget,
-		load:       func(name string, table devmapper.Table) error { return devmapper.Load(name, 0, table) },
+		load:       func(name string, tables ...devmapper.Table) error { return devmapper.Load(name, 0, tables...) },
+		suspend:    devmapper.Suspend,
 		resume:     devmapper.Resume,
 		infoByName: devmapper.InfoByName,
 		remove:     devmapper.Remove,
@@ -78,12 +110,24 @@ func liveSeams() seams {
 		waitReady:  waitForDeviceReady,
 
 		loadIntegrity:           dmpkg.LoadIntegrityTable,
+		liveTable:               dmpkg.ReadLiveTable,
+		inactiveTable:           dmpkg.ReadInactiveTable,
+		clearDev:                dmpkg.ClearTableDevice,
+		suspendDev:              dmpkg.SuspendDevice,
+		resumeDev:               dmpkg.ResumeDevice,
+		loadDev:                 dmpkg.LoadCryptTable,
+		pinDevice:               pinDevice,
+		holders:                 dmpkg.Holders,
 		readIntegritySuperblock: readIntegritySuperblock,
 		dropCachedSuperblock:    dropCachedSuperblock,
 		zeroIntegritySuperblock: zeroIntegritySuperblock,
 		wipeDevice:              wipeDevice,
 
-		keyring:       keyringpkg.Live(),
+		keyring:         keyringpkg.Live(),
+		joinSessionRing: joinAnonymousSessionRing,
+		withTarget: func(ctx context.Context, v *luks2.Volume, key *luks2.Key, install func(string, *luks2.Target) error) error {
+			return v.WithTarget(ctx, key, install)
+		},
 		devDir:        "/dev",
 		blockNodeRdev: statBlockRdev,
 		makeBlockNode: makeBlockNodeDefault,
@@ -177,6 +221,21 @@ func openVerifiedBlock(path string, flag int, devNo uint64) (*os.File, error) {
 	if !ok || err != nil || rdev != devNo {
 		_ = f.Close()
 		return nil, &errs.Error{Kind: ErrDeviceChanged, Detail: "the volume's path no longer names the device its target was read from: " + path}
+	}
+	return f, nil
+}
+
+// pinDevice opens the block node of the mapping info names read-only,
+// creating the node when udev has not, and checks the node is info's
+// device. The kernel refuses to remove a mapping that is open, so while
+// the file stays open the device number names this mapping alone.
+func pinDevice(ctx context.Context, name string, info *devmapper.DeviceInfo) (io.Closer, error) {
+	if err := sys.ensureNode(ctx, name, info); err != nil {
+		return nil, err
+	}
+	f, err := openVerifiedBlock(dmNodePath(unix.Minor(info.DevNo)), os.O_RDONLY|unix.O_CLOEXEC, info.DevNo)
+	if err != nil {
+		return nil, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "open the mapping's device node", Err: err}
 	}
 	return f, nil
 }

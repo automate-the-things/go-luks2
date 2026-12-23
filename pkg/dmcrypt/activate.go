@@ -5,8 +5,11 @@
 // Package dmcrypt is activation: the kernel keyring plus device-mapper
 // (root). It is the only way to keep pkg/luks2 rootless and exec-free.
 //
-// Activate calls (*luks2.Volume).Target, which re-reads the header under
-// the volume's own shared lock, re-verifies the key against it -- a key the
+// Activate reads the volume's target through (*luks2.Volume).WithTarget,
+// which holds the volume's shared lock until the table is installed, so an
+// online rotation, which holds that lock exclusively, never misses it as a
+// holder.
+// Reading the target re-reads the header, re-verifies the key against it -- a key the
 // re-read header does not verify is refused with luks2.ErrWrongKey -- and
 // re-derives the dm-crypt table parameters; it then maps the pinned descriptor's major:minor, never a
 // path. The mapping is a transaction from the moment its create ioctl
@@ -79,23 +82,37 @@ func Activate(ctx context.Context, v *luks2.Volume, key *luks2.Key, name string)
 		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "inspect the device-mapper target of " + name, Err: err})
 	}
 
-	header, err := v.Header(ctx)
+	// The target is read and the table installed under the volume's shared
+	// device lock, which an online rotation holds exclusively: a rotation
+	// either sees this mapping as a second holder and refuses, or has ended
+	// before the target is read.
+	var m *Mapping
+	var installErr error
+	err := sys.withTarget(ctx, v, key, func(headerUUID string, target *luks2.Target) error {
+		m, installErr = installTarget(ctx, v.Path(), name, headerUUID, target, key)
+		return installErr
+	})
+	if installErr != nil {
+		return nil, installErr
+	}
 	if err != nil {
 		return nil, errs.At(pkgName, op, "", err)
 	}
-	target, err := v.Target(ctx, key)
-	if err != nil {
-		return nil, errs.At(pkgName, op, "", err)
-	}
+	return m, nil
+}
 
+// installTarget maps target as name, through a dm-integrity layer when the
+// segment is authenticated.
+func installTarget(ctx context.Context, path, name, headerUUID string, target *luks2.Target, key *luks2.Key) (*Mapping, error) {
+	const op = "Activate"
 	if target.Integrity != nil {
-		sb, err := integritySuperblock(v.Path(), target)
+		sb, err := integritySuperblock(path, target)
 		if err != nil {
 			return nil, errs.At(pkgName, op, "", err)
 		}
-		return activateIntegrityTarget(ctx, name, mappingUUID(header.UUID(), name), integrityUUID(header.UUID(), name), target, sb, key)
+		return activateIntegrityTarget(ctx, name, mappingUUID(headerUUID, name), integrityUUID(headerUUID, name), target, sb, key)
 	}
-	return activateTarget(ctx, name, mappingUUID(header.UUID(), name), target, key)
+	return activateTarget(ctx, name, mappingUUID(headerUUID, name), target, key)
 }
 
 // integritySuffix names the dm-integrity device under an authenticated

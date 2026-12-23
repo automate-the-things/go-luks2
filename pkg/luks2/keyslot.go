@@ -441,6 +441,35 @@ func addKeyslotWithMasterKey(ctx context.Context, dev *keyslotDevice, hdr *heade
 // addKeyslotWithMasterKeyAndPriority is addKeyslotWithMasterKey with an explicit on-disk priority; nil writes none.
 func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, masterKey enclave.ByteAccess,
 	newPassphrase []byte, opts *addKeyOptionsForTest, policy keyslotCostPolicy, priority *int) (int, error) {
+	return addKeyslotMaterial(ctx, dev, hdr, metadata, masterKey, newPassphrase, opts, policy, priority, false)
+}
+
+// stageKeyslotWithMasterKey writes and verifies a keyslot's material and
+// adds the keyslot to metadata, but writes no header: the caller's next
+// header write commits it. Until then the header names no such keyslot, so an
+// interruption leaves only unnamed bytes in the keyslots area. A staged slot
+// the caller does not commit is taken back with unstageKeyslot.
+func stageKeyslotWithMasterKey(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, masterKey enclave.ByteAccess,
+	newPassphrase []byte, opts *addKeyOptionsForTest, policy keyslotCostPolicy, priority *int) (int, error) {
+	return addKeyslotMaterial(ctx, dev, hdr, metadata, masterKey, newPassphrase, opts, policy, priority, true)
+}
+
+// unstageKeyslot wipes a staged keyslot's material and removes it from
+// metadata; the header on disk never named it.
+func unstageKeyslot(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, id string) error {
+	keyslot := metadata.Keyslots[id]
+	if keyslot == nil {
+		return nil
+	}
+	err := wipeKeyslotArea(context.WithoutCancel(ctx), dev, hdr, metadata, id, keyslot)
+	removeKeyslotFromMetadata(metadata, id)
+	return err
+}
+
+// addKeyslotMaterial adds a keyslot; staged, it stops after the verified
+// material write and leaves the header write to the caller.
+func addKeyslotMaterial(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, masterKey enclave.ByteAccess,
+	newPassphrase []byte, opts *addKeyOptionsForTest, policy keyslotCostPolicy, priority *int, staged bool) (int, error) {
 	if priority != nil && (*priority < keyslotPriorityIgnore || *priority > keyslotPriorityPrefer) {
 		return -1, errInvalidPriority(priorityFromDisk(priority))
 	}
@@ -583,16 +612,29 @@ func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice,
 		return -1, err
 	}
 
-	// Increment sequence ID
-	hdr.SequenceID++
-
 	// Write the material, padded to the area, and make it durable before the header names it.
 	if err := dev.writeArea(ctx, "write the keyslot area", newOffset, encryptedKeyMaterial, alignedSize); err != nil {
+		removeKeyslotFromMetadata(metadata, slotIDStr)
 		return -1, err
 	}
 
 	// From here ctx is not consulted until the next consistent state; a read-back failure still rolls the keyslot out.
 	ctx = context.WithoutCancel(ctx)
+
+	if staged {
+		// The material is read back through the metadata that will name it.
+		if err := verifyKeyslotIn(ctx, dev, metadata, slotIDStr, kdf, passphraseKey, masterKey); err != nil {
+			if werr := unstageKeyslot(ctx, dev, hdr, metadata, slotIDStr); werr != nil {
+				return -1, &errs.Error{Kind: errs.KindOf(werr, errs.ErrIO), Detail: "keyslot " + slotIDStr + " was staged and could not be verified, and wiping its area failed too",
+					Err: errors.Join(err, werr)}
+			}
+			return -1, err
+		}
+		return targetSlot, nil
+	}
+
+	// Increment sequence ID
+	hdr.SequenceID++
 
 	// Write updated headers
 	if err := dev.writeHeader(ctx, hdr, metadata); err != nil {
@@ -1430,6 +1472,12 @@ func verifyWrittenKeyslot(ctx context.Context, dev *keyslotDevice, id string, kd
 	if err != nil {
 		return &errs.Error{Kind: ErrWrongKey, Detail: "the header could not be read back to verify keyslot " + id, Err: err}
 	}
+	return verifyKeyslotIn(ctx, dev, metadata, id, kdf, areaKey, want)
+}
+
+// verifyKeyslotIn opens keyslot id as metadata declares it, from the
+// material on the device, and checks it unwraps want.
+func verifyKeyslotIn(ctx context.Context, dev *keyslotDevice, metadata *header.Metadata, id string, kdf *header.KDF, areaKey, want enclave.ByteAccess) error {
 	keyslot := metadata.Keyslots[id]
 	plan, err := screenKeyslot(id, keyslot, metadata.Digests, metadata.Segments, fips.Probe)
 	if err != nil {

@@ -48,7 +48,7 @@ fields	Migration{Keyslot,KeyslotAdded,MigratedDigests,RemovedKeyslots,RetainedNo
 fields	NonApprovedKDF{ID,Type,Hash,Reason}	errors.go
 fields	OrphanedKeyslotError{Keyslot,Err,Cause}	keyprovider.go
 fields	ReencryptKeyslot{Slot,Pass}	reencrypt_v2.go
-fields	ReencryptParams{Cipher,KeySize,Resilience,Keyslots,Progress}	reencrypt_v2.go
+fields	ReencryptParams{Cipher,KeySize,Resilience,Keyslots,Progress,Mapping}	reencrypt_v2.go
 fields	ReencryptProgress{Done,Total}	reencrypt_v2.go
 fields	Segment{ID,Type,Offset,Size,Encryption,SectorSize,IVTweak}	header_v2.go
 fields	TargetIntegrity{TagBytes,Cipher,Arg}	key_v2.go
@@ -118,6 +118,7 @@ method	Volume.ResumeReencrypt	reencrypt_v2.go
 method	Volume.SecondaryHeader	header_v2.go
 method	Volume.SetToken	token.go
 method	Volume.Target	key_v2.go
+method	Volume.WithTarget	activation.go
 method	Volume.Unlock	key_v2.go
 method	Volume.UnlockKeyslot	key_v2.go
 method	Volume.UnlockWithProvider	provider.go
