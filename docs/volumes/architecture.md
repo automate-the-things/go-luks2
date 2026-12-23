@@ -1,6 +1,6 @@
 # Volumes — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against ffd751c
 > Conflicts with this document are defects. Fix them here first.
 
 The volume lifecycle: creating a LUKS2 container, unlocking it to a
@@ -165,9 +165,9 @@ of an authenticated segment fails with `ErrUnsupported`.
 `(*Volume).Unlock` takes cryptsetup's read lock (`LOCK_SH` on the device, then
 on `/run/cryptsetup/L_<maj>:<min>`), so a writer holding it exclusively is
 waited for; reads the header, size and keyslots through the pinned descriptor;
-refuses an unimplemented mandatory requirement, more than one segment (a volume
-in the middle of a reencryption has two), or an authenticated segment outside
-the supported set (`internal/integrity`); tries
+refuses an unimplemented mandatory requirement (a volume in the middle of a
+reencryption declares `online-reencrypt-v2`), more than one segment, or an
+authenticated segment outside the supported set (`internal/integrity`); tries
 only keyslots bound to the crypt segment (`prefer` before `normal`, each in
 ascending number, never `ignore`; see
 [keyslots](../keyslots/architecture.md#data-flow-unlock-order)); derives, decrypts, AF-merges and verifies against that segment's digest;
@@ -202,13 +202,16 @@ The run keeps cryptsetup's on-disk reencryption state, with `checksum`
 (default), `journal` or `none` hot-zone resilience; the `datashift` modes are
 refused, since a rotation does not move the data. An interrupted run resumes
 with `(*Volume).ResumeReencrypt` or with `cryptsetup reencrypt --resume-only`.
-Until it completes the header has two segments and `Unlock` refuses it.
+Until it completes the header carries the `online-reencrypt-v2` requirement and
+the backup segments, and `Unlock` refuses it with `ErrUnsupportedRequirement`.
 
 The online-key-rotation row in [SPEC.md](../SPEC.md#features) asks for more
-than main does: the rotation runs on an open, mounted volume as well, and the
-same operation changes the cipher or the integrity mode (caller parameters,
-the volume's current values by default; main refuses an authenticated
-volume), so retiring an algorithm is a rotation, never a new volume. Selection follows the cryptographic agility contract
+than main does. Main already changes the cipher and the key size
+(`ReencryptParams.Cipher` and `KeySize`, the volume's current values by
+default) and refuses only an authenticated volume. The row still asks for the
+rotation to run on an open, mounted volume, and for the same operation to
+change the integrity mode, so retiring an algorithm is a rotation, never a new
+volume. Selection follows the cryptographic agility contract
 (go-xkms `docs/crypto-agility/engineering.md`).
 
 ### Volume, Target and activation

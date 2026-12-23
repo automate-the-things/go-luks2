@@ -162,9 +162,11 @@ If reading the passphrase or formatting fails, the file is deleted (only if it
 is still the file this run created) and the command exits with the failure's
 status.
 
-If step 5 or 6 fails, the command prints the error on stderr, detaches the
-loop device from step 5 (after a failed step 6), keeps the formatted container
-with the commands to finish by hand, and exits with the failure's status. A failed step 6 normally
+If step 5 or 6 fails, the command prints the error on stderr, keeps the
+formatted container and exits with the failure's status. After a failed step 5
+it prints the `losetup -f --show` command that attaches the file by hand. After
+a failed step 6 it detaches the loop device from step 5, and prints a
+`losetup -d` command only when that detach fails. A failed step 6 normally
 leaves no mapping, but if the error says the mapping may still be live, close
 `luks-auto` yourself. The name is always `luks-auto`, so creating a second file
 volume while one is open stops here.
@@ -480,10 +482,10 @@ sudo luks2 create /srv/secret.luks 1G          # opens as luks-auto, runs mkfs.e
 sudo luks2 mount luks-auto /mnt/secret
 sudo luks2 unmount /mnt/secret
 sudo luks2 close luks-auto
-sudo losetup -d /dev/loop0                      # the loop device create attached
+sudo losetup -d "$(sudo losetup -n -O NAME -j /srv/secret.luks)"   # the loop device create attached
 
 # Later
-sudo losetup -f --show /srv/secret.luks         # prints e.g. /dev/loop0
-sudo luks2 open /dev/loop0 secret
+dev=$(sudo losetup -f --show /srv/secret.luks)  # the device attach chose
+sudo luks2 open "$dev" secret
 sudo luks2 mount secret /mnt/secret
 ```
