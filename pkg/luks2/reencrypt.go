@@ -392,6 +392,12 @@ func writeReencryptHeader(ctx context.Context, dev *keyslotDevice, hdr *header.B
 	if err != nil {
 		return reclassifyMetadataTooLarge(err)
 	}
+	// Only the requirement check is bypassed: an in-progress header still
+	// keeps every header-wide rule, so a broken one never reaches the device.
+	if err := header.ValidateHeaderWideStructure(area, m); err != nil {
+		hdr.SequenceID--
+		return err
+	}
 	return reclassifyMetadataTooLarge(header.WriteEncodedHeader(dev.file, hdr, jsonData, area, dev.sys.syncDevice))
 }
 
