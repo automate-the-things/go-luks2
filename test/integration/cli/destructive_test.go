@@ -9,6 +9,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,4 +132,72 @@ func TestCLI_RelativePathsWork(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("testkey with a relative path: %v\n%s", err, out)
 	}
+}
+
+// TestCLI_CreateIntegrityOpensInCryptsetup: luks2 create --integrity on a
+// block device writes a volume cryptsetup reports with that integrity type,
+// opens with the same key file, and reads in full, which holds only if the
+// create gave every data sector a valid tag.
+func TestCLI_CreateIntegrityOpensInCryptsetup(t *testing.T) {
+	if _, err := exec.LookPath("cryptsetup"); err != nil {
+		t.Fatalf("cryptsetup is required: %v", err)
+	}
+	for _, tc := range []struct{ flag, header string }{
+		{"hmac-sha256", "hmac(sha256)"},
+		{"hmac-sha512", "hmac(sha512)"},
+	} {
+		t.Run(tc.flag, func(t *testing.T) {
+			loop := integrityLoop(t)
+			keyFile := filepath.Join(t.TempDir(), "key")
+			if err := os.WriteFile(keyFile, []byte("cli-integrity-passphrase"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, stderr, err := runCLI("create", "--batch-mode", "--key-file", keyFile,
+				"--pbkdf", "pbkdf2", "--iter-time", "100", "--integrity", tc.flag, loop); err != nil {
+				t.Fatalf("create --integrity %s: %v\n%s", tc.flag, err, stderr)
+			}
+
+			dump, err := exec.Command("cryptsetup", "luksDump", loop).CombinedOutput() // #nosec G204 -- a loop device this test attached
+			if err != nil {
+				t.Fatalf("cryptsetup luksDump: %v\n%s", err, dump)
+			}
+			if !strings.Contains(string(dump), "integrity: "+tc.header) {
+				t.Fatalf("cryptsetup luksDump does not name integrity %s:\n%s", tc.header, dump)
+			}
+
+			name := runVolume(t, "cli-create-integrity")
+			cryptsetup(t, true, "open", "--key-file", keyFile, loop, name)
+			// Registered after the loop device's cleanup, so it runs first.
+			t.Cleanup(func() { _ = exec.Command("cryptsetup", "close", name).Run() }) // #nosec G204 -- a name runVolume made
+
+			f, err := os.Open(filepath.Join("/dev/mapper", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = f.Close() }()
+			n, err := io.Copy(io.Discard, f)
+			if err != nil {
+				t.Fatalf("cryptsetup's mapping of the created volume does not read in full: %v after %d bytes", err, n)
+			}
+			if n == 0 {
+				t.Fatal("cryptsetup's mapping of the created volume is empty")
+			}
+		})
+	}
+}
+
+// integrityLoop attaches a zeroed image large enough for a LUKS2 header and
+// a dm-integrity data area, and returns the loop device.
+func integrityLoop(t *testing.T) string {
+	t.Helper()
+	image := filepath.Join(t.TempDir(), "integrity.img")
+	if err := os.WriteFile(image, make([]byte, 64<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loop, err := harness.SetupLoopDevice(image)
+	if err != nil {
+		t.Fatalf("attaching %s: %v", image, err)
+	}
+	t.Cleanup(func() { detachLoopDevicesBackedBy(t, image) })
+	return loop
 }
