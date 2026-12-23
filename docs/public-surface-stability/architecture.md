@@ -27,8 +27,8 @@ cryptsetup and the reverse, and breaking that is a defect, not a version bump
 
 | Import path | What it is | Feature folder | Listing |
 |---|---|---|---|
-| `github.com/jeremyhahn/go-luks2/pkg/luks2` | The library: format, open, unlock, keyslots, tokens, recovery keys, headers, activation | [volumes](../volumes/), [keyslots](../keyslots/), [tokens](../tokens/), [recovery-keys](../recovery-keys/), [header](../header/) | `test/tools/apidump/surface/luks2.tsv` |
-| `github.com/jeremyhahn/go-luks2/pkg/dmcrypt` | The dm-crypt mapping: table, activation, teardown | [dm-crypt-activation](../dm-crypt-activation/) | `test/tools/apidump/surface/dmcrypt.tsv` |
+| `github.com/jeremyhahn/go-luks2/pkg/luks2` | The library: format, open, unlock, keyslots, tokens, recovery keys, headers, activation | [volumes](../volumes/), [keyslots](../keyslots/), [tokens](../tokens/), [recovery-keys](../recovery-keys/), [header](../header/), [fips](../fips/), [integrity](../integrity/), [keyslot-parameters](../keyslot-parameters/) | `test/tools/apidump/surface/luks2.tsv` |
+| `github.com/jeremyhahn/go-luks2/pkg/dmcrypt` | The dm-crypt mapping: table, activation, teardown | [dm-crypt-activation](../dm-crypt-activation/), [kernel-keyring](../kernel-keyring/), [integrity](../integrity/) | `test/tools/apidump/surface/dmcrypt.tsv` |
 | `github.com/jeremyhahn/go-luks2/pkg/keyprovider` | Key providers whose credential comes from outside the process: a helper command, FIDO2 through the libfido2 helpers | [tokens](../tokens/) | `test/tools/apidump/surface/keyprovider.tsv` |
 | `github.com/jeremyhahn/go-luks2/pkg/loop` | Loop devices: attach a file as a block device, detach | [loop-devices](../loop-devices/) | `test/tools/apidump/surface/loop.tsv` |
 | `github.com/jeremyhahn/go-luks2/pkg/filesystem` | Make, check, repair, detect, mount and unmount filesystems | [filesystems](../filesystems/) | `test/tools/apidump/surface/filesystem.tsv` |
@@ -39,13 +39,17 @@ format `apidump dump` writes: kind, name, declaring file. A struct's field names
 and an interface's method names are recorded on one line per type
 (`fields KDFParams{Type,Hash,...}`, `ifacemethods KeyProvider{...}`), so a
 removed field or method changes that line. Nothing under `internal/` or
-`cmd/` is a Go surface.
+`cmd/` is a Go surface by itself, but seven exported types are aliases of
+internal ones: `Key`, `Error`, `LockTimeoutError`, `NotLockedMemoryError`,
+`KDFCalibrationError`, `DroppedEntry` and `LegacyToken`. Their fields and
+methods are part of the surface, and the listing records only the type name
+and an `alias` line, so the exported-API gate does not see a change to them.
 
 ## The `luks2` command
 
-Every verb the command registers (`internal/cli.RegisteredVerbs`), with the
-feature page that holds its flags and output. The flags and output are
-documented there, once, not copied here.
+Every verb the command registers (`internal/cli.RegisteredVerbs`), plus the
+global `help` and `version` forms, with the feature page that holds its flags
+and output. The flags and output are documented there, once, not copied here.
 
 | Verb | Flags and output |
 |---|---|

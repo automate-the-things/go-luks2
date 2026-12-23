@@ -4,5 +4,5 @@
   `ReencryptInit` adds the reencrypt keyslot, the backup segments, the new and
   verification digests and the requirement flag. `ReencryptCheckpoint`
   rewrites the segment table and the digest assignment for a checkpoint. Both
-  are pure functions: nothing writes these headers yet, and every write still
-  refuses a container in reencryption.
+  are pure functions: `Volume.Reencrypt` writes these headers, and every other
+  write refuses a container in reencryption.

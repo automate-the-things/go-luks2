@@ -5,4 +5,3 @@
   zone from the segment table, and `ReencryptSegmentsAt` gives the table
   cryptsetup commits at a checkpoint, refusing one it would never write. A
   linear segment is now rewritten with exactly the members it was read with.
-  Performing a reencryption is not implemented yet.

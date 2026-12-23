@@ -233,7 +233,7 @@ the container (`EncodeMetadata` refuses an online reencryption header). The
 final header drops the requirement and goes through the normal write path.
 See [the volumes engineering notes](../volumes/engineering.md#offline-reencryption-data-path).
 
-That includes `inline-hw-tags` (LUKS2 On-Disk Format 1.1.4): the data
+The refused requirements include `inline-hw-tags` (LUKS2 On-Disk Format 1.1.4): the data
 segment uses only dm-crypt, with authentication tags kept inline by the
 hardware, and every dm-integrity option in the metadata is ignored. Unlock,
 activation and every header write refuse it and leave the device unchanged.
