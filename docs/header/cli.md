@@ -68,7 +68,7 @@ stderr. `--force` restores anyway; it still asks for `YES` unless
 `--batch-mode` or `--yes` is given. Keep a backup:
 
 ```bash
-cryptsetup luksHeaderBackup /dev/sdb1 --header-backup-file /root/sdb1.header
+sudo cryptsetup luksHeaderBackup /dev/sdb1 --header-backup-file /root/sdb1.header
 sudo luks2 header restore /dev/sdb1
 sudo luks2 header restore --yes --force /dev/sdb1
 ```

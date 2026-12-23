@@ -27,7 +27,7 @@ check, use [testkey](../keyslots/cli.md#testkey).
 Always keep a backup before attempting a repair:
 
 ```bash
-cryptsetup luksHeaderBackup /dev/sdb1 --header-backup-file /root/sdb1.header
+sudo cryptsetup luksHeaderBackup /dev/sdb1 --header-backup-file /root/sdb1.header
 sudo luks2 header restore /dev/sdb1
 ```
 
@@ -35,6 +35,20 @@ sudo luks2 header restore /dev/sdb1
 volume back to a state where a since-removed passphrase would work again. If
 you are certain you want that anyway, add `--force`. Add `--yes` to skip the
 `YES` question in a script.
+
+## Back up and restore the whole header
+
+`luks2` has no header-backup command; use `cryptsetup`, and close the volume
+before a restore:
+
+```bash
+sudo cryptsetup luksHeaderBackup /dev/sdb1 --header-backup-file /root/sdb1.header
+sudo cryptsetup luksHeaderRestore /dev/sdb1 --header-backup-file /root/sdb1.header
+```
+
+Take a new backup after every keyslot change: restoring an old one brings
+removed passphrases back. A backup from before a key rotation holds the old
+key and cannot read the data; destroy it.
 
 ## Troubleshooting
 

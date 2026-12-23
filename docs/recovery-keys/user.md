@@ -12,6 +12,8 @@ it ([volumes/user.md](../volumes/user.md)).
 sudo luks2 recovery add --key-file current.key --output /root/recovery.txt /dev/sdb1
 ```
 
+Leave out `--key-file` to type the current passphrase at a prompt.
+
 The key is printed once and, with `--output`, also saved to a file (mode
 0400). Copy it somewhere away from the machine: a password manager, a printed
 backup, a safe. There is no way to retrieve it again later — if it is lost,

@@ -85,7 +85,7 @@ wrote it; none stops a cryptsetup volume from opening.
 | A new passphrase is 8–512 bytes (`MinPassphraseLength`, `MaxPassphraseLength`; outside them, `ErrInvalidCredential`); an existing one may be 1 byte to 8 MiB | enrolls any length, an 8 MiB key file included | a new credential is chosen now and can meet a floor |
 | Persistent `allow-discards` is not passed to dm-crypt; the performance flags are | passes all of them | the header is untrusted, and discards disclose which blocks are free to anyone who can read the medium; the data is the same either way |
 | Activation refused for a detached header | activates with `--header` | activation (`Target`) maps the device the header was read from and takes no second device; the keyslots are still managed |
-| Keyslots tried only if bound to the data segment, never by priority | priority order | an unbound key maps garbage |
+| Keyslots tried only if bound to the data segment, whatever their priority; the bound ones go in cryptsetup's priority order | priority order | an unbound key maps garbage |
 | Headers that fail cryptsetup's structural rules, or carry an ambiguous JSON member, are refused | refuses most of the same | see [header/architecture.md](../header/architecture.md#untrusted-headers) |
 | SHA-1 and Argon2 refused in FIPS 140-3 mode | no FIPS mode of its own | see [fips/architecture.md](../fips/architecture.md) |
 | A header with more than 32 keyslots or 32 digests is refused on read; keyslot ids above 31 are never tried | reads them (measured: 200 keyslots, 40 digests) and tries every keyslot | cryptsetup writes no such header, and each entry is derivation work a crafted header adds to every unlock |

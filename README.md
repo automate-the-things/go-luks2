@@ -8,8 +8,8 @@ cryptsetup. Volumes interoperate with cryptsetup in both directions.
 
 Last verified: 2026-12-23
 
-Releases are prerelease tags (`vX.Y.Z-alpha`); the newest is the latest
-release on the project's GitHub releases page. See
+Releases are prerelease tags (`vX.Y.Z-alpha` or `vX.Y.Z-rc.N`); the newest
+is the latest release on the project's GitHub releases page. See
 [docs/README.md](docs/README.md#versioning-policy) for what a version number
 promises and the compatibility policy.
 
@@ -17,26 +17,35 @@ promises and the compatibility policy.
 
 ```bash
 go install github.com/jeremyhahn/go-luks2/cmd/luks2@latest   # CLI
+sudo install -m 0755 "$(go env GOPATH)/bin/luks2" /usr/local/bin/luks2
 go get github.com/jeremyhahn/go-luks2/pkg/luks2               # library
 ```
 
+`go install` writes to your own Go directory, which `sudo` normally does not
+search; the second command copies the CLI to where it does.
+
 ## Requirements
 
-- Linux with device-mapper and kernel keyring support (`CONFIG_KEYS`). In a
-  container, seccomp must allow `add_key`, `keyctl` and `request_key`; see
+- Linux with device-mapper (`dm-crypt`, and `dm-integrity` for `--integrity`),
+  loop devices for file-backed volumes, and kernel keyring support
+  (`CONFIG_KEYS`). In a container, seccomp must allow `add_key`, `keyctl` and
+  `request_key`; see
   [Kernel keyring](docs/volumes/architecture.md#kernel-keyring).
 - Root for anything that creates a mapping, a loop device or a mount. Reading
   or editing the header of a file you own does not need root.
 - `RLIMIT_MEMLOCK` headroom of about 1 MiB per concurrent operation. See
   [Key custody](docs/volumes/architecture.md#key-custody).
 - `mkfs.ext4`, `mkfs.xfs` or `mkfs.fat` when the CLI's `create` makes a
-  filesystem (`ext4`, the default, `xfs` or `vfat`). Everything else in the
-  CLI is pure Go.
+  filesystem (`ext4`, the default, `xfs` or `vfat`), and `blkid` when `mount`
+  is not given `--type`. The rest of the CLI runs no external program.
+- `losetup` to detach the loop device `create` attaches to a file, and to
+  attach it again.
 - The Go version `go.mod` names, to build.
 
 ## CLI quick start
 
-The CLI resolves relative paths against the working directory. The library
+The CLI resolves relative paths against the working directory, except that
+`unmount` needs the absolute mountpoint, with no trailing slash. The library
 itself takes absolute device and container-file paths only.
 
 ```bash
@@ -46,11 +55,20 @@ sudo luks2 create /srv/secret.luks 500M ext4
 sudo luks2 mount luks-auto /mnt/secret
 sudo luks2 unmount /mnt/secret
 sudo luks2 close luks-auto
+sudo losetup -d "$(sudo losetup -n -O NAME -j /srv/secret.luks)"   # close leaves it attached
 
-# A block device: formats only; size and filesystem are ignored.
+# Open the same file again later.
+sudo luks2 open "$(sudo losetup -f --show /srv/secret.luks)" secret
+sudo luks2 mount secret /mnt/secret
+# Tear down as above, with `secret` in place of `luks-auto`.
+
+# A block device: formats only, erasing it; size and filesystem are ignored.
 sudo luks2 create /dev/sdb1
 sudo luks2 open /dev/sdb1 backup
 sudo mkfs.ext4 /dev/mapper/backup
+sudo luks2 mount backup /mnt/backup
+sudo luks2 unmount /mnt/backup
+sudo luks2 close backup
 ```
 
 `luks2 help` lists every command. Each command's flags and exit codes are in
@@ -62,7 +80,9 @@ Scripts and systemd units pass passphrases with `--key-file`; see
 ## Library quick start
 
 Open the container, format it, unlock it, activate the dm-crypt mapping,
-mount a filesystem on it, and tear both down. Importing the library changes no
+mount a filesystem on it, and tear both down. It erases `/dev/sdb1` and needs
+root. `log.Fatal` skips deferred calls, so if it exits after `Activate`, run
+`luks2 close backup`. Importing the library changes no
 process state, so a program that handles keys must harden itself first, or a
 core dump can expose the plain-memory copies a KDF or cipher makes:
 
@@ -74,6 +94,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 
 	enclave "github.com/jeremyhahn/go-enclave"
 	"github.com/jeremyhahn/go-luks2/pkg/dmcrypt"
@@ -136,6 +157,10 @@ func main() {
 	defer func() { _ = dmcrypt.Deactivate(ctx, "backup") }()
 
 	if err := filesystem.Make(ctx, mapping.Path(), filesystem.Ext4, filesystem.MakeParams{}); err != nil {
+		log.Fatal(err)
+	}
+	// Mount refuses a mount point that does not exist.
+	if err := os.MkdirAll("/mnt/backup", 0o750); err != nil {
 		log.Fatal(err)
 	}
 	if err := filesystem.Mount(ctx, filesystem.MountParams{
