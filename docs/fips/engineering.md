@@ -1,6 +1,6 @@
 # FIPS 140-3 — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against a9c840c
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -42,7 +42,8 @@ thing: it returns the package's internal combined spelling (`pbkdf2-sha512` or
 `argon2id`), not a string form of the public type. `ChangeKeyslot` with a zero
 `KDF` does not apply the default; it keeps the slot's existing KDF.
 `(KDFParams).Validate()` is the pre-flight check, including FIPS approval →
-`ErrFIPSNotApproved`; it accepts only the three public types. It judges by
+`ErrFIPSNotApproved`; it accepts an empty `Type` or one of the three public
+types, and refuses any other with `ErrUnsupported`. It judges by
 the process's mode; the `Volume` methods that take a `KDFParams` run the same
 check against the volume's policy ([architecture.md](architecture.md#component-boundaries)).
 `MigratedDigests`/`RemovedKeyslots`/`RetainedNonApproved` are `[]int`
@@ -177,8 +178,9 @@ XTS), as cryptsetup writes it, whatever the combined volume key size.
 ## Test strategy
 
 CI's `FIPS` job (`.github/workflows/ci.yml`, full tier: every push to `main`,
-every `workflow_dispatch` and every pull request labelled `ci:full`; gated by
-`CI Gate`) sets `GOFIPS140=latest` and
+every merge-queue run, a `workflow_dispatch` on `main` and a pull request
+labelled `ci:full`; a docs-only change skips it; gated by `CI Gate`) runs
+`make test-fips-mode`. That target sets `GOFIPS140=latest` and
 `GODEBUG=fips140=only`, builds `./...`, runs the cross-process import tests
 below, and runs `go test ./...`. `fips140=only` is used because `on` still
 lets non-approved algorithms run.
@@ -189,7 +191,10 @@ lets non-approved algorithms run.
 `TestFIPSImportOfACryptsetupArgon2idVolume`,
 `TestFIPSImportOfACryptsetupVolumeWithShortSalts` and
 `TestFIPSImportOfACryptsetupVolumeWithAnUnboundKey` migrate a cryptsetup
-volume in a `fips140=off` child and open it in a `fips140=only` child. On the
+volume in a `fips140=off` child and open it in a `fips140=only` child;
+`TestFIPSImportOfSHA1AFVolumes` (`pkg/luks2/sha1af_test.go`) migrates SHA-1
+anti-forensic volumes and checks that cryptsetup and a `fips140=only` process
+both open the result. On the
 kernel, `TestFIPSImportOfADefaultCryptsetupVolumeMapsTheSameData` checks that
 the migrated mapping reads the same plaintext as cryptsetup's — part of
 [cryptsetup-interop/engineering.md](../cryptsetup-interop/engineering.md).
