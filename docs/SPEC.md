@@ -1,6 +1,6 @@
 # go-luks2 specification
 
-> **Status: NORMATIVE** · Owner: Software Department · Last verified: 2026-12-23 against 933bde2
+> **Status: NORMATIVE** · Owner: Software Department · Last verified: 2026-12-23 against ffd751c
 > Conflicts with this document are defects. Fix them here first.
 
 A feature listed in SPEC.md, in any status, is never deleted: not its docs,
@@ -9,21 +9,12 @@ SPEC.md.
 
 ## Purpose
 
-go-luks2 is a pure Go library and command-line tool for LUKS2 disk encryption. It
-formats, unlocks and manages LUKS2 volumes in process, without the cryptsetup
-binary, and the volumes interoperate with cryptsetup in both directions.
-
-- Layer: a Layer 0 library of the portfolio. go-xkms consumes it: its `luks`
-  feature is the stack's single LUKS implementation, and go-trusted-platform
-  reaches that through go-quicbaas's re-export.
-- Embedded library: go-enclave, the locked-memory primitive, is the one
-  portfolio project go-luks2 embeds, and it embeds it as a library.
-- Inherited: go-enclave's locked-memory custody. Key material stays in
-  go-enclave locked memory for its whole lifetime.
-- Re-exported: credentials and keys cross the `pkg/luks2` and `pkg/keyprovider`
-  API as go-enclave's own `enclave.ByteAccess`, unchanged and not renamed.
-  go-enclave's functions, such as `enclave.HardenProcess`, are not
-  re-exported: a consumer imports go-enclave to call them.
+go-luks2 is a pure Go library and command-line tool for LUKS2 disk encryption.
+It formats, unlocks and manages volumes in process, without the cryptsetup
+binary, and interoperates with cryptsetup in both directions. It is a Layer 0
+library: go-xkms consumes it, and go-trusted-platform reaches it through
+go-quicbaas's re-export. It embeds one portfolio project, go-enclave, for
+locked-memory key custody.
 
 ## Boundaries
 
@@ -41,7 +32,8 @@ go-luks2 owns:
   through the kernel keyring.
 - The device layer a volume needs: loop devices, filesystems on a mapping,
   crypto-erase and full-device sanitization.
-- Custody of every key it handles, in go-enclave protected memory. Failing to
+- Custody of every key it handles, in go-enclave protected memory, for the
+  key's whole lifetime. Failing to
   obtain locked memory fails the operation; there is no heap fallback.
 
 go-luks2 never:
@@ -102,6 +94,11 @@ Status is one of shipped, in progress, planned or future.
 - SDK: [`pkg/wipe`](wipe/api.md), full-device sanitization.
 - CLI: [`luks2`](volumes/cli.md) (`cmd/luks2`), with each feature folder's `cli.md`.
 - API transport: none. See [Boundaries](#boundaries).
+- Consumer: go-xkms's `luks` feature, the stack's single LUKS implementation.
+- Credentials and keys cross `pkg/luks2` and `pkg/keyprovider` as go-enclave's
+  `enclave.ByteAccess`, unchanged and not renamed; go-enclave's functions are
+  not re-exported: a consumer imports go-enclave to call them, such as
+  `enclave.HardenProcess`.
 
 ## Release criteria
 
