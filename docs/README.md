@@ -1,6 +1,6 @@
 # go-luks2 docs
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against 933bde2
 > Conflicts with this document are defects. Fix them here first.
 
 Documentation is organized as one feature folder per capability, not as flat
