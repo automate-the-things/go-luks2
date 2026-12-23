@@ -1,6 +1,6 @@
 # cryptsetup interop — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against a9c840c and cryptsetup 2.7.5
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020 and cryptsetup 2.7.5
 > Conflicts with this document are defects. Fix them here first.
 
 go-luks2 does not define its own on-disk format: the format is cryptsetup's,
@@ -49,7 +49,8 @@ incompatible header acceptable.
 The [interop matrix](engineering.md#the-interop-matrix) is measured against cryptsetup 2.7.5 and the Linux kernel in
 the integration container ([test strategy](engineering.md#test-strategy)).
 The cryptsetup/systemd two-way tests (`compatmatrix`, `fipsimport`,
-`sha1af`, `headercopies`) live in `test/integration/interop/`: cryptsetup and
+`headercopies`, `keyslotparams`, `luks114`, `reencrypt`, `sha1af`) live in
+`test/integration/interop/`: cryptsetup and
 systemd are the real peer, so these tests drive the real binaries in both
 directions. Four white-box integration files stay in `pkg/luks2` instead,
 under `//go:build integration`: `canonicalconformance_integration_test.go`,
