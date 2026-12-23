@@ -1,6 +1,6 @@
 # Tokens — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -137,7 +137,8 @@ does it, and `(*Volume).Enroll` writes the keyslot and the token together
 
 To check for a token, look up the id in `(*Header).Tokens()` or take its
 `len`. A token key that no LUKS2 implementation can address, such as `"01"` or
-`"40"`, is not listed or counted.
+`"40"`, is not listed or counted, nor is a token that does not decode
+(`(*Header).Tokens`, `pkg/luks2/header_v2.go`).
 
 ## `pkg/keyprovider.Command`
 
@@ -218,12 +219,12 @@ Two details that would otherwise enroll a credential that never opens:
 | Error | Meaning | Package |
 |---|---|---|
 | `ErrKeyProvider` | Matched by an `OrphanedKeyslotError`, alongside `ErrOrphanedKeyslot`. A provider's own failure is returned as the provider reported it (from `pkg/keyprovider`: the rows marked `keyprovider` below), not as `ErrKeyProvider` | `luks2` |
-| `ErrInvalidArgument` | No provider, a provider whose token names no keyslot (`UnlockWithProvider`), a token with no type (`AddToken`, `SetToken`), or a token id outside 0–31 | `luks2` |
+| `ErrInvalidArgument` | No key (`Enroll`), no provider, a provider whose token names no keyslot (`UnlockWithProvider`), a token with no type (`AddToken`, `SetToken`), or a token id outside 0–31 | `luks2` |
 | `ErrKeyslotNotFound` | `UnlockWithProvider`: the token names a keyslot that does not exist or is not bound to the data segment | `luks2` |
 | `ErrUnsupportedToken` | The token names a mechanism this provider cannot drive (`FromToken`) | `keyprovider` |
 | `ErrOrphanedKeyslot` | A keyslot is live with no token and could not be removed | `luks2` |
 | `ErrTokenNotFound` | `RemoveToken` found no token at that id (`SetToken` writes the id whether or not one is there) | `luks2` |
-| `ErrNoSpace` | All 32 token slots are in use | `luks2` |
+| `ErrNoSpace` | All 32 token slots are in use (`AddToken`, `Enroll`), or the header's JSON area cannot hold the new token | `luks2` |
 | `ErrInvalidArgument` | A helper path that is not absolute or not configured, a negative line number | `keyprovider` |
 | `ErrHelperFailed` | The helper exited non-zero: refused, timed out, wrong PIN | `keyprovider` |
 | `ErrHelperOutput` | The helper succeeded but its output is unusable | `keyprovider` |
