@@ -9,9 +9,11 @@ package dmcrypt_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +27,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	dm "github.com/jeremyhahn/go-luks2/internal/dm"
+	"github.com/jeremyhahn/go-luks2/internal/keyring"
 	"github.com/jeremyhahn/go-luks2/pkg/dmcrypt"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
@@ -404,6 +407,185 @@ func TestDeactivateReportsErrNotActiveOnTheRealKernel(t *testing.T) {
 	if err := dmcrypt.Deactivate(context.Background(), name); !errors.Is(err, dmcrypt.ErrNotActive) {
 		t.Fatalf("Deactivate of a name nothing opened = %v, want ErrNotActive", err)
 	}
+}
+
+
+// mappingUUIDFor is the dm UUID activating device under name gives the
+// mapping, derived from the header as the write-ahead ledger derives it.
+func mappingUUIDFor(t *testing.T, device, name string) string {
+	t.Helper()
+	hdr, _, err := harness.ReadHeader(device)
+	if err != nil {
+		t.Fatalf("reading the header of %s failed: %v", device, err)
+	}
+	return harness.MappingUUID(strings.TrimRight(string(hdr.UUID[:]), "\x00"), name)
+}
+
+// sessionRing pins the calling goroutine to its thread and returns the
+// thread's session keyring; the pin is released when the test ends.
+func sessionRing(t *testing.T) (keyring.Syscalls, int) {
+	t.Helper()
+	t.Cleanup(keyring.PinOSThread())
+	live := keyring.Live()
+	ring, err := live.SessionRing()
+	if err != nil {
+		t.Fatalf("resolving the session keyring failed: %v", err)
+	}
+	return live, ring
+}
+
+// TestTheActiveTableNamesTheKeyByItsLogonReference proves the live crypt
+// table carries the volume key as a logon keyring reference, not as key
+// bytes. The table line is never printed: on a failure it may hold the key.
+func TestTheActiveTableNamesTheKeyByItsLogonReference(t *testing.T) {
+	name := runVolume(t, "table-key")
+	loopDev := libraryVolumeLoop(t, "table-key.img")
+	v, key := openAndUnlock(t, loopDev, []byte(canonicalPassphrase))
+	uuid := mappingUUIDFor(t, loopDev, name)
+
+	defer releaseVolume(t, name)
+	mapping, err := activateRecordedMapping(v, key, name)
+	if err != nil {
+		t.Fatalf("Activate failed: %v", err)
+	}
+	if mapping.UUID != uuid {
+		t.Fatalf("Activate reported UUID %q, want %q", mapping.UUID, uuid)
+	}
+
+	out, err := exec.Command("dmsetup", "table", "--showkeys", name).Output() // #nosec G204 -- the run-scoped name this test activated
+	defer clear(out)
+	if err != nil {
+		t.Fatalf("dmsetup table --showkeys failed: %v", err)
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) < 5 || fields[2] != "crypt" {
+		t.Fatalf("the table is not a single crypt target (%d fields; the line is not printed)", len(fields))
+	}
+	// formatWithLibraryCheap uses a 512-bit key: 64 bytes.
+	want := ":64:" + keyring.KeyType + ":" + keyring.Description(uuid)
+	if fields[4] != want {
+		t.Fatalf("the table's key field is not %q (it is %d bytes; the line is not printed because it may hold the key)",
+			want, len(fields[4]))
+	}
+}
+
+// TestActivateLeavesNoEntryInTheSessionKeyring proves the volume key's
+// keyring entry is gone once Activate returns. Its control plants an entry
+// under the mapping's description first: Activate refusing it proves this
+// thread and Activate's thread search the same ring, so the absence checked
+// afterwards means something.
+func TestActivateLeavesNoEntryInTheSessionKeyring(t *testing.T) {
+	live, ring := sessionRing(t)
+	name := runVolume(t, "keyring-gone")
+	loopDev := libraryVolumeLoop(t, "keyring-gone.img")
+	v, key := openAndUnlock(t, loopDev, []byte(canonicalPassphrase))
+	desc := keyring.Description(mappingUUIDFor(t, loopDev, name))
+
+	if _, err := live.Search(ring, keyring.KeyType, desc); !keyring.IsAbsent(err) {
+		t.Fatalf("fixture: the session keyring already resolves %q (%v)", desc, err)
+	}
+	planted := make([]byte, 64)
+	if _, err := rand.Read(planted); err != nil {
+		t.Fatalf("generating the planted payload failed: %v", err)
+	}
+	id, err := live.Add(keyring.KeyType, desc, planted, ring)
+	clear(planted)
+	if err != nil {
+		t.Fatalf("planting the control entry failed: %v", err)
+	}
+	removed := false
+	removePlanted := func() {
+		if !removed {
+			_ = live.Revoke(id)
+			_ = live.Unlink(id, ring)
+			removed = true
+		}
+	}
+	defer removePlanted()
+
+	defer releaseVolume(t, name)
+	if err := activateRecorded(v, key, name); !errors.Is(err, dmcrypt.ErrKeyringEntryExists) {
+		t.Fatalf("Activate with an entry planted under the mapping's description = %v, want ErrKeyringEntryExists; "+
+			"without it this thread and Activate's do not share a session keyring and the absence check proves nothing", err)
+	}
+	if isActive(name) || !mappingConfirmedGone(name) {
+		t.Fatal("the activation refused for the planted entry left its mapping behind")
+	}
+	if got, err := live.Search(ring, keyring.KeyType, desc); err != nil || got != id {
+		t.Fatalf("the refused activation touched the planted entry: search = %d, %v; want %d", got, err, id)
+	}
+
+	removePlanted()
+	if _, err := live.Search(ring, keyring.KeyType, desc); !keyring.IsAbsent(err) {
+		t.Fatalf("the planted entry is still resolvable after removal (%v)", err)
+	}
+	if err := activateRecorded(v, key, name); err != nil {
+		t.Fatalf("Activate failed: %v", err)
+	}
+	if _, err := live.Search(ring, keyring.KeyType, desc); !keyring.IsAbsent(err) {
+		t.Fatalf("after Activate the session keyring still resolves %q (%v)", desc, err)
+	}
+}
+
+// TestAFailedTableLoadRollsBackTheMappingAndTheKey holds the backing loop
+// device open exclusively, so dm-crypt cannot claim it when the table loads
+// after the mapping is created. The rollback must leave no mapping, no
+// /dev/mapper node and no keyring entry.
+func TestAFailedTableLoadRollsBackTheMappingAndTheKey(t *testing.T) {
+	live, ring := sessionRing(t)
+	name := runVolume(t, "load-fails")
+	loopDev := libraryVolumeLoop(t, "load-fails.img")
+	v, key := openAndUnlock(t, loopDev, []byte(canonicalPassphrase))
+	desc := keyring.Description(mappingUUIDFor(t, loopDev, name))
+
+	hold, err := os.OpenFile(loopDev, os.O_RDWR|os.O_EXCL, 0) // #nosec G304 -- the loop device this test attached
+	if err != nil {
+		t.Fatalf("opening %s exclusively failed: %v", loopDev, err)
+	}
+	held := true
+	defer func() {
+		if held {
+			_ = hold.Close()
+		}
+	}()
+
+	defer releaseVolume(t, name)
+	err = activateRecorded(v, key, name)
+	if err == nil {
+		t.Fatal("Activate succeeded on a backing device held open exclusively")
+	}
+	for _, kind := range []error{dmcrypt.ErrActive, dmcrypt.ErrStillLive, dmcrypt.ErrKeyringEntryExists} {
+		if errors.Is(err, kind) {
+			t.Fatalf("Activate = %v; it is %v, not the table load failing", err, kind)
+		}
+	}
+	if !errors.Is(err, unix.EBUSY) {
+		t.Fatalf("Activate = %v, want EBUSY from the table load", err)
+	}
+
+	if _, err := dmcrypt.Lookup(context.Background(), name); !errors.Is(err, dmcrypt.ErrNotActive) {
+		t.Fatalf("Lookup after the failed activation = %v, want ErrNotActive", err)
+	}
+	if !mappingConfirmedGone(name) {
+		t.Fatal("the failed activation left its mapping behind")
+	}
+	if _, err := os.Lstat("/dev/mapper/" + name); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Lstat of /dev/mapper/%s after the failed activation = %v, want fs.ErrNotExist", name, err)
+	}
+	if _, err := live.Search(ring, keyring.KeyType, desc); !keyring.IsAbsent(err) {
+		t.Fatalf("after the failed activation the session keyring still resolves %q (%v)", desc, err)
+	}
+
+	// The exclusive hold was the only cause: without it the same volume
+	// activates under the same name.
+	held = false
+	if err := hold.Close(); err != nil {
+		t.Fatalf("closing the exclusive hold failed: %v", err)
+	}
+	if err := activateRecorded(v, key, name); err != nil {
+		t.Fatalf("Activate after the hold was released failed: %v", err)
+	}
+	releaseVolume(t, name)
 }
 
 func TestAStaleMapperNodeIsNotTrusted(t *testing.T) {
