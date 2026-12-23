@@ -11,7 +11,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jeremyhahn/go-enclave"
 
@@ -354,9 +353,11 @@ type FormatParams struct {
 // key size outside formatCiphers, a label or subsystem that does not fit
 // its header field, a key or sector size outside the sizes this
 // package supports, a metadata size outside cryptsetup's power-of-two range,
-// and everything KDFParams.Validate refuses on p.KDF -- including,
-// in FIPS 140-3 mode, an Argon2 KDF named or implied by a nonzero Argon2
-// cost. Nothing is read, created or written on p's device when this
+// a Hash other than SHA-256 and SHA-512, and everything KDFParams.Validate
+// refuses on p.KDF -- including, in FIPS 140-3 mode, an Argon2 KDF named or
+// implied by a nonzero Argon2 cost -- plus a PBKDF2 count under the hash's
+// floor for a caller's passphrase (600,000 for SHA-256, 210,000 for SHA-384
+// and SHA-512). Nothing is read, created or written on p's device when this
 // returns an error.
 func (p FormatParams) Validate() error {
 	return p.validateWith(fips.Probe)
@@ -384,19 +385,31 @@ func (p FormatParams) integrityParams(mode fips.Mode) (integrity.Params, error) 
 }
 
 func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
-	if err := p.KDF.validateWith(fipsMode); err != nil {
+	if err := p.KDF.validateWith(fipsMode, callerSuppliedCredential); err != nil {
 		return err
 	}
 
 	keySize := p.KeySize
 	if keySize != 0 && keySize != minKeySize && keySize != maxKeySize {
-		return ErrInvalidArgument
+		return &errs.Error{Kind: ErrInvalidArgument,
+			Detail: fmt.Sprintf("KeySize %d (must be %d or %d bits)", keySize, minKeySize, maxKeySize)}
 	}
 	if p.SectorSize != 0 && p.SectorSize != minSectorSize && p.SectorSize != maxSectorSize {
-		return ErrInvalidArgument
+		return &errs.Error{Kind: ErrInvalidArgument,
+			Detail: fmt.Sprintf("SectorSize %d (must be %d or %d bytes)", p.SectorSize, minSectorSize, maxSectorSize)}
 	}
 	if err := validateMetadataSize(p.MetadataSize); err != nil {
 		return err
+	}
+	// The digest and anti-forensic hash; zero is DefaultHash.
+	if p.Hash != 0 {
+		name := hashAlgoName(p.Hash)
+		if err := refuseSHA1ForCreation("", name, fipsMode()); err != nil {
+			return err
+		}
+		if err := af.ValidateWriteHash(name); err != nil {
+			return reclassifyUnsupportedKDF(err)
+		}
 	}
 
 	if p.Integrity != "" {
@@ -426,14 +439,6 @@ func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
 		Label: p.Label, Subsystem: p.Subsystem,
 	}); err != nil {
 		return err
-	}
-
-	if keySize > 0 {
-		keyBytes := keySize / 8
-		afSize := keyBytes * header.AFStripes
-		if afSize/header.AFStripes != keyBytes {
-			return ErrInvalidArgument
-		}
 	}
 
 	volumeKeyBits := keySize
@@ -525,7 +530,7 @@ func (p FormatParams) toFormatOptions(device string, fipsMode fips.Mode) (opts, 
 		KeySize:         keySize,
 		KDFType:         string(kdfType),
 		HashAlgo:        hashAlgoName(kdfHash),
-		PBKDFIterTime:   int(p.KDF.IterTime / time.Millisecond),
+		PBKDFIterTime:   iterTimeMs(p.KDF.IterTime),
 		PBKDFIterations: p.KDF.Iterations,
 		Argon2Time:      p.KDF.Time,
 		Argon2Memory:    p.KDF.MemoryKiB,
@@ -593,14 +598,6 @@ func (v *Volume) formatHeader(ctx context.Context, pass enclave.ByteAccess, p Fo
 				return nil
 			})
 		}
-	}
-
-	// Refuse a SHA-1 KDF or an unwritable AF/digest hash before locking the device.
-	if err := refuseSHA1ForCreation(kdfOpts.KDFType, kdfOpts.HashAlgo, v.sys.fipsMode()); err != nil {
-		return errAt(op, v.path, err)
-	}
-	if err := af.ValidateWriteHash(opts.HashAlgo); err != nil {
-		return errAt(op, v.path, err)
 	}
 
 	if err := secret.Borrow(op, pass, validatePassphraseBytes); err != nil {

@@ -61,16 +61,16 @@ func (v *Volume) Enroll(ctx context.Context, key *Key, p KeyProvider, kp Keyslot
 	if p == nil {
 		return Enrollment{}, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument})
 	}
-	if err := kp.KDF.validateWith(v.sys.fipsMode); err != nil {
+	// Everything kp can be refused for on its own, before the provider is asked
+	// for a credential.
+	if err := kp.KDF.validateWith(v.sys.fipsMode, callerSuppliedCredential); err != nil {
 		return Enrollment{}, errAt(op, v.path, err)
 	}
-	opts := addKeyOptionsFromKeyslotParams(kp)
-	if err := refuseSHA1ForCreation(opts.KDFType, opts.Hash, v.sys.fipsMode()); err != nil {
-		return Enrollment{}, errAt(op, v.path, err)
+	if !kp.Priority.valid() {
+		return Enrollment{}, errAt(op, v.path, errInvalidPriority(kp.Priority))
 	}
-	if err := validateArgon2CreateCost(callerArgon2Options(opts)); err != nil {
-		return Enrollment{}, errAt(op, v.path, err)
-	}
+	opts := kp.toAddKeyOptions()
+	opts.Keyslot = kp.Slot
 
 	t := p.Token()
 	credential, err := p.Passphrase(ctx)
