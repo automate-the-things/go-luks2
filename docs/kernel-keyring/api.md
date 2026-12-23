@@ -1,6 +1,6 @@
 # Kernel keyring — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. go-luks2 is an embedded Go
@@ -31,6 +31,6 @@ There is no permission model, pagination or status-code mapping; this library
 has no process boundary. A consumer that re-exposes volume operations over a
 transport documents that mapping in its own repository.
 
-Versioning: the names above are the exported surface of `pkg/dmcrypt`; changes
-follow the repository's API-diff check. `CheckKeyring` replaces the earlier
-`CheckKeyringAvailable` and `KeyringError` replaces `KeyringUnavailableError`.
+Versioning: the names above are exported from `pkg/dmcrypt` (`keyring.go`,
+`errors.go`). `make api-diff` pins only `pkg/luks2` and the CLI, so it does not
+guard them.
