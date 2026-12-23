@@ -22,8 +22,11 @@ name: Release on push
 #   5. A signed annotated tag on the commit CI passed is pushed. It is signed
 #      keyless with Sigstore gitsign under this workflow's OIDC identity
 #      (id-token: write), from a pinned gitsign release checked against its
-#      published SHA-256, and `git verify-tag` must pass before the push. Any
-#      failure fails the job with no tag pushed. An existing tag is never
+#      published SHA-256, and `git verify-tag` must pass before the push.
+#      gitsign verifies against the public Rekor transparency log, which may
+#      not return a new entry at once, so the check (never the signing) is
+#      retried with growing waits, about two minutes in all. A check that
+#      still fails, or any other failure, fails the job with no tag pushed. An existing tag is never
 #      moved or forced: when the name is taken the push fails, and so does
 #      the job.
 #   6. release.yml is dispatched on the tag. A tag pushed with the workflow
@@ -139,11 +142,25 @@ jobs:
           # Signed (gitsign, step 5) and verified before anything is pushed.
           GIT_COMMITTER_NAME='github-actions[bot]' GIT_COMMITTER_EMAIL="$bot" \
             git tag -s "$next" -m "Pre-release $next: CI passed for this push to main" "$HEAD_SHA"
-          if ! git verify-tag "$next"; then
-            git tag -d "$next"
-            echo "::error::the signature on $next does not verify; nothing pushed"
-            exit 1
-          fi
+          # gitsign checks the signature's entry in the public Rekor
+          # transparency log, which can take a while to return a new entry:
+          # the check is retried with growing waits, about two minutes in
+          # all, well inside the job's timeout. The tag is signed once; only
+          # the check repeats, and it is never skipped or run offline.
+          waits=(5 10 20 30 55)
+          attempts=$(( ${#waits[@]} + 1 ))
+          attempt=1
+          until git verify-tag "$next"; do
+            if [ "$attempt" -ge "$attempts" ]; then
+              git tag -d "$next"
+              echo "::error::the signature on $next does not verify after $attempts attempts; nothing pushed"
+              exit 1
+            fi
+            wait=${waits[attempt - 1]}
+            printf 'git verify-tag %s: attempt %d of %d failed; the transparency log may not return the entry yet; retrying in %ds\n' "$next" "$attempt" "$attempts" "$wait"
+            sleep "$wait"
+            attempt=$((attempt + 1))
+          done
           # Never forced: an existing tag of this name refuses the push.
           git push origin "refs/tags/$next"
 
