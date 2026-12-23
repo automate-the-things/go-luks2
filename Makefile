@@ -823,6 +823,21 @@ ACTIONLINT_CONFIG   = .github/actionlint.yaml
 GO_LINT_PKGS ?=
 GO_LINT_PKG_ARGS := $(if $(strip $(GO_LINT_PKGS)),$(GO_LINT_PKGS),$(GO_TEST_PKG_ARGS))
 LINT_TAGGED_PASS = $$LINTER run --output.text.print-issued-lines=false --build-tags=$(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS))) --disable=unused $(GO_LINT_PKG_ARGS) || exit 1;
+# A selection can name packages whose Go files all carry a build tag (test/integration/...): the
+# untagged pass reads only the directories of the selected packages with an untagged Go file,
+# test files included, and names the rest. go list first loads the selection under GO_BUILD_TAGS without -e, so an
+# unknown package or one that does not parse still fails the target.
+LINT_HAS_UNTAGGED = or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles
+LINT_SCOPED_UNTAGGED_PASS = $(GO) list $(if $(strip $(GO_BUILD_TAGS)),-tags=$(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS)))) $(GO_LINT_PKGS) >/dev/null || exit 1; \
+	UNTAGGED=$$($(GO) list -e -f '{{if $(LINT_HAS_UNTAGGED)}}{{.Dir}}{{end}}' $(GO_LINT_PKGS)) || exit 1; \
+	NOUNTAGGED=$$($(GO) list -e -f '{{if not ($(LINT_HAS_UNTAGGED))}}{{.ImportPath}}{{end}}' $(GO_LINT_PKGS)) || exit 1; \
+	for p in $$NOUNTAGGED; do echo "untagged pass skips $$p: no Go file without build tags"; done; \
+	if [ -n "$$UNTAGGED" ]; then \
+		$$LINTER run --output.text.print-issued-lines=false $$UNTAGGED || exit 1; \
+	elif [ -z "$(strip $(GO_BUILD_TAGS))" ]; then \
+		echo "$(COLOR_RED)✗ GO_LINT_PKGS names no package with an untagged Go file$(COLOR_RESET)"; exit 1; \
+	fi;
+LINT_UNTAGGED_PASS = $(if $(strip $(GO_LINT_PKGS)),$(LINT_SCOPED_UNTAGGED_PASS),$$LINTER run --output.text.print-issued-lines=false $(GO_LINT_PKG_ARGS) || exit 1;)
 
 lint: export AL_CONFIG := $(ACTIONLINT_CONFIG)
 lint: ## Run gofmt, golangci-lint and actionlint over .github/workflows (all required)
@@ -840,7 +855,7 @@ lint: ## Run gofmt, golangci-lint and actionlint over .github/workflows (all req
 		echo "  Install: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)"; \
 		exit 1; \
 	fi; \
-	$$LINTER run --output.text.print-issued-lines=false $(GO_LINT_PKG_ARGS) || exit 1; \
+	$(LINT_UNTAGGED_PASS) \
 	$(if $(strip $(GO_BUILD_TAGS)),$(LINT_TAGGED_PASS)) \
 	echo "$(COLOR_GREEN)✓ Lint passed$(COLOR_RESET)"
 	@echo "$(COLOR_BOLD)Running actionlint...$(COLOR_RESET)"

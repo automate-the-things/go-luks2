@@ -109,6 +109,15 @@ func TestGoLintPkgsNamesTheLintSelection(t *testing.T) {
 		if strings.Contains(line, "./...") || strings.Contains(line, other) {
 			t.Errorf("make -n lint with GO_LINT_PKGS set names other packages: %q", line)
 		}
+		// The untagged pass reads the selection's packages that go list finds
+		// untagged Go files in (TestLintScopedSelectionSkipsTagOnlyPackages).
+		if !strings.Contains(line, "--build-tags") {
+			if !strings.Contains(line, " $UNTAGGED") || !strings.Contains(stdout, " list -e -f ") ||
+				!strings.Contains(stdout, " "+goTestPkgsSelection+")") {
+				t.Errorf("make -n lint: the untagged pass does not read the selection's untagged packages: %q", line)
+			}
+			continue
+		}
 		if !strings.Contains(line, " "+goTestPkgsSelection) {
 			t.Errorf("make -n lint does not name the GO_LINT_PKGS selection %q: %q", goTestPkgsSelection, line)
 		}

@@ -49,12 +49,14 @@ type Params struct {
 // Progress reports how far one pass, or the verification following it, has
 // gone.
 type Progress struct {
-	// Pass is the 1-based index of the current pass. Verifying reports the
-	// index after the last pass: Progress{Pass: Passes + 1, ...}.
+	// Pass is the 1-based index of the current pass, of Passes passes.
+	// Verification counts as one more step after the last pass: it reports
+	// Pass and Passes both as the number of passes plus one.
 	Pass, Passes int
 
-	// Written is how far a pass has written, or a verification has read,
-	// into [0, Total).
+	// Written is how many bytes a pass has written, or a verification has
+	// read, so far: it is reported after each chunk, in (0, Total], and
+	// equals Total at the end of the pass or the verification.
 	Written, Total int64
 
 	// Pattern is the current pass's pattern.

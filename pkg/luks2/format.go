@@ -409,10 +409,15 @@ func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
 		}
 		// The cipher spec was admitted by integrity.Select; only the
 		// label checks of validateFormatChoices still apply.
-		return validateFormatChoices(formatOptionsForTest{
+		if err := validateFormatChoices(formatOptionsForTest{
 			Cipher: "aes", CipherMode: "xts-plain64", KeySize: maxKeySize,
 			Label: p.Label, Subsystem: p.Subsystem,
-		})
+		}); err != nil {
+			return err
+		}
+		// The keyslot area is keyed as formatCore keys it (areaKeyBytes).
+		_, err := resolveKeyslotArea(p.KeyslotCipher, p.KeyslotKeySize, maxKeySize/8, fipsMode())
+		return err
 	}
 
 	cipher, mode := splitCipherSpec(cipherSpecOrDefault(p.Cipher))
