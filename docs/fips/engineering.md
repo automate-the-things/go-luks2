@@ -173,8 +173,10 @@ Format applies the same selection to `FormatParams.Integrity`:
 `FormatParams.Validate` runs `integrity.Select` with the cipher, the cipher
 key size and the FIPS mode, so an unknown combination is `ErrUnsupported` and
 `aead` in FIPS mode is `fips.ErrNotApproved`, both before the device is
-opened. The keyslot area key of an authenticated volume is 512 bits (AES-256
-XTS), as cryptsetup writes it, whatever the combined volume key size.
+opened. By default the keyslot area key of an authenticated volume is 512 bits
+(AES-256 XTS), as cryptsetup writes it, whatever the combined volume key
+size; an explicit `KeyslotKeySize`, or a CBC `KeyslotCipher` (256 bits by
+default, refused in FIPS mode), decides it instead.
 
 ## Test strategy
 
