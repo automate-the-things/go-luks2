@@ -1,6 +1,6 @@
 # Wipe — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-08 against main (bd23163)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Prerequisites: the volume must be closed first
@@ -35,4 +35,6 @@ For a device you are about to discard entirely, add `--trim`.
 |---|---|---|
 | `wipe` refuses with a device-in-use error | The volume is still open or mounted | `luks2 unmount` then `luks2 close` first |
 | A header-only `wipe` of a volume whose header was already damaged reports success | No header copy had a valid checksum, so only the first 32 KiB and every recognizable copy were zeroed; keyslot material further out may remain | Use `--full`; a header-only wipe cannot target an area it cannot find |
-| `wipe --full --verify` fails verification | A byte did not match the final pass — possibly a flaky device | Re-run; if it fails consistently, suspect the medium itself |
+| `wipe --full --verify` fails verification | A byte did not match the final pass (the error gives its offset), possibly a flaky device | Re-run; if it fails consistently, suspect the medium itself |
+| `usage: wipe: --<option> only applies with --full` | `--passes`, `--random`, `--standard`, `--verify`, `--no-verify` or `--trim` without `--full` | Add `--full`, or drop the option for a header-only wipe |
+| `Wipe canceled: ...` | The answer to the prompt was not exactly `YES`, or standard input was empty | Type `YES`, or pass `--batch-mode` in a script |
