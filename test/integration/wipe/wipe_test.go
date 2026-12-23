@@ -250,25 +250,41 @@ func TestWipeErrors(t *testing.T) {
 		name   string
 		device string
 		params wipe.Params
-		want   error // nil: any error
+		want   error
 	}{
 		{"nonexistent-device", "/nonexistent/device", wipe.Params{Patterns: patternsOf(1, false)}, luks2.ErrDeviceNotFound},
-		// The zero Params is one Zeros pass, not an error: this case fails
-		// only because its path does not exist.
-		{"zero-passes", "/tmp/test", wipe.Params{}, nil},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := wipe.Sanitize(context.Background(), tt.device, tt.params)
-			if err == nil {
-				t.Fatal("Expected error, got nil")
-			}
-			if tt.want != nil && !errors.Is(err, tt.want) {
+			if err := wipe.Sanitize(context.Background(), tt.device, tt.params); !errors.Is(err, tt.want) {
 				t.Fatalf("Sanitize = %v, want %v", err, tt.want)
 			}
 		})
 	}
+}
+
+func TestWipeEmptyParamsZeroesTheWholeFile(t *testing.T) {
+	// One sector past a whole number of 1 MiB chunks, so the last write is a
+	// short one.
+	const size = 4*1024*1024 + 512
+	tmpfile := filepath.Join(t.TempDir(), "test-luks-wipe-empty-params.img")
+	if err := os.WriteFile(tmpfile, markedBytes(size), 0o600); err != nil {
+		t.Fatalf("Failed to write the pattern: %v", err)
+	}
+
+	if err := wipe.Sanitize(context.Background(), tmpfile, wipe.Params{}); err != nil {
+		t.Fatalf("Sanitize with empty params failed: %v", err)
+	}
+
+	got, err := os.ReadFile(tmpfile)
+	if err != nil {
+		t.Fatalf("Failed to read the wiped file: %v", err)
+	}
+	if len(got) != size {
+		t.Fatalf("the wiped file is %d bytes, want %d", len(got), size)
+	}
+	requireZeros(t, got)
 }
 
 // The pass is random, so zeros read back through the device come only from
