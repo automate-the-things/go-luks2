@@ -168,6 +168,7 @@ index and the versioning policy.
 | [docs/tokens/](docs/tokens/) | Header token metadata, key providers (FIDO2, helper commands) |
 | [docs/header/](docs/header/) | On-disk layout, binary header, JSON metadata |
 | [docs/dm-crypt-activation/](docs/dm-crypt-activation/) | Mapping an unlocked volume to `/dev/mapper/<name>`; teardown |
+| [docs/integrity/](docs/integrity/) | Authenticated segments: dm-crypt over dm-integrity, and what each mode detects |
 | [docs/kernel-keyring/](docs/kernel-keyring/) | Handing the volume key to dm-crypt through the kernel keyring |
 | [docs/loop-devices/](docs/loop-devices/) | Attaching a file as a block device and detaching it |
 | [docs/filesystems/](docs/filesystems/) | Making, checking, detecting, mounting and unmounting filesystems |
