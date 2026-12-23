@@ -44,20 +44,21 @@ of `64k`/`1m` and `1m`/`8m`, `--keyslot-cipher aes-xts-plain`,
 data cipher, persistent `--allow-discards --perf-*` flags, and LUKS1
 containers converted with `cryptsetup convert`.
 
-Authenticated segments (`--integrity`) interoperate with `aes-xts-plain64`.
-A volume cryptsetup formatted with `hmac(sha256)` (256- and 512-bit cipher
-keys) unlocks and opens here as `<name>_dif` (dm-integrity) under `<name>`
+Authenticated segments (`--integrity`) interoperate with `aes-xts-plain64`
+and, for `aead`, with `aes-gcm-random`. A volume cryptsetup formatted with
+`hmac(sha256)` (256- and 512-bit cipher keys), `hmac(sha512)` or `aead` with
+`aes-gcm-random` unlocks and opens here as `<name>_dif` (dm-integrity) under `<name>`
 (dm-crypt), with cryptsetup's tables
 (`TestCompatIntegrityVolumeOpensOverDmIntegrity`). A volume go-luks2 formatted
 with `FormatParams.Integrity` (or `luks2 create --integrity`) as
-`hmac(sha256)` (256- and 512-bit cipher keys) or `hmac(sha512)` opens in
-cryptsetup with the same `dmsetup table` lines, cryptsetup reads back what
-go-luks2 wrote and every other sector, and a byte flipped on the medium reads
-back as an I/O error (`TestCompatOurIntegrityVolumeOpensInCryptsetup`). A
+`hmac(sha256)` (256- and 512-bit cipher keys), `hmac(sha512)` or `aead` with
+`aes-gcm-random` opens in cryptsetup with the same `dmsetup table` lines,
+cryptsetup reads back what go-luks2 wrote and every other sector, and a byte
+flipped on the medium reads back as an I/O error through cryptsetup's mapping
+and through go-luks2's own (`TestCompatOurIntegrityVolumeOpensInCryptsetup`). A
 replayed older copy of data and tags is not detected
-(`TestCompatIntegrityReplayIsNotDetected`). The library also accepts
-`aes-gcm-random` with `aead` (`internal/integrity/integrity.go`); the matrix
-does not measure it against cryptsetup. The
+(`TestCompatIntegrityReplayIsNotDetected`). `aead` with `aes-gcm-random` is
+refused in FIPS 140-3 mode (`internal/integrity/integrity.go`). The
 format writes the superblock and zero pass as luksFormat does
 (`INTEGRITY_format` in lib/integrity/integrity.c, `crypt_wipe_device` in
 lib/setup.c); `--integrity-no-wipe` has no equivalent.
