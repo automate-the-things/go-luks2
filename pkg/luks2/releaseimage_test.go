@@ -36,6 +36,7 @@ var releaseImages = []struct {
 	tag  string
 	skip string
 }{
+	{tag: "v1.0.8-alpha"},
 	{tag: "v1.0.3-rc.1"},
 	{tag: "v1.0.3-alpha"},
 }
