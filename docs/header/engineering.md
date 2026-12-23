@@ -1,6 +1,6 @@
 # Header — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against base/331 (a9c840c)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -60,7 +60,7 @@ unexported into `internal/header`.
   non-canonical number spellings) through every nested object in every
   rewrite; see [architecture.md](architecture.md#encoding).
 
-## Online-reencryption metadata (read only)
+## Online-reencryption metadata
 
 `internal/header/reencrypt.go` models what cryptsetup 2.7 leaves in the header
 during an online reencryption. Nothing is added to `Keyslot` or
@@ -81,11 +81,15 @@ cryptsetup function that enforces it.
 | `online-reencrypt` is version 1, `online-reencrypt-vN` version N | `ErrInvalidHeader` | `LUKS2_config_get_reencrypt_version` |
 
 `ValidateKeyslot` applies the keyslot rules, after the area bounds every
-keyslot type shares. `ReadHeader` applies the ambiguous-digest rule as a
-header-wide structure check, so a read is never stricter than cryptsetup's.
-`Metadata.ReencryptState` returns `ok == false` when no reencryption
-requirement is declared. Every write still refuses such a header with
-`ErrUnsupportedRequirement`.
+keyslot type shares. The read path applies the ambiguous-digest rule as a
+header-wide structure check (`validateReencryptDigestsStructure` in
+`ValidateHeaderWideStructure`), so a read is never stricter than
+cryptsetup's. `Metadata.ReencryptState` returns `ok == false` when no
+reencryption requirement is declared. The normal write path and unlock refuse
+a header that declares the requirement with `ErrUnsupportedRequirement`. The
+one writer that may write it is the key rotation of `(*Volume).Reencrypt` and
+`(*Volume).ResumeReencrypt` (`writeReencryptHeader` in
+`pkg/luks2/reencrypt.go`, through `EncodeMetadataIgnoringRequirements`).
 
 ### Segment member presence
 
@@ -150,7 +154,8 @@ answer for every table cryptsetup writes.
 `ReencryptInit(m, p)` returns a deep copy of the header with what
 `reencrypt_init` adds. The caller supplies the digest values in
 `ReencryptInitParams`: nothing here computes a digest or handles a key.
-Nothing writes the result yet.
+`(*Volume).Reencrypt` writes the result (`reencryptStart` in
+`pkg/luks2/reencrypt.go`).
 
 | Rule | Error | cryptsetup |
 |---|---|---|
@@ -176,9 +181,9 @@ fixture and checks that `ReencryptInit` rebuilds it byte for byte.
 | Error | Meaning |
 |---|---|
 | `ErrInvalidHeader` | A rule about the header as a whole failed (magic, checksum, structure, a member named twice) |
-| `ErrInvalidArgument` | `FormatParams.MetadataSize` is not a power of two from 16 KiB to 4 MiB |
+| `ErrInvalidArgument` | `FormatParams.MetadataSize` is neither zero nor a power of two from 16 KiB to 4 MiB (`validateMetadataSize`) |
 | `ErrNotLUKS2` | The device is LUKS1, not LUKS2 |
-| `ErrUnsupported` | The checksum algorithm field names anything but `sha256`; on unlock, more than one segment or a segment with an `integrity` member |
+| `ErrUnsupported` | The checksum algorithm field names anything but `sha256`; on unlock, a header with other than one segment, or a segment on dm-integrity that is not a supported combination for its volume key size; on reencryption, a mode other than `reencrypt`, a direction other than `forward`, a resilience other than `checksum`, `journal` or `none`, a data cipher other than `aes-xts-plain64` or `aes-cbc-essiv:sha256`, or a segment with integrity (`checkReencryptSupported`, `reencryptSideOf` in `pkg/luks2/reencrypt.go`) |
 | `ErrUnsupportedRequirement` | A write or unlock met a mandatory requirement this library does not implement |
 | `ErrPrimaryHeaderCurrent` | `RestorePrimaryHeader` would roll the volume back; use `ReplacePrimaryHeader` deliberately |
 | `ErrDeviceChanged` | Not returned by the header operations: a claim re-opens the locked descriptor itself, not the path, so a re-pointed path cannot reach it; the sentinel stays exported for `errors.Is` |
@@ -193,7 +198,7 @@ specific sentinels that were folded into them are listed in
 ## Configuration
 
 `FormatParams.MetadataSize` is the only header-shape knob: 16 KiB to 4 MiB,
-power of two. Everything else about the binary/JSON layout is fixed by the
+power of two; zero is 16 KiB. Everything else about the binary/JSON layout is fixed by the
 specification and not configurable.
 
 ## Persistence
