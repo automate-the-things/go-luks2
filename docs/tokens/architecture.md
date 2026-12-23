@@ -4,8 +4,12 @@
 > Conflicts with this document are defects. Fix them here first.
 
 A token is a JSON object in the header that records what opens a keyslot: a
-FIDO2 authenticator, a TPM, a recovery key. It holds no key material and is
-stored in the clear. A header has token slots 0–31, separate from keyslots.
+FIDO2 authenticator, a TPM, a recovery key. It is stored in the clear. The
+tokens this library writes itself (`systemd-recovery` and `systemd-fido2`)
+hold no key material. A token a caller supplies, through `AddToken`,
+`SetToken` or its own `KeyProvider`, is stored as given: the library does not
+check it for secrets, so the caller must keep them out.
+A header has token slots 0–31, separate from keyslots.
 This folder covers token structure and the `KeyProvider` interface that
 produces a credential from outside the process (a helper program, FIDO2).
 Recovery-key tokens are a type of token but are documented with the
