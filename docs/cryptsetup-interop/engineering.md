@@ -125,7 +125,10 @@ cryptsetup binary) and the `pkg/luks2` tests under
 integration image as a compose service with `test/tools/docker-run`'s
 privilege set): the rest of the matrix above, plus
 the metadata-lock state table, run against cryptsetup 2.7.5 and the host
-kernel in the integration container. The container's capability set
+kernel in the integration container. The interop run fails when
+`cryptsetup --version` is not `CryptsetupVersion`
+(`test/internal/harness/cryptsetupversion.go`), and a unit test holds this
+page and [architecture.md](architecture.md) to the same version. The container's capability set
 (`SYS_ADMIN`, `MKNOD`, `SETUID`/`SETGID`, the keyring/mount seccomp allowances,
 the dm/loop device-cgroup rules) is documented and pinned flag by flag in
 `test/tools/docker-run`'s `privileges` function; this folder does
