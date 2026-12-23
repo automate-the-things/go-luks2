@@ -289,7 +289,7 @@ that needs a seccomp profile allowing the keyring syscalls; see
 | `not a block device` | `<device>` is a file; attach a loop device first. |
 | `invalid keyslot`, `invalid LUKS header` | The header or a keyslot is malformed. The passphrase may be correct. |
 | `mapping is already active` | `<name>` is in use; close it or pick another. |
-| `keyring` | The keyring syscalls are blocked or unsupported, or the key quota is exhausted. The message ends with the remedy. |
+| `could not resolve the session keyring`, `could not search the session keyring`, `could not add the volume key to the session keyring` | The keyring syscalls are blocked or unsupported, or the key quota is exhausted; the text before `could not` names which. The message ends with the remedy. |
 | `may still be live` | The open failed and its cleanup did not finish; run `luks2 close <name>`. |
 
 ## close
