@@ -169,6 +169,70 @@ func TestWritePassReportsAWriteFailure(t *testing.T) {
 	}
 }
 
+// TestSanitizeStopsAtAFailedWriteAndSaysWhere: a write that fails part-way
+// through a pass ends Sanitize with ErrIO naming the pass and how far it got;
+// no later chunk is written and the read-back never starts.
+func TestSanitizeStopsAtAFailedWriteAndSaysWhere(t *testing.T) {
+	const size = 3 * chunk
+	path := writeFixture(t, size, 0xAA)
+
+	s := baseSys()
+	var claimedFile *os.File
+	s.openFile = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		f, err := os.OpenFile(name, flag, perm) // #nosec G304 -- under t.TempDir()
+		if err == nil && strings.HasPrefix(name, "/proc/self/fd/") && flag&unix.O_EXCL != 0 {
+			claimedFile = f
+		}
+		return f, err
+	}
+
+	var after []Progress
+	failed := false
+	p := Params{
+		Patterns: []Pattern{Ones, Zeros},
+		Verify:   VerifyAlways,
+		Progress: func(pr Progress) {
+			if failed {
+				after = append(after, pr)
+				return
+			}
+			if pr.Pass == 2 && !pr.Verifying && pr.Written == chunk {
+				// The next chunk's write goes to a closed descriptor.
+				_ = claimedFile.Close()
+				failed = true
+			}
+		},
+	}
+
+	err := sanitize(context.Background(), path, p, s)
+	var e *Error
+	if !errors.As(err, &e) || !errors.Is(err, errs.ErrIO) {
+		t.Fatalf("Sanitize whose write fails = %v, want an ErrIO *Error", err)
+	}
+	if !failed {
+		t.Fatal("precondition: the write was never made to fail")
+	}
+	for _, want := range []string{"pass 2 of 2", fmt.Sprintf("%d of %d bytes written", chunk, size), path} {
+		if !strings.Contains(e.Detail, want) {
+			t.Errorf("Detail = %q, want it to name %q", e.Detail, want)
+		}
+	}
+	if len(after) != 0 {
+		t.Errorf("Progress after the failed write: %+v, want none (no write, no verification)", after)
+	}
+
+	got, err := os.ReadFile(path) // #nosec G304 -- under t.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got[:chunk], make([]byte, chunk)) {
+		t.Error("the first chunk does not hold pass 2's zeros")
+	}
+	if !bytes.Equal(got[chunk:], bytes.Repeat([]byte{0xFF}, size-chunk)) {
+		t.Error("a chunk after the failed write does not hold pass 1's bytes")
+	}
+}
+
 // recordingFile is a passFile that logs every write and sync in order.
 type recordingFile struct {
 	events  []string
