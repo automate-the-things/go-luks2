@@ -54,8 +54,10 @@ with `FormatParams.Integrity` (or `luks2 create --integrity`) as
 `hmac(sha256)` (256- and 512-bit cipher keys), `hmac(sha512)` or `aead` with
 `aes-gcm-random` opens in cryptsetup with the same `dmsetup table` lines,
 cryptsetup reads back what go-luks2 wrote and every other sector, and a byte
-flipped on the medium reads back as an I/O error through cryptsetup's mapping
-and through go-luks2's own (`TestCompatOurIntegrityVolumeOpensInCryptsetup`). A
+flipped on the medium, in the data or in the tag area, reads back as an I/O
+error through cryptsetup's mapping and through go-luks2's own; a sector whose
+tag is in another tag sector still reads
+(`TestCompatOurIntegrityVolumeOpensInCryptsetup`). A
 replayed older copy of data and tags is not detected
 (`TestCompatIntegrityReplayIsNotDetected`). `aead` with `aes-gcm-random` is
 refused in FIPS 140-3 mode (`internal/integrity/integrity.go`). The
