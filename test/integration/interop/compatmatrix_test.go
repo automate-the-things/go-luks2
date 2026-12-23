@@ -1505,8 +1505,8 @@ func TestCompatCryptsetupsMaximumKeyslotsAndCostsAreNotRefused(t *testing.T) {
 		loop, matrixKeyFile(t, []byte(matrixNew)))...); ok {
 		t.Fatal("cryptsetup added a 33rd keyslot")
 	}
-	if err := AddKey(loop, []byte(matrixPassphrase), []byte(matrixNew), matrixAddKeyOptions); err == nil {
-		t.Fatal("AddKey added a 33rd keyslot")
+	if err := AddKey(loop, []byte(matrixPassphrase), []byte(matrixNew), matrixAddKeyOptions); !errors.Is(err, luks2.ErrNoSpace) {
+		t.Fatalf("AddKey of a 33rd keyslot = %v, want ErrNoSpace", err)
 	}
 	if deviceDigest(t, loop, 16<<20) != before {
 		t.Fatal("a refused 33rd keyslot changed the header")
