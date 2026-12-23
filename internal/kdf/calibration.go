@@ -76,9 +76,6 @@ func (d Deriver) CalibrateWithTimer(ctx context.Context, hashAlgo string, keySiz
 	return CalibratePBKDF2(ctx, hashFunc, hashAlgo, keySize, targetMs, ProbeFloor, ProbeCeiling, timer)
 }
 
-// CalibratePBKDF2 is the calibration loop itself, with every seam (the probe
-// floor/ceiling and the timer) given explicitly so a test can bound or
-// replace them without running real derivations.
 // CheckIterTimeTarget refuses an iteration-time budget outside
 // 1..MaxPBKDF2IterTimeMs with a *CalibrationError, before any probe runs.
 func CheckIterTimeTarget(hashAlgo string, targetMs int) error {
@@ -92,6 +89,9 @@ func CheckIterTimeTarget(hashAlgo string, targetMs int) error {
 	return nil
 }
 
+// CalibratePBKDF2 is the calibration loop itself, with every seam (the probe
+// floor/ceiling and the timer) given explicitly so a test can bound or
+// replace them without running real derivations.
 func CalibratePBKDF2(ctx context.Context, hashFunc func() hash.Hash, hashAlgo string, keySize, targetMs int, probeFloor time.Duration, probeCeiling int, timer Timer) (int, error) {
 	if err := CheckIterTimeTarget(hashAlgo, targetMs); err != nil {
 		return 0, err
