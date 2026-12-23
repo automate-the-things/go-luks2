@@ -83,6 +83,12 @@ This page covers the parameter model, formatting and the trust boundaries.
   `ErrFIPSNotApproved` at format and at unlock: random-IV AES-GCM under one
   key across every sector of a disk exceeds the SP 800-38D invocation bound.
   The two HMAC combinations are admitted.
+- **Caller parameters.** The segment cipher and the integrity type are
+  chosen by the caller (`FormatParams.Integrity` with the cipher,
+  `luks2 create --integrity`) among the table's entries, and recorded in the
+  header as cryptsetup records them; the default is `aes-xts-plain64` with
+  `hmac(sha256)`. Selection follows the cryptographic agility contract
+  (go-xkms `docs/crypto-agility/engineering.md`).
 - **The kernel.** Tags are computed and checked by dm-crypt and dm-integrity
   in the kernel. This library writes no tag itself; it builds the tables
   cryptsetup builds and reads the superblock the kernel wrote.
