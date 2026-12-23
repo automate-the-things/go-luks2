@@ -126,7 +126,9 @@ func (p KDFParams) validateWith(fipsMode func() fips.Mode) error {
 		return &errs.Error{Kind: ErrUnsupported, Detail: string(p.Type)}
 	}
 	if p.Iterations < 0 {
-		return &errs.Error{Kind: ErrKeyslotNotFound, Detail: "KDFParams: Iterations is negative"}
+		// Zero asks for calibration, so the smallest count Validate can
+		// accept here is 0; the hash-dependent floor applies at creation.
+		return &KDFCostError{Param: "pbkdf2 iterations", Value: p.Iterations, Min: 0, Max: header.MaxKDFIterations}
 	}
 
 	argon2CostGiven := p.Time != 0 || p.MemoryKiB != 0 || p.Parallel != 0
