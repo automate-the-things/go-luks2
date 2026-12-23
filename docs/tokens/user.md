@@ -13,8 +13,9 @@ sudo luks2 token list /srv/data.luks
 ```
 
 Each row names a keyslot's credential source (a recovery key, a FIDO2
-authenticator, a TPM policy written by another tool). This does not reveal
-any secret: tokens hold no key material.
+authenticator, a TPM policy written by another tool). The list does not print
+a token's contents. The tokens luks2 writes itself hold no key material; a
+token you import is stored as given, so check a file from another tool first.
 
 ## Back up and restore a token
 
