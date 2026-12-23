@@ -588,8 +588,13 @@ func TestKDFParamsValidateRejectsANegativeCostParameter(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := tt.p.Validate(); err == nil {
-				t.Error("Validate() = nil, want an error for a negative cost parameter")
+			err := tt.p.Validate()
+			if !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("Validate() = %v, want ErrInvalidArgument for a negative cost parameter", err)
+			}
+			var costErr *KDFCostError
+			if !errors.As(err, &costErr) {
+				t.Fatalf("Validate() = %v, want a *KDFCostError naming the refused cost", err)
 			}
 		})
 	}
