@@ -226,8 +226,9 @@ Two details that would otherwise enroll a credential that never opens:
 
 - `-h` is passed when the credential is created as well as when it is used;
   without it the credential has no hmac-secret.
-- `fido2-assert -G -h` prints the secret on line 5 for a non-resident
-  credential. The re-encoded secret must also be 44 base64 characters (the
+- The secret is read from line 5 of `fido2-assert -G -h` output for a
+  non-resident credential. That line number is not confirmed against
+  hardware, so the re-encoded secret must also be 44 base64 characters (the
   length for 32 bytes), which refuses most shifted lines.
 
 ## Error semantics
