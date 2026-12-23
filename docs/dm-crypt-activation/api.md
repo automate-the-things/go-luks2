@@ -1,6 +1,6 @@
 # dm-crypt activation — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. go-luks2 is an embedded Go
@@ -17,7 +17,7 @@ library; it has no REST, gRPC, QUIC, MCP or Unix-socket transport.
 | A live mapping's identity | `dmcrypt.Mapping{Name, UUID string; Major, Minor uint32}` |
 | The longest mapping name | `dmcrypt.MaxNameLength` (127) |
 | Inspect a failure | `*dmcrypt.Error` (alias of the module error shape); keyring failures are `*dmcrypt.KeyringError`, see [kernel-keyring/api.md](../kernel-keyring/api.md) |
-| Match a failure | `errors.Is` against `dmcrypt.ErrInvalidName`, `ErrActive`, `ErrNotActive`, `ErrBusy`, `ErrStillLive`, `ErrNodeUnverified`, `ErrDeviceChanged`, `ErrPermissionDenied`, `ErrIntegerOverflow`, and the keyring sentinels named in [kernel-keyring/api.md](../kernel-keyring/api.md) |
+| Match a failure | `errors.Is` against `dmcrypt.ErrInvalidName`, `ErrActive`, `ErrNotActive`, `ErrBusy`, `ErrStillLive`, `ErrNodeUnverified`, `ErrDeviceChanged`, `ErrPermissionDenied`, `ErrIntegerOverflow`, the keyring sentinels named in [kernel-keyring/api.md](../kernel-keyring/api.md), and the shared `luks2` kinds listed in [engineering.md](engineering.md#error-semantics) |
 
 No request/response schema, status code mapping or `scp` permission applies.
 The signatures, invariants and error table are in
