@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -225,6 +226,84 @@ func mountedType(t *testing.T, mountPoint string) string {
 		}
 	}
 	return ""
+}
+
+// mountOptions returns the per-mount options of mountPoint: field 6 of its /proc/self/mountinfo line.
+func mountOptions(t *testing.T, mountPoint string) []string {
+	t.Helper()
+	data, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 6 && unescapeMountField(fields[4]) == mountPoint {
+			return strings.Split(fields[5], ",")
+		}
+	}
+	t.Fatalf("%s is not in /proc/self/mountinfo", mountPoint)
+	return nil
+}
+
+// TestMountReadOnly: MS_RDONLY reaches the kernel, which then refuses a write.
+func TestMountReadOnly(t *testing.T) {
+	requireRoot(t)
+
+	volumePath := filepath.Join(t.TempDir(), "readonly.img")
+	if err := os.WriteFile(volumePath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(volumePath, 64<<20); err != nil {
+		t.Fatal(err)
+	}
+	passphrase := []byte("mount-read-only")
+	if err := formatForTest(volumePath, passphrase); err != nil {
+		t.Fatalf("Format: %v", err)
+	}
+	loopDev, err := harness.SetupLoopDevice(volumePath)
+	if err != nil {
+		t.Fatalf("SetupLoopDevice: %v", err)
+	}
+	defer func() {
+		if err := harness.DetachLoopDevice(loopDev); err != nil {
+			t.Errorf("DetachLoopDevice: %v", err)
+		}
+	}()
+
+	volumeName := runVolume(t, "mount-readonly")
+	defer releaseVolume(t, volumeName)
+	if err := Unlock(loopDev, passphrase, volumeName); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	if err := harness.MakeFilesystem(volumeName, "ext4", ""); err != nil {
+		t.Fatalf("MakeFilesystem: %v", err)
+	}
+	source, err := GetMappedDevicePath(volumeName)
+	if err != nil {
+		t.Fatalf("GetMappedDevicePath: %v", err)
+	}
+
+	mountPoint := t.TempDir()
+	if err := filesystem.Mount(t.Context(), filesystem.MountParams{
+		Source: source,
+		Target: mountPoint,
+		Type:   filesystem.Ext4,
+		Flags:  syscall.MS_RDONLY,
+	}); err != nil {
+		t.Fatalf("Mount: %v", err)
+	}
+	defer func() {
+		if err := harness.Unmount(mountPoint, 0); err != nil {
+			t.Errorf("Unmount: %v", err)
+		}
+	}()
+
+	if options := mountOptions(t, mountPoint); !slices.Contains(options, "ro") {
+		t.Errorf("the kernel holds options %q for a read-only mount, want ro", options)
+	}
+	if err := os.WriteFile(filepath.Join(mountPoint, "file"), nil, 0o600); !errors.Is(err, syscall.EROFS) {
+		t.Errorf("creating a file on a read-only mount = %v, want EROFS", err)
+	}
 }
 
 // TestIsMappingMountedSeesAMountedMapping: IsMappingMounted resolves the mapping itself.
