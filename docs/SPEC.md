@@ -9,12 +9,11 @@ SPEC.md.
 
 ## Purpose
 
-go-luks2 is a pure Go library and command-line tool for LUKS2 disk encryption.
-It formats, unlocks and manages volumes in process, without the cryptsetup
-binary, and interoperates with cryptsetup in both directions. It is a Layer 0
-library: go-xkms consumes it, and go-trusted-platform reaches it through
-go-quicbaas's re-export. It embeds one portfolio project, go-enclave, for
-locked-memory key custody.
+go-luks2 is a pure Go library and command-line tool for LUKS2 disk encryption:
+it formats, unlocks and manages volumes in process, without the cryptsetup
+binary, and interoperates with cryptsetup both ways. A Layer 0 library, it is
+consumed by go-xkms and, through go-quicbaas's re-export, go-trusted-platform;
+it embeds one portfolio project, go-enclave, for locked-memory key custody.
 
 ## Boundaries
 
