@@ -9,7 +9,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
@@ -33,11 +36,11 @@ func TestDetachDeviceReportsAClearFailure(t *testing.T) {
 	ours := backingIdentity{dev: 1, ino: 2, known: true}
 	cleared := 0
 	s := detachSys(t, func(*os.File) (uint64, uint64, error) { return 1, 2, nil }, &cleared)
-	s.clearFD = func(*os.File) error { return errors.New("ioctl refused") }
+	s.clearFD = func(*os.File) error { return unix.EBUSY }
 
 	_, err := detachDevice(context.Background(), "/dev/loop0", ours, s, reader(attachedTo("/img")))
-	if !errors.Is(err, errs.ErrIO) {
-		t.Errorf("detachDevice() = %v, want errors.Is(_, ErrIO)", err)
+	if !errors.Is(err, errs.ErrIO) || !errors.Is(err, unix.EBUSY) || !strings.Contains(err.Error(), "LOOP_CLR_FD") {
+		t.Errorf("detachDevice() = %v, want an ErrIO wrapping EBUSY and naming LOOP_CLR_FD", err)
 	}
 }
 
@@ -49,8 +52,8 @@ func TestDetachDeviceReportsAFailedCloseAlongsideTheWait(t *testing.T) {
 	s.clearFD = func(f *os.File) error { return f.Close() }
 
 	state, err := detachDevice(context.Background(), "/dev/loop0", ours, s, reader(attachedTo("/img"), loopState{}))
-	if !errors.Is(err, errs.ErrIO) {
-		t.Fatalf("detachDevice() = %v, want errors.Is(_, ErrIO) for the failed close", err)
+	if !errors.Is(err, errs.ErrIO) || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("detachDevice() = %v, want an ErrIO wrapping the failed close", err)
 	}
 	if state != Released {
 		t.Errorf("state = %v, want Released: the wait still observed the release", state)
@@ -59,11 +62,11 @@ func TestDetachDeviceReportsAFailedCloseAlongsideTheWait(t *testing.T) {
 
 func TestCheckBackingIdentityReportsAnIdentifyFailure(t *testing.T) {
 	s := defaultSys()
-	s.fdBackingIdentity = func(*os.File) (uint64, uint64, error) { return 0, 0, errors.New("ioctl failed") }
+	s.fdBackingIdentity = func(*os.File) (uint64, uint64, error) { return 0, 0, unix.EIO }
 
 	err := checkBackingIdentity("/dev/loop0", nil, backingIdentity{known: true}, s)
-	if !errors.Is(err, errs.ErrIO) || errors.Is(err, ErrDeviceReassigned) {
-		t.Errorf("checkBackingIdentity() = %v, want a plain ErrIO", err)
+	if !errors.Is(err, errs.ErrIO) || !errors.Is(err, unix.EIO) || errors.Is(err, ErrDeviceReassigned) {
+		t.Errorf("checkBackingIdentity() = %v, want an ErrIO wrapping EIO, not ErrDeviceReassigned", err)
 	}
 }
 
@@ -84,8 +87,8 @@ func TestFindLoopDeviceInReportsAnUnreadableSysBlockRoot(t *testing.T) {
 
 func TestFindPropagatesASearchFailure(t *testing.T) {
 	s := defaultSys()
-	if _, err := find(context.Background(), filepath.Join(t.TempDir(), "absent.img"), s); !errors.Is(err, errs.ErrIO) {
-		t.Errorf("find() = %v, want errors.Is(_, ErrIO)", err)
+	if _, err := find(context.Background(), filepath.Join(t.TempDir(), "absent.img"), s); !errors.Is(err, errs.ErrIO) || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("find() = %v, want an ErrIO wrapping ErrNotExist", err)
 	}
 }
 
@@ -99,10 +102,10 @@ func TestLookupReportsAnUnidentifiableBackingFile(t *testing.T) {
 	}
 	s := defaultSys()
 	s.sysBlockRoot = root
-	s.loopBackingIdentity = func(string) (uint64, uint64, error) { return 0, 0, errors.New("ioctl failed") }
+	s.loopBackingIdentity = func(string) (uint64, uint64, error) { return 0, 0, unix.EIO }
 
-	if _, err := lookup(context.Background(), "/dev/loop0", s); !errors.Is(err, errs.ErrIO) {
-		t.Errorf("lookup() = %v, want errors.Is(_, ErrIO)", err)
+	if _, err := lookup(context.Background(), "/dev/loop0", s); !errors.Is(err, errs.ErrIO) || !errors.Is(err, unix.EIO) {
+		t.Errorf("lookup() = %v, want an ErrIO wrapping EIO", err)
 	}
 }
 

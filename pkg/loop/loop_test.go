@@ -239,8 +239,8 @@ func TestAttachGivesUpAfterItsAttempts(t *testing.T) {
 	s, calls := attachSys(t, busy...)
 
 	_, err := attach(context.Background(), backingImage(t), s)
-	if !errors.Is(err, unix.EBUSY) {
-		t.Fatalf("attach() error = %v, want EBUSY once every attempt is busy", err)
+	if !errors.Is(err, errs.ErrIO) || !errors.Is(err, unix.EBUSY) {
+		t.Fatalf("attach() error = %v, want an ErrIO wrapping EBUSY once every attempt is busy", err)
 	}
 	if *calls != loopAttachAttempts {
 		t.Errorf("LOOP_SET_FD sent %d times, want %d", *calls, loopAttachAttempts)
@@ -253,8 +253,8 @@ func TestAttachDoesNotRetryAnotherFailure(t *testing.T) {
 	s, calls := attachSys(t, unix.EINVAL)
 
 	_, err := attach(context.Background(), backingImage(t), s)
-	if !errors.Is(err, unix.EINVAL) {
-		t.Fatalf("attach() error = %v, want EINVAL", err)
+	if !errors.Is(err, errs.ErrIO) || !errors.Is(err, unix.EINVAL) {
+		t.Fatalf("attach() error = %v, want an ErrIO wrapping EINVAL", err)
 	}
 	if *calls != 1 {
 		t.Errorf("LOOP_SET_FD sent %d times, want 1", *calls)
@@ -268,8 +268,30 @@ func TestAttachReportsAFailedGetFree(t *testing.T) {
 	s.getFree = func(*os.File) (uintptr, error) { return 0, unix.ENOSPC }
 
 	_, err := attach(context.Background(), backingImage(t), s)
-	if !errors.Is(err, errs.ErrIO) || !strings.Contains(err.Error(), "LOOP_CTL_GET_FREE") {
-		t.Fatalf("attach() error = %v, want an ErrIO naming LOOP_CTL_GET_FREE", err)
+	if !errors.Is(err, errs.ErrIO) || !errors.Is(err, unix.ENOSPC) || !strings.Contains(err.Error(), "LOOP_CTL_GET_FREE") {
+		t.Fatalf("attach() error = %v, want an ErrIO wrapping ENOSPC and naming LOOP_CTL_GET_FREE", err)
+	}
+	if *calls != 0 {
+		t.Errorf("LOOP_SET_FD sent %d times without a device, want 0", *calls)
+	}
+}
+
+// TestAttachDoesNotRetryABusyGetFree: only a LOOP_SET_FD race is retried, so
+// EBUSY from LOOP_CTL_GET_FREE is returned after one call, cause included.
+func TestAttachDoesNotRetryABusyGetFree(t *testing.T) {
+	s, calls := attachSys(t)
+	getFreeCalls := 0
+	s.getFree = func(*os.File) (uintptr, error) {
+		getFreeCalls++
+		return 0, unix.EBUSY
+	}
+
+	_, err := attach(context.Background(), backingImage(t), s)
+	if !errors.Is(err, errs.ErrIO) || !errors.Is(err, unix.EBUSY) || !strings.Contains(err.Error(), "LOOP_CTL_GET_FREE") {
+		t.Fatalf("attach() error = %v, want an ErrIO wrapping EBUSY and naming LOOP_CTL_GET_FREE", err)
+	}
+	if getFreeCalls != 1 {
+		t.Errorf("LOOP_CTL_GET_FREE sent %d times, want 1", getFreeCalls)
 	}
 	if *calls != 0 {
 		t.Errorf("LOOP_SET_FD sent %d times without a device, want 0", *calls)
