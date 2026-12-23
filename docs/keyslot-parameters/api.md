@@ -26,7 +26,8 @@ call that writes a new keyslot, as cryptsetup's `--keyslot-cipher` and
 - The accepted specs are the five `areacipher.Parse` reads:
   `aes-xts-plain64`, `aes-xts-plain`, `aes-cbc-essiv:sha256`,
   `aes-cbc-plain64`, `aes-cbc-plain`.
-- `FormatParams.Validate` applies the same checks. Every refusal happens
+- `FormatParams.Validate` applies the same checks, except when `Integrity` is
+  set; `Format` then makes them. Every refusal happens
   before the device is written.
 
 | Refusal | Error |
