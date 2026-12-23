@@ -94,6 +94,21 @@ func TestFIPSPolicyClassifiesWhatItRefuses(t *testing.T) {
 			keyslots: []NonApprovedKDF{{ID: 0, Type: kdfTypeArgon2id}},
 		},
 		{
+			// Only the keyslot's PBKDF2 hash is SHA-1: its anti-forensic
+			// hash and the digest keep the approved hash Format chose, so the import is owed for
+			// the KDF alone and no digest is listed.
+			name: "pbkdf2-sha1 keyslot",
+			build: func(t *testing.T, device string) {
+				writeFixture(t, device, func(m *header.Metadata) {
+					if af, d := m.Keyslots["0"].AF.Hash, m.Digests["0"].Hash; af == "sha1" || d == "sha1" {
+						t.Fatalf("precondition: AF hash %q and digest hash %q, want neither SHA-1", af, d)
+					}
+					m.Keyslots["0"].KDF.Hash = "sha1"
+				})
+			},
+			keyslots: []NonApprovedKDF{{ID: 0, Type: kdfTypePBKDF2, Hash: "sha1"}},
+		},
+		{
 			name:    "pbkdf2-sha1 digest",
 			build:   func(t *testing.T, device string) { writeFixture(t, device, sha1Digest) },
 			digests: []NonApprovedKDF{{ID: 0, Type: kdfTypePBKDF2, Hash: "sha1"}},
