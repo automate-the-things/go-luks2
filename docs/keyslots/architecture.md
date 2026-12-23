@@ -14,10 +14,9 @@ This folder covers keyslot structure, unlock order, cost inheritance and
 removal. The credential that fills a keyslot is covered per kind: a plain
 passphrase here, a generated credential in [recovery-keys](../recovery-keys/architecture.md),
 and a helper- or hardware-backed one in [tokens](../tokens/architecture.md).
-AES-XTS/CBC encryption of the keyslot area and the anti-forensic split are
-[volumes/architecture.md#kernel-keyring](../volumes/architecture.md)'s sibling
-topic, [volumes/encryption](../volumes/engineering.md); the header's byte
-layout is [header](../header/architecture.md).
+The keyslot area cipher (AES-XTS or AES-CBC) is `internal/areacipher` and the
+anti-forensic split is `internal/af`; the header's byte layout is
+[header](../header/architecture.md).
 
 ## The problem and the shape chosen
 
@@ -82,7 +81,7 @@ policy around it (cost inheritance, removal guards).
 
 The keyslot is a value the caller reads (`KeyslotInfo`, via
 `(*Header).Keyslots()`) and a params struct it writes (`KeyslotParams{Slot,
-Priority, KDF}`, via `(*Volume).AddKeyslot`/`ChangeKeyslot`); see
+Priority, KDF, KeyslotCipher, KeyslotKeySize}`, via `(*Volume).AddKeyslot`/`ChangeKeyslot`); see
 [engineering.md](engineering.md#exported-surface).
 
 ## Data flow: unlock order
