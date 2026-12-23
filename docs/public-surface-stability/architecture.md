@@ -161,7 +161,9 @@ Each guard fails the build on an incompatible change.
   header with the sidecar (identity, sequence id, keyslots, digests,
   segments, token types and the whole JSON metadata) and unlocks both
   keyslots, which verifies the recovered volume key against the digest.
-  Covered: `v1.0.3-rc.1` and `v1.0.3-alpha`.
+  Covered: `v1.0.8-alpha` (the upgrade baseline), `v1.0.3-rc.1` and
+  `v1.0.3-alpha`. One image per kept release: the alphas between
+  `v1.0.3-rc.1` and `v1.0.8-alpha` are not covered.
 - **The upgrade from the previous release.** `TestUpgradeFromPreviousRelease`
   takes the newest image (the first entry of `releaseImages`), rewrites it
   with the current code (`AddKeyslot`, then `SetToken`), reopens it and
@@ -178,5 +180,6 @@ Each guard fails the build on an incompatible change.
   worktree only. Then put the tag first in `releaseImages`
   (`pkg/luks2/releaseimage_test.go`) and commit the two files. A release whose
   image cannot be written keeps its entry with `skip` set to the reason.
-  The current two images were written from their release preparation commits
-  (`source_rev` in each sidecar), as the tags were not in the clone.
+  The two `v1.0.3` images were written from their release preparation
+  commits, as the tags were not in the clone; the `v1.0.8-alpha` image was
+  written from the commit its tag points at (`source_rev` in each sidecar).
