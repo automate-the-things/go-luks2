@@ -174,10 +174,14 @@ dm-integrity superblock and zero the data area.
   compares both `dmsetup table` lines with cryptsetup's own open.
 - `errorshape_test.go` pins that `Error` is the module error shape and that
   the sentinels carry the package prefix.
-- `activate_integration_test.go` runs against the real kernel and needs root;
-  `make integration-test` runs it in the devcontainer.
-  `make integration-test-dmcrypt` runs the `test/integration/dmcrypt` suite
-  there, and `make integration-test-cli` drives `luks2 open` and `luks2 close` end to
+- The real-kernel tests need root and live in `test/integration/dmcrypt`.
+  `TestTheActiveTableNamesTheKeyByItsLogonReference` reads the live table
+  and requires the key field to be the `:64:logon:` keyring reference, with
+  no key bytes. `TestAFailedTableLoadRollsBackTheMappingAndTheKey` holds the
+  backing device open exclusively so the table load fails after the create,
+  and requires the mapping, its `/dev/mapper` node and the keyring entry to
+  be gone;
+  `make integration-test-dmcrypt` runs that suite in the devcontainer, and `make integration-test-cli` drives `luks2 open` and `luks2 close` end to
   end. A container needs the keyring seccomp profile.
 - Fault injection never relies on permission bits (CI runs as root).
 

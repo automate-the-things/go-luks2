@@ -8,11 +8,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"go/build/constraint"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -688,6 +690,227 @@ func TestPerPackageQuartetCoversEveryCurrentPackage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// shardProbeTarget prints the three integration shard variables, read
+// through the real Makefile with a second -f as probeTarget does.
+const shardProbeTarget = `
+makefile-shard-probe:
+	@echo 'SHARD1=$(COVERAGE_INTEGRATION_SHARD1)'
+	@echo 'SHARD2=$(COVERAGE_INTEGRATION_SHARD2)'
+	@echo 'SHARD3=$(COVERAGE_INTEGRATION_SHARD3)'
+`
+
+// integrationShards returns each shard's entries, keyed by shard name.
+func integrationShards(t *testing.T) map[string][]string {
+	t.Helper()
+	probeFile := filepath.Join(t.TempDir(), "shard-probe.mk")
+	if err := os.WriteFile(probeFile, []byte(shardProbeTarget), 0o600); err != nil {
+		t.Fatalf("writing the shard probe makefile: %v", err)
+	}
+	stdout, _ := runMake(t, environ([]string{"SHARD"}, nil), "-s", "-f", "Makefile", "-f", probeFile, "makefile-shard-probe")
+	shards := map[string][]string{}
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			t.Fatalf("unexpected shard probe output line %q in:\n%s", line, stdout)
+		}
+		shards[k] = strings.Fields(v)
+	}
+	for _, k := range []string{"SHARD1", "SHARD2", "SHARD3"} {
+		if len(shards[k]) == 0 {
+			t.Fatalf("COVERAGE_INTEGRATION_%s is empty or missing in:\n%s", k, stdout)
+		}
+	}
+	return shards
+}
+
+// buildTagSet are the tags taken as satisfied, besides integration, when a
+// build constraint is evaluated: the integration container is linux.
+var buildTagSet = map[string]bool{"linux": true, "unix": true, "gc": true, "amd64": true, "arm64": true}
+
+// integrationOnly reports whether a Go source's build constraint holds
+// with the integration tag and does not hold without it.
+func integrationOnly(src []byte) (bool, error) {
+	for _, line := range strings.Split(string(src), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if !constraint.IsGoBuild(line) {
+			continue
+		}
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			return false, err
+		}
+		eval := func(integration bool) bool {
+			return expr.Eval(func(tag string) bool {
+				if tag == "integration" {
+					return integration
+				}
+				return buildTagSet[tag] || strings.HasPrefix(tag, "go1.")
+			})
+		}
+		return eval(true) && !eval(false), nil
+	}
+	return false, nil
+}
+
+// integrationTestPackages walks the repository and returns, as ./-relative
+// directories, every package with a test file that builds only under the
+// integration tag.
+func integrationTestPackages(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	pkgs := map[string]bool{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if path != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") ||
+				name == "testdata" || name == "vendor") {
+				return filepath.SkipDir
+			}
+			if path != root {
+				if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+					return filepath.SkipDir // a nested module is not this module's package
+				}
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		src, err := os.ReadFile(path) //nolint:gosec // path is under the repository root
+		if err != nil {
+			return err
+		}
+		only, err := integrationOnly(src)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if only {
+			rel, err := filepath.Rel(root, filepath.Dir(path))
+			if err != nil {
+				return err
+			}
+			pkgs["./"+filepath.ToSlash(rel)] = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking the repository for integration-tagged tests: %v", err)
+	}
+	return pkgs
+}
+
+// shardEntryMatches reports whether a shard entry names pkg, expanding /...
+func shardEntryMatches(entry, pkg string) bool {
+	if base, ok := strings.CutSuffix(entry, "/..."); ok {
+		return pkg == base || strings.HasPrefix(pkg, base+"/")
+	}
+	return pkg == entry
+}
+
+// TestEveryIntegrationPackageIsInExactlyOneShard holds the integration
+// shards to the tree: a package with an integration-tagged test file in no
+// shard never runs in CI, one in two runs twice, and a shard entry naming
+// no such package is stale.
+func TestEveryIntegrationPackageIsInExactlyOneShard(t *testing.T) {
+	shards := integrationShards(t)
+	pkgs := integrationTestPackages(t, repoRoot(t))
+	if len(pkgs) == 0 {
+		t.Fatal("the walk found no package with an integration-tagged test file")
+	}
+	names := make([]string, 0, len(shards))
+	for k := range shards {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	sortedPkgs := make([]string, 0, len(pkgs))
+	for p := range pkgs {
+		sortedPkgs = append(sortedPkgs, p)
+	}
+	sort.Strings(sortedPkgs)
+	for _, p := range sortedPkgs {
+		var in []string
+		for _, k := range names {
+			for _, e := range shards[k] {
+				if shardEntryMatches(e, p) {
+					in = append(in, k)
+					break
+				}
+			}
+		}
+		switch len(in) {
+		case 0:
+			t.Errorf("%s has an integration-tagged test file but is in no COVERAGE_INTEGRATION_SHARD; CI never runs it", p)
+		case 1:
+		default:
+			t.Errorf("%s is in more than one integration shard: %s", p, strings.Join(in, ", "))
+		}
+	}
+	for _, k := range names {
+		for _, e := range shards[k] {
+			matched := false
+			for _, p := range sortedPkgs {
+				if shardEntryMatches(e, p) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				t.Errorf("COVERAGE_INTEGRATION_%s entry %s matches no package with an integration-tagged test file", k, e)
+			}
+		}
+	}
+}
+
+// TestIntegrationOnlyReadsTheBuildConstraint pins the constraint rule the
+// shard check uses: !integration and untagged files do not count.
+func TestIntegrationOnlyReadsTheBuildConstraint(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		want bool
+	}{
+		{"//go:build integration\n\npackage x\n", true},
+		{"//go:build integration && linux\n\npackage x\n", true},
+		{"//go:build !integration\n\npackage x\n", false},
+		{"//go:build linux\n\npackage x\n", false},
+		{"package x\n\n//go:build integration\n", false},
+		{"// Copyright\n\npackage x\n", false},
+	} {
+		got, err := integrationOnly([]byte(tc.src))
+		if err != nil {
+			t.Fatalf("integrationOnly(%q): %v", tc.src, err)
+		}
+		if got != tc.want {
+			t.Errorf("integrationOnly(%q) = %v, want %v", tc.src, got, tc.want)
+		}
+	}
+	if _, err := integrationOnly([]byte("//go:build integration &&\n\npackage x\n")); err == nil {
+		t.Error("integrationOnly accepted a malformed constraint")
+	}
+}
+
+// TestShardEntryMatchesExpandsTheEllipsis pins the /... expansion.
+func TestShardEntryMatchesExpandsTheEllipsis(t *testing.T) {
+	for _, tc := range []struct {
+		entry, pkg string
+		want       bool
+	}{
+		{"./pkg/luks2", "./pkg/luks2", true},
+		{"./pkg/luks2", "./pkg/luks2/x", false},
+		{"./test/integration/dmcrypt/...", "./test/integration/dmcrypt", true},
+		{"./test/integration/dmcrypt/...", "./test/integration/dmcrypt/sub", true},
+		{"./test/integration/dm/...", "./test/integration/dmcrypt", false},
+	} {
+		if got := shardEntryMatches(tc.entry, tc.pkg); got != tc.want {
+			t.Errorf("shardEntryMatches(%q, %q) = %v, want %v", tc.entry, tc.pkg, got, tc.want)
+		}
 	}
 }
 
