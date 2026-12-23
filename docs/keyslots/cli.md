@@ -6,7 +6,7 @@
 ```
 luks2 keyslots  <device>
 luks2 testkey   [--key-file <path>] <device>
-luks2 addkey    [--key-file <path>] [--new-key-file <path>] [--slot <n>] [KDF options] <device>
+luks2 addkey    [--key-file <path>] [--new-key-file <path>] [--slot <n>] [KDF options] [keyslot cipher options] <device>
 luks2 changekey [--key-file <path>] [--new-key-file <path>] [KDF options] <device> <slot>
 luks2 removekey [--key-file <path>] <device> <slot>
 luks2 killslot  [--key-file <path>] <device> <slot>
@@ -89,7 +89,8 @@ It prints `Passphrase added.` but not the slot it used; run `luks2 keyslots`.
 Replaces the passphrase in `<slot>` in place. The old passphrase must be the
 one in that slot. With no KDF option the slot keeps its KDF type and Argon2
 cost; a PBKDF2-SHA1 slot is rewritten as PBKDF2-SHA256. The same KDF options as
-`addkey` set a new cost instead. The slot keeps its area cipher and priority;
+`addkey` set a new cost instead. The slot keeps its priority and its AES-XTS area cipher; an AES-CBC area is
+rewritten as `aes-xts-plain64`;
 `changekey` takes no `--keyslot-cipher` or `--keyslot-key-size`. It prints
 `Keyslot <n> now holds the new passphrase.`
 
