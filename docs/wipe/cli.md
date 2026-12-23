@@ -45,7 +45,7 @@ lock cannot redirect the wipe.
 ## Header-only (default)
 
 ```bash
-sudo luks2 wipe /dev/sdb1
+sudo luks2 wipe /dev/sdXN
 ```
 
 Zeroes both header copies and the whole keyslots area, plus every keyslot area
@@ -88,9 +88,9 @@ that differs fails with the offset of the first differing byte (exit 1).
 A `--trim` that the device refuses, or a regular file, is ignored silently.
 
 ```bash
-sudo luks2 wipe --full /dev/sdb1                  # one pass of zeros
-sudo luks2 wipe --full --verify /dev/sdb1         # zeros, read back
-sudo luks2 wipe --full --standard nist --trim /dev/nvme0n1p3
+sudo luks2 wipe --full /dev/sdXN                  # one pass of zeros
+sudo luks2 wipe --full --verify /dev/sdXN         # zeros, read back
+sudo luks2 wipe --full --standard nist --trim /dev/sdXN
 ```
 
 There is no recovery from a full wipe.

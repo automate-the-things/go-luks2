@@ -10,7 +10,7 @@ block device.
 ## Make a volume permanently unopenable, quickly
 
 ```bash
-sudo luks2 wipe /dev/sdb1
+sudo luks2 wipe /dev/sdXN
 ```
 
 This destroys the header copies and keyslots only; it is fast because it does
@@ -23,7 +23,7 @@ not "nobody can recover any bytes from this medium."
 ## Destroy the data itself before disposing of a device
 
 ```bash
-sudo luks2 wipe --full --verify /dev/sdb1
+sudo luks2 wipe --full --verify /dev/sdXN
 ```
 
 This is slow: it overwrites the whole device and reads it back to confirm.
