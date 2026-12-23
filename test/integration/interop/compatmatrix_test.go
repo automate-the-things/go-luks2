@@ -1172,10 +1172,13 @@ func TestCompatIntegrityVolumeOpensOverDmIntegrity(t *testing.T) {
 	requireCryptsetupDeclared(t)
 	for _, tc := range []struct {
 		name    string
+		args    []string
 		keyBits string
 	}{
-		{"hmac-sha256 over a 256-bit key: a 64-byte volume key", "256"},
-		{"hmac-sha256 over a 512-bit key: a 96-byte volume key", "512"},
+		{"hmac-sha256 over a 256-bit key: a 64-byte volume key", []string{"--integrity", "hmac-sha256"}, "256"},
+		{"hmac-sha256 over a 512-bit key: a 96-byte volume key", []string{"--integrity", "hmac-sha256"}, "512"},
+		{"hmac-sha512 over a 512-bit key: a 128-byte volume key", []string{"--integrity", "hmac-sha512"}, "512"},
+		{"aead over aes-gcm-random with a 256-bit key", []string{"--cipher", "aes-gcm-random", "--integrity", "aead"}, "256"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer parallel(t)()
@@ -1183,7 +1186,7 @@ func TestCompatIntegrityVolumeOpensOverDmIntegrity(t *testing.T) {
 			// --integrity-no-wipe leaves the tags unset, so only sectors
 			// written through a mapping read back; both sides read only
 			// what the other wrote.
-			loop := csVolume(t, "--integrity", "hmac-sha256", "--integrity-no-wipe", "--key-size", tc.keyBits)
+			loop := csVolume(t, append(tc.args, "--integrity-no-wipe", "--key-size", tc.keyBits)...)
 			if err := harness.TestKey(loop, []byte(matrixPassphrase)); err != nil {
 				t.Fatalf("TestKey on an integrity volume: %v", err)
 			}
@@ -1236,19 +1239,22 @@ func TestCompatIntegrityVolumeOpensOverDmIntegrity(t *testing.T) {
 func TestCompatOurIntegrityVolumeOpensInCryptsetup(t *testing.T) {
 	requireCryptsetupDeclared(t)
 	for _, tc := range []struct {
-		name      string
-		integrity string
-		keyBits   int
+		name       string
+		cipher     string
+		cipherMode string
+		integrity  string
+		keyBits    int
 	}{
-		{"hmac(sha256) over a 256-bit key", "hmac(sha256)", 256},
-		{"hmac(sha256) over a 512-bit key", "hmac(sha256)", 512},
-		{"hmac(sha512) over a 512-bit key", "hmac(sha512)", 512},
+		{"hmac(sha256) over a 256-bit key", "", "", "hmac(sha256)", 256},
+		{"hmac(sha256) over a 512-bit key", "", "", "hmac(sha256)", 512},
+		{"hmac(sha512) over a 512-bit key", "", "", "hmac(sha512)", 512},
+		{"aead over aes-gcm-random with a 256-bit key", "aes", "gcm-random", "aead", 256},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer parallel(t)()
 
 			loop, _ := activationLoop(t, "matrix.img", 96, nil)
-			p := formatParamsForTest(FormatOptions{KeySize: tc.keyBits, PBKDFIterTime: 1})
+			p := formatParamsForTest(FormatOptions{Cipher: tc.cipher, CipherMode: tc.cipherMode, KeySize: tc.keyBits, PBKDFIterTime: 1})
 			p.Integrity = tc.integrity
 			formatIntegrityVolume(t, loop, p)
 
@@ -1293,7 +1299,17 @@ func TestCompatOurIntegrityVolumeOpensInCryptsetup(t *testing.T) {
 			err := readWholeMapping(cs)
 			csClose(t, cs)
 			if !errors.Is(err, syscall.EIO) {
-				t.Fatalf("a flipped byte read back as %v, want an I/O error", err)
+				t.Fatalf("a flipped byte read back through cryptsetup's mapping as %v, want an I/O error", err)
+			}
+
+			// This package's own mapping refuses the flipped byte too.
+			if err := Unlock(loop, []byte(matrixPassphrase), name); err != nil {
+				t.Fatalf("Unlock of the damaged volume: %v", err)
+			}
+			err = readWholeMapping(name)
+			releaseVolume(t, name)
+			if !errors.Is(err, syscall.EIO) {
+				t.Fatalf("a flipped byte read back through go-luks2's mapping as %v, want an I/O error", err)
 			}
 		})
 	}
@@ -1320,8 +1336,8 @@ func formatIntegrityVolume(t *testing.T, loop string, p luks2.FormatParams) {
 }
 
 // readWholeMapping reads every byte of the mapping name. Each call opens a
-// mapping cryptsetup has just created, so nothing is cached yet and every
-// read reaches dm-integrity's tag check.
+// mapping just created, by cryptsetup or by this package, so nothing is
+// cached yet and every read reaches dm-integrity's tag check.
 func readWholeMapping(name string) error {
 	f, err := os.Open(filepath.Clean(filepath.Join("/dev/mapper", name)))
 	if err != nil {
