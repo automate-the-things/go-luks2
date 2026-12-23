@@ -19,7 +19,7 @@ written down and kept away from the volume. The verbs live in
 | `--format` | generate, add | `dashed`, `hex` or `base64` | `dashed` |
 | `--length` | generate, add | integer, random bytes | 32 |
 | `--output` | generate, add | path, created exclusively, mode 0400 | none: the key is only shown |
-| `--slot` | add | keyslot number | the first free keyslot |
+| `--slot` | add | keyslot number; a negative number means the first free keyslot | the first free keyslot |
 | `--key-file` | add | path to the EXISTING passphrase, `-` for standard input | prompt |
 | `--pbkdf`, `--hash`, `--iter-time`, `--pbkdf-force-iterations`, `--pbkdf-memory`, `--pbkdf-parallel` | add | see [create](../volumes/cli.md#kdf-options) | `DefaultKDFType()` |
 | `--recovery-file` | verify | path | prompt or pipe |
