@@ -53,15 +53,25 @@ func TestIsMountedInvalidPath(t *testing.T) {
 // arguments and returns result, restoring it afterwards.
 func recordUnmounts(t *testing.T, result error) *[]string {
 	t.Helper()
+	calls, _ := recordUnmountCalls(t, result)
+	return calls
+}
+
+// recordUnmountCalls is recordUnmounts that also keeps the flags argument of
+// each call, in the same order as the targets.
+func recordUnmountCalls(t *testing.T, result error) (targets *[]string, flags *[]int) {
+	t.Helper()
 
 	var calls []string
+	var bits []int
 	withSys(t, func(s *sysT) {
-		s.unmount = func(target string, _ int) error {
+		s.unmount = func(target string, f int) error {
 			calls = append(calls, target)
+			bits = append(bits, f)
 			return result
 		}
 	})
-	return &calls
+	return &calls, &bits
 }
 
 // TestUnmountAsksTheKernelAboutAMountPointWhoseNameHasASpace checks Unmount reaches the syscall for an escaped mount point.
@@ -159,21 +169,26 @@ func TestUnmountRefusesFlagsTheKernelWouldAlsoCallEINVAL(t *testing.T) {
 	accepted := []struct {
 		name  string
 		flags UnmountFlags
+		want  int
 	}{
-		{"no flags", 0},
-		{"Force", Force},
-		{"Detach", Detach},
-		{"Expire alone", Expire},
+		{"no flags", 0, 0},
+		{"Force", Force, unix.MNT_FORCE},
+		{"Detach", Detach, unix.MNT_DETACH},
+		{"Expire alone", Expire, unix.MNT_EXPIRE},
+		{"Force with Detach", Force | Detach, unix.MNT_FORCE | unix.MNT_DETACH},
 	}
 	for _, tt := range accepted {
 		t.Run(tt.name+" is passed through", func(t *testing.T) {
-			calls := recordUnmounts(t, nil)
+			calls, bits := recordUnmountCalls(t, nil)
 
 			if err := Unmount(t.Context(), "/mnt/somewhere", tt.flags); err != nil {
 				t.Fatalf("Unmount refused a legal flag combination: %v", err)
 			}
 			if len(*calls) != 1 {
 				t.Fatalf("a legal flag combination did not reach the kernel: %v", *calls)
+			}
+			if got := (*bits)[0]; got != tt.want {
+				t.Fatalf("umount2 flags = %#x, want exactly %#x", got, tt.want)
 			}
 		})
 	}
@@ -315,6 +330,34 @@ func TestMountDetectsTheFilesystemWhenNoTypeIsNamed(t *testing.T) {
 	}
 	if gotFSType != "xfs" {
 		t.Fatalf("mount(2) was called with fstype %q, want the detected xfs", gotFSType)
+	}
+}
+
+// TestMountPassesEveryArgumentToTheKernel: with a type named, mount(2) gets
+// the caller's source, target, type, flags and data exactly as given.
+func TestMountPassesEveryArgumentToTheKernel(t *testing.T) {
+	type mountCall struct {
+		source, target, fstype string
+		flags                  uintptr
+		data                   string
+	}
+	var calls []mountCall
+	withSys(t, func(s *sysT) {
+		s.mount = func(source, target, fstype string, flags uintptr, data string) error {
+			calls = append(calls, mountCall{source, target, fstype, flags, data})
+			return nil
+		}
+	})
+
+	dir := t.TempDir()
+	const flags = unix.MS_NOSUID | unix.MS_NODEV | unix.MS_RDONLY
+	p := MountParams{Source: "/dev/mapper/vol", Target: dir, Type: Ext4, Flags: flags, Data: "errors=remount-ro,noload"}
+	if err := Mount(t.Context(), p); err != nil {
+		t.Fatalf("Mount = %v, want nil", err)
+	}
+	want := mountCall{"/dev/mapper/vol", dir, "ext4", flags, "errors=remount-ro,noload"}
+	if len(calls) != 1 || calls[0] != want {
+		t.Fatalf("mount(2) calls = %+v, want exactly [%+v]", calls, want)
 	}
 }
 
