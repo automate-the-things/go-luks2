@@ -199,7 +199,8 @@ the library default, or to an inherited Argon2 cost (see "Cost inheritance").
 A zero `KeyslotCipher` is `aes-xts-plain64`; a zero `KeyslotKeySize` is the
 volume key's size when it keys AES-XTS (else 512 bits, and 512 in FIPS mode
 for a 384-bit volume key), or 256 bits for an AES-CBC area. `ChangeKeyslot`
-ignores both: the rewritten slot keeps its area cipher.
+ignores both: the rewritten slot keeps an AES-XTS area cipher, and any other area
+is rewritten as `aes-xts-plain64`.
 
 `Priority`'s zero value is `PriorityDefault`, "not asked for": `AddKeyslot`,
 `Enroll` and `AddRecoveryKey` create a normal keyslot, and `ChangeKeyslot`

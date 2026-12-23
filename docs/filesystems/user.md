@@ -32,6 +32,7 @@ sudo luks2 create /srv/data.luks 1G          # LUKS2 volume with ext4, opened an
 sudo luks2 mount luks-auto /mnt/data
 sudo luks2 unmount /mnt/data
 sudo luks2 close luks-auto
+sudo losetup -d "$(sudo losetup -n -O NAME -j /srv/data.luks)"   # the loop device create attached
 ```
 
 `create` on a file picks `ext4`, `xfs` or `vfat`; `zfs` is not offered. On a

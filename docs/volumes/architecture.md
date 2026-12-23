@@ -286,9 +286,10 @@ the library has to protect it itself.
   so it does not report a release problem either.
 
 The largest locked allocation is the AF stripe material, `key_size × 4000`
-bytes: 256,000 bytes for a 64-byte key. Keyslots with a key size other than 16,
-24, 32, 48 or 64 bytes are refused before derivation, so a foreign header cannot
-raise that. Budget about 1 MiB of `RLIMIT_MEMLOCK` per concurrent operation. Some container runtimes default to 64 KiB, which is
+bytes: 256,000 bytes for a 64-byte key, and 512,000 bytes for the 128-byte key of
+an authenticated volume. Keyslots with a key size other than 16, 24, 32, 48 or 64
+bytes (also 96 or 128 when every segment the keyslot is bound to has integrity)
+are refused before derivation, so a foreign header cannot raise that. Budget about 1 MiB of `RLIMIT_MEMLOCK` per concurrent operation. Some container runtimes default to 64 KiB, which is
 not enough.
 
 ## Kernel keyring

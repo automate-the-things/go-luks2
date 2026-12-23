@@ -161,12 +161,13 @@ silently replaced. Anything else -- `crc32c`, `crc32`, `xxhash64`, `poly1305`,
 
 Both refusals happen at unlock, before the KDF runs and before any
 device-mapper call: `Volume.Unlock` selects the segment through
-`integrity.FromSegment` under the process's FIPS mode, and the error keeps
+`integrity.FromSegment` under the volume's FIPS mode, and the error keeps
 its kind (`fips.ErrNotApproved` or `ErrUnsupported`). The volume key size the
 bound keyslot records must equal the combination's, and `Volume.Target`
 checks the derived key again before it fills `Target.Integrity`. Keyslot
 screening admits the integrity volume key sizes (32, 64, 96, 128) beside the
-AES data-cipher sizes; any other size is still refused.
+AES data-cipher sizes only when every segment the keyslot is bound to has
+integrity; any other size is still refused.
 
 Format applies the same selection to `FormatParams.Integrity`:
 `FormatParams.Validate` runs `integrity.Select` with the cipher, the cipher

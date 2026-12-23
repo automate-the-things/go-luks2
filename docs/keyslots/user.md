@@ -13,6 +13,8 @@ sudo luks2 addkey --key-file current.key --new-key-file next.key /dev/sdb1
 sudo luks2 keyslots /dev/sdb1   # confirm the new slot
 ```
 
+Leave out `--key-file` or `--new-key-file` to type that passphrase at a prompt.
+
 ## Revoke a lost or compromised passphrase
 
 Use `killslot` with a different, still-valid passphrase — you do not need the

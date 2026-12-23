@@ -698,8 +698,10 @@ does not change.
 | none | nothing, and no hot zone header | none: a crash mid-zone loses that zone | 32 MiB |
 
 All three cap the zone at 1 GiB and align it as below. Under none a crash
-before the data write is resumable from the last checkpoint; a crash after
-it is not, as in cryptsetup.
+before the data write is resumable from the last checkpoint. A crash between
+the start of the data write and the post-zone header is not detected: a resume
+reads the whole zone as old ciphertext and so destroys the part already
+rewritten.
 
 **Cancellation**. The context is checked between hot zones; `Progress` runs
 on the caller's goroutine after each zone, so cancelling from it stops the
@@ -758,6 +760,9 @@ preceded by the device's write step hook:
 | 2 | Hot header: the zone as its own segment | `reencrypt_context_update` + `LUKS2_hdr_write` before the data |
 | 3 | The zone decrypted with the old key, encrypted with the new, synced | `crypt_storage_wrapper_decrypt`/`_encrypt`, `reencrypt_step` |
 | 4 | Post-zone header: the zone joins the new segment | `reencrypt_context_update` + `LUKS2_hdr_write` after the data |
+
+The table is for `checksum`. Under `journal`, write 1 stores the zone's old
+ciphertext itself; under `none`, only writes 3 and 4 happen.
 
 The context is checked between zones only; a zone, once begun, runs to its
 post-zone header. A canceled run returns `ctx.Err()` with the header at the
