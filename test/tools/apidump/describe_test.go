@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -557,5 +558,43 @@ func TestDumpRefusesAnUnparsableDependency(t *testing.T) {
 	})
 	if _, err := Dump(filepath.Join(root, "pkg", "kit")); !errors.Is(err, ErrParse) {
 		t.Fatalf("error %v, want %v", err, ErrParse)
+	}
+}
+
+
+// TestDumpConvertsIntegersToStringsAsGo checks string(x) of a constant
+// integer: a valid code point gives its UTF-8 form, and any other value,
+// however large, gives U+FFFD, as the Go spec has it. A value above 32 bits
+// must not be cut down to a valid code point.
+func TestDumpConvertsIntegersToStringsAsGo(t *testing.T) {
+	for _, tc := range []struct {
+		src, want string
+	}{
+		{"65", "A"},
+		{"0x10FFFF", "\U0010FFFF"},
+		{"0xD7FF", "\uD7FF"},
+		{"0xE000", "\uE000"},
+		{"-1", "\uFFFD"},
+		{"0x110000", "\uFFFD"},
+		{"0xD800", "\uFFFD"},
+		{"0xDFFF", "\uFFFD"},
+		{"1<<32 + 65", "\uFFFD"},
+		{"1<<31 + 65", "\uFFFD"},
+		{"1<<63 - 1", "\uFFFD"},
+		{"1<<70 + 65", "\uFFFD"},
+		{"-(1<<70)", "\uFFFD"},
+	} {
+		t.Run(tc.src, func(t *testing.T) {
+			src := "package kit\n\nconst X = string(" + tc.src + ")\n"
+			root := moduleTree(t, map[string]string{"pkg/kit/kit.go": src})
+			entries, err := Dump(filepath.Join(root, "pkg", "kit"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "constval\tX string = " + strconv.Quote(tc.want) + "\t"
+			if got := render(entries); !strings.Contains(got, want) {
+				t.Fatalf("string(%s): want %q in\n%s", tc.src, want, got)
+			}
+		})
 	}
 }
