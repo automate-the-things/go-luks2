@@ -156,15 +156,26 @@ func WithEnv(kv ...string) CommandOption
 func WithToken(t luks2.Token) CommandOption // the token to record; absent means anonymous
 ```
 
-The helper does not inherit the process environment: it gets
+The path is never looked up on `PATH`. Each run opens it with the
+trusted-executable checks of `internal/command`'s `Open` and executes the
+descriptor that was checked ([architecture.md](architecture.md)); a helper that
+fails them is not run and gives `ErrHelperFailed`. The helper does not inherit
+the process environment: it gets
 `PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin` and
-`LC_ALL=C`, plus whatever `WithEnv` adds. `WithLine(n)`
-with `n > 0` takes that line without its newline; with no `WithLine`, all of
-stdout is taken verbatim, newline included, as `cryptsetup --key-file` would.
+`LC_ALL=C`, plus whatever `WithEnv` adds. `WithStdin` bytes are its stdin.
+`WithLine(n)` with `n > 0` takes that line without its newline or a trailing
+`\r`; with no `WithLine`, all of stdout is taken verbatim, newline included,
+as `cryptsetup --key-file` would. A missing line or an empty credential gives
+`ErrHelperOutput`.
 Stdout is read straight into locked memory; more than 64 KiB is refused, not
 truncated. A helper that exits non-zero gives `ErrHelperFailed`; one that
 exits 0 with unusable output gives `ErrHelperOutput`. `HelperError{Path,
 ExitCode, Stderr, Kind, Err}` carries up to 4 KiB of the helper's stderr.
+
+`Command` has no timeout of its own: `ctx` bounds the run. When `ctx` ends,
+the read stops and the error matches `ctx.Err()`. When the helper exits but a
+process it started still holds stdout open, the read is cut off after 2
+seconds with `ErrHelperOutput`.
 `HelperError.Unwrap` returns `Kind` and `Err`, so `errors.Is` matches the
 classifying sentinel and the underlying cause alike.
 
@@ -227,8 +238,8 @@ Two details that would otherwise enroll a credential that never opens:
 | `ErrTokenNotFound` | `RemoveToken` found no token at that id (`SetToken` writes the id whether or not one is there) | `luks2` |
 | `ErrNoSpace` | All 32 token slots are in use (`AddToken`, `Enroll`), or the header's JSON area cannot hold the new token | `luks2` |
 | `ErrInvalidArgument` | A helper path that is not absolute or not configured, a negative line number | `keyprovider` |
-| `ErrHelperFailed` | The helper exited non-zero: refused, timed out, wrong PIN | `keyprovider` |
-| `ErrHelperOutput` | The helper succeeded but its output is unusable | `keyprovider` |
+| `ErrHelperFailed` | The helper failed the trusted-executable checks, could not start, or exited non-zero: refused, timed out, wrong PIN | `keyprovider` |
+| `ErrHelperOutput` | The helper succeeded but its output is unusable: over 64 KiB, the line is missing or empty, or stdout was held open after it exited | `keyprovider` |
 | `ErrNoDevice` | A FIDO2 operation was given no device | `keyprovider` |
 | `ErrInvalidBinding` | A FIDO2 binding is missing a field or does not decode | `keyprovider` |
 
