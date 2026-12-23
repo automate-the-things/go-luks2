@@ -95,7 +95,8 @@ for its own header codec; callers use `Token`.
   operation under one device lock: the keyslot and its token are written
   together, and a token-write failure rolls the keyslot back (see
   [architecture.md](architecture.md#data-flow)).
-- The three FIDO2 requirement flags are `*bool` on `LegacyToken` because
+- The three FIDO2 requirement flags (`FIDO2ClientPinRequired`,
+  `FIDO2UPRequired`, `FIDO2UVRequired`) are `*bool` on `LegacyToken` because
   systemd writes `false` deliberately and `omitempty` on a plain `bool`
   would drop it. `Token.Members` carries the same fields as raw JSON, so the
   same rule applies to whatever writes them (`pkg/keyprovider`).
