@@ -50,14 +50,16 @@ does not fill them.
 | `Make` ext4 | `mkfs.ext4` | `-L`, `-b`, `-F`, `-J size=`, `-I`, `-m`, `-E stride=,stripe_width=`, `-O 64bit,dir_index,large_dir,^metadata_csum`, then `-- device` |
 | `Make` xfs | `mkfs.xfs` | `-L`, `-f`, `-b size=`, `-s size=`, `-i size=`, `-d agcount=`, `-l size=…m`, `-m reflink=,bigtime=`, `-d noalign`, then `-- device` |
 | `Make` vfat | `mkfs.fat` | `-F 32`, `-n label`, then `-- device` |
-| `Make` zfs | `zpool create`, then `zfs create` for a named non-`root` dataset | `-f`, `-m`, `-o ashift=`, pool properties, `-O` dataset properties, `-o feature@<name>=enabled`, then `-- pool device` |
-| `Check` / `Repair` ext4 | `e2fsck` | `-n` / `-p` |
-| `Check` / `Repair` xfs | `xfs_repair` | `-n` / none |
-| `Check` / `Repair` vfat | `fsck.fat` | `-n` / `-a` |
+| `Make` zfs | `zpool create`, then `zfs create` for a named non-`root` dataset | `-f`, `-m`, `-o ashift=`, pool properties, `-O` dataset properties, `-o feature@<name>=enabled`, then `-- pool device`; `zfs create` gets the same dataset properties as `-o`, then `-- pool/dataset` |
+| `Check` / `Repair` ext4 | `e2fsck` | `-n` / `-p`, then `-- device` |
+| `Check` / `Repair` xfs | `xfs_repair` | `-n` / none, then `-- device` |
+| `Check` / `Repair` vfat | `fsck.fat` | `-n` / `-a`, then `-- device`; a repair that exits 1 is rechecked with `-n` |
 | `Check` / `Repair` zfs | `zpool scrub` | `-- pool` |
 | `Detect` | `blkid` | `-p -o export -- device` |
 | `Inspect` | `blkid` | `-o export -- device` |
 
+Each `Make` option appears only when its `MakeParams` field is set; with no
+options the command is the program and `-- device` (vfat keeps `-F 32`).
 `Make` for ZFS requires `MakeParams.ZFS` with a `PoolName`. `DatasetName` empty or
 `root` creates the pool only. `Force` reaches `mkfs.ext4`, `mkfs.xfs` and
 `zpool create`; `mkfs.fat` gets no force flag. vfat uses only `Label`.
