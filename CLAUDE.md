@@ -2,7 +2,7 @@
 
 Context for agents working in go-luks2. Capped at 120 lines; context only, no
 procedure that a gate already enforces. Never shipped: the public release
-strips it (docs/release/public-releasability.md).
+strips it (`go doc ./test/internal/labstrings`).
 
 ## What this is
 

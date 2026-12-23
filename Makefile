@@ -256,7 +256,7 @@ test-unit-shard: ## Run unit race shard RACE_SHARD (1, 2 or 3): test-unit and co
 releasability: ## Run the public-releasability gate over the tracked tree (needs a git checkout)
 	@$(GO) run ./test/tools/releasability-gate .
 
-# Consumer check of a release tag (docs/release/public-releasability.md): its archive export, outside the checkout, required by a fresh module through a replace; go mod tidy, build, vet and a run there.
+# Consumer check of a release tag: its archive export, outside the checkout, required by a fresh module through a replace; go mod tidy, build, vet and a run there.
 consumer-check: export CC_VERSION := $(value VERSION)
 consumer-check: export CC_ASSETS := $(value ASSETS)
 consumer-check: ## Check a release tag as a consumer would (VERSION=vX.Y.Z-rc.N, default the newest v* tag; ASSETS=<dir> also checks its downloaded release assets)
