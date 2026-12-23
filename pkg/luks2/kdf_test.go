@@ -577,21 +577,53 @@ func TestKDFParamsValidateRejectsAnUnknownType(t *testing.T) {
 }
 
 func TestKDFParamsValidateRejectsANegativeCostParameter(t *testing.T) {
+	// Each policy is fixed, so the result does not depend on how the process
+	// runs. Outside FIPS mode every negative cost is a *KDFCostError. In FIPS
+	// mode an Argon2 cost implies Argon2, which is refused as not approved
+	// before its cost is judged; a negative PBKDF2 count is still a cost error.
+	nonFIPS := func() fips.Mode { return false }
+	fipsOnly := func() fips.Mode { return true }
+
 	tests := []struct {
-		name string
-		p    KDFParams
+		name       string
+		p          KDFParams
+		argon2Cost bool
 	}{
-		{"negative Iterations", KDFParams{Iterations: -1}},
-		{"negative Time", KDFParams{Time: -1}},
-		{"negative MemoryKiB", KDFParams{MemoryKiB: -1}},
-		{"negative Parallel", KDFParams{Parallel: -1}},
+		{"negative Iterations", KDFParams{Iterations: -1}, false},
+		{"negative Time", KDFParams{Time: -1}, true},
+		{"negative MemoryKiB", KDFParams{MemoryKiB: -1}, true},
+		{"negative Parallel", KDFParams{Parallel: -1}, true},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if err := tt.p.Validate(); err == nil {
-				t.Error("Validate() = nil, want an error for a negative cost parameter")
+		t.Run(tt.name+"/non-FIPS", func(t *testing.T) {
+			requireKDFCostError(t, tt.p.validateWith(nonFIPS))
+		})
+		t.Run(tt.name+"/FIPS", func(t *testing.T) {
+			err := tt.p.validateWith(fipsOnly)
+			if !tt.argon2Cost {
+				requireKDFCostError(t, err)
+				return
+			}
+			if !errors.Is(err, ErrFIPSNotApproved) {
+				t.Fatalf("validateWith(FIPS) = %v, want ErrFIPSNotApproved for an implied Argon2 KDF", err)
+			}
+			if errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("validateWith(FIPS) = %v, which is also ErrInvalidArgument; the approval check must come first", err)
 			}
 		})
+	}
+}
+
+// requireKDFCostError fails unless err is ErrInvalidArgument carried by a *KDFCostError.
+func requireKDFCostError(t *testing.T, err error) {
+	t.Helper()
+
+	if !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("validateWith() = %v, want ErrInvalidArgument for a negative cost parameter", err)
+	}
+	var costErr *KDFCostError
+	if !errors.As(err, &costErr) {
+		t.Fatalf("validateWith() = %v, want a *KDFCostError naming the refused cost", err)
 	}
 }
 
