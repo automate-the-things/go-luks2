@@ -1,6 +1,6 @@
 # Filesystems — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 `pkg/filesystem` makes, checks, repairs, detects and inspects filesystems on a
@@ -23,8 +23,8 @@ Two mechanisms, split by what the work needs:
 
 Every function takes a device PATH, never a device-mapper mapping name.
 Turning a mapping name into a path, and checking that the path really names
-that mapping, is the caller's job; `pkg/luks2` and the CLI do it with
-device-mapper before they call here. The one exception to "device path" is
+that mapping, is the caller's job; the CLI does it with device-mapper
+before it calls here. The one exception to "device path" is
 ZFS `Check`/`Repair`, which take a pool name.
 
 ## Rejected alternatives
@@ -60,7 +60,7 @@ it narrows what can be run and how:
 which can describe a device as it was before the last `Make`. `Detect` refuses
 rather than guesses: nothing found, more than one signature, or a signature
 that is not a filesystem (a LUKS container, swap, a RAID or LVM member) is
-`ErrNotDetected`. `Mount` with no type uses `Detect`, so it inherits that.
+`ErrNotDetected`. `Mount` with no type runs the same probe, so it inherits that.
 
 ## Data flow
 
@@ -78,7 +78,7 @@ returns before touching a device or starting a tool when it is already done.
 - Resolve or verify device-mapper mapping names.
 - Wait for or report a ZFS scrub (`Check` starts it and returns).
 - Populate `Info.TotalSize`, `UsedSize`, `FreeSize` or `MountPoint`; they are
-  reserved for a future probe.
+  reserved and always zero.
 - Pick a default filesystem for a caller; a caller that omits the type to
   `Mount` gets detection, and one that omits it elsewhere gets
   `ErrUnsupported`.
