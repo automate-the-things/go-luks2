@@ -1,6 +1,6 @@
 # Keyslots — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against base/331 (a9c840c)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -9,7 +9,7 @@
 
 ```go
 const MaxKeyslots = 32
-type KeyslotParams struct { Slot *int; Priority Priority; KDF KDFParams }
+type KeyslotParams struct { Slot *int; Priority Priority; KDF KDFParams; KeyslotCipher string; KeyslotKeySize int }
 func (v *Volume) AddKeyslot(ctx context.Context, key *Key, pass enclave.ByteAccess, p KeyslotParams) (KeyslotInfo, error)
 func (v *Volume) ChangeKeyslot(ctx context.Context, key *Key, pass enclave.ByteAccess, p KeyslotParams) (KeyslotInfo, error)
 func (v *Volume) RemoveKeyslot(ctx context.Context, slot int) error
@@ -35,9 +35,11 @@ separate read-only probe method: checking that a passphrase opens a volume is
 - A volume always keeps at least one keyslot that can open it
   (`ErrLastKeyslot`); only a keyslot bound to every data segment counts
   toward that guard.
-- A keyslot's `area` never overlaps another keyslot's area or a data segment
-  (`ErrKeyslotAreaOverlap`), checked before any write that could create an
-  overlap.
+- A removal never destroys another working keyslot: when wiping the target's
+  area would also wipe key material of a keyslot that can still open the
+  volume, `RemoveKeyslot` refuses with `ErrKeyslotAreaOverlap`. The wipe
+  writes only inside the keyslots area (`wipeKeyslotArea`,
+  `pkg/luks2/keyslot.go`).
 - `AddKeyslot`/`ChangeKeyslot` read the new keyslot back from the written header and
   require it to open to the volume key; one that does not is rolled back and
   the call fails with `ErrWrongKey`. Every keyslot operation
@@ -49,7 +51,8 @@ separate read-only probe method: checking that a passphrase opens a volume is
 ## Cost inheritance
 
 When the caller sets no Argon2 cost, `AddKeyslot` takes it from the
-volume's first Argon2 keyslot. `ChangeKeyslot` with a zero `KDFParams`
+volume's first Argon2 keyslot in unlock order (`containerArgon2Cost`,
+`pkg/luks2/keyslot.go`). `ChangeKeyslot` with a zero `KDFParams`
 keeps the cost of the slot it rewrites. Either may be below the create
 floor: a volume formatted small to stay openable on small hardware stays
 that way. `ChangeKeyslot` with a non-zero `KDFParams` re-costs the slot
@@ -177,10 +180,12 @@ adds no real security; the keyslot KDF is what defends the passphrase.
 
 | Error | Meaning |
 |---|---|
-| `ErrWrongKey` | A keyslot was tried and the key did not match the digest: a wrong passphrase, or the right one over damaged key material |
+| `ErrWrongKey` | A recovered key was compared against the digests and matched none: a wrong passphrase, or the right one over damaged key material |
 | `ErrKeyslotNotFound`, `ErrInvalidHeader` | No such keyslot, or a malformed keyslot or header; the passphrase may be correct |
 | `ErrLastKeyslot` | Removal would leave nothing that opens the volume |
-| `ErrKeyslotAreaOverlap` | A keyslot area would overlap another keyslot or a data segment |
+| `ErrKeyslotAreaOverlap` | Removal refused: wiping the slot's area would also wipe a keyslot that can still open the volume |
+| `ErrUnsupported` | An area cipher or KDF this package does not implement; in FIPS mode also a non-XTS area cipher or an area key other than 256 or 512 bits (also `Is ErrFIPSNotApproved`; `resolveKeyslotArea`, `pkg/luks2/keyslotparams.go`) |
+| `ErrNoSpace` | No room in the keyslots area for another keyslot |
 | `*KDFCalibrationError` / `ErrKDFCalibration` | PBKDF2 calibration could not run |
 | `*KDFCostError` (`Is ErrInvalidArgument`) | A fixed PBKDF2 iteration count, or an Argon2 cost, is outside the permitted range; `Param`, `Value`, `Min` and `Max` name it (`pkg/luks2/errors.go`) |
 | `ErrInvalidHeader` | Includes a header that asks one unlock for more key derivation than any cryptsetup header can |
@@ -188,9 +193,13 @@ adds no real security; the keyslot KDF is what defends the passphrase.
 
 ## Configuration
 
-`KeyslotParams{Slot, Priority, KDF KDFParams}` ([engineering.md](#exported-surface)
-above). A zero `KDFParams` resolves to the library default, or to an inherited
-Argon2 cost (see "Cost inheritance").
+`KeyslotParams{Slot, Priority, KDF, KeyslotCipher, KeyslotKeySize}`
+([exported surface](#exported-surface) above). A zero `KDFParams` resolves to
+the library default, or to an inherited Argon2 cost (see "Cost inheritance").
+A zero `KeyslotCipher` is `aes-xts-plain64`; a zero `KeyslotKeySize` is the
+volume key's size when it keys AES-XTS (else 512 bits, and 512 in FIPS mode
+for a 384-bit volume key), or 256 bits for an AES-CBC area. `ChangeKeyslot`
+ignores both: the rewritten slot keeps its area cipher.
 
 `Priority`'s zero value is `PriorityDefault`, "not asked for": `AddKeyslot`,
 `Enroll` and `AddRecoveryKey` create a normal keyslot, and `ChangeKeyslot`

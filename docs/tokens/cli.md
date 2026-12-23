@@ -1,13 +1,13 @@
 # Tokens — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11 against main (f871541)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ```
 luks2 token list   <device>
 luks2 token show   <device> <id>
-luks2 token export <device> <id> [--file <path>]
-luks2 token import <device> <id> --file <path>
+luks2 token export [--file <path>] <device> <id>
+luks2 token import --file <path> <device> <id>
 luks2 token remove <device> <id>
 luks2 token free   <device>
 luks2 token exists <device> <id>
@@ -15,8 +15,18 @@ luks2 token count  <device>
 ```
 
 Tokens are header metadata saying what opens a keyslot. They hold no key
-material. Ids are 0–31. Format and types:
-[engineering.md](engineering.md#token-types).
+material. `<id>` is a whole number 0–31; anything else is a usage error
+before the device is opened. Format and types:
+[engineering.md](engineering.md#token-types). The verbs are in
+`internal/cli/token.go`.
+
+| Flag | Verbs | Type | Default |
+|---|---|---|---|
+| `--file <path>` | `export` | path, or `-` for standard output | standard output |
+| `--file <path>` | `import` | path, or `-` for standard input | none: required |
+
+`list`, `show`, `export`, `free`, `exists` and `count` open the volume
+read-only. `import` and `remove` write the header.
 
 ```
 $ luks2 token list /srv/data.luks
@@ -25,19 +35,27 @@ Slot  Type                 Keyslots
 1     systemd-tpm2         [2]
 ```
 
+- `list` prints tokens by ascending id. A volume with none prints
+  `<device> has no tokens.`
 - `show` and `export` print the token as indented JSON, including members this
-  tool does not model. `export --file <path>` writes it to a file; `--file -`
-  or no `--file` writes to standard output.
-- `import` requires `--file`; `-` reads standard input. At most 64 KiB is read.
-  The JSON is validated by the library and replaces any token with that id.
+  tool does not model. `export --file <path>` writes it to a file (created or
+  truncated) and prints `Token <id> written to <path>`. An absent id fails
+  with `token <id> not found` (`ErrTokenNotFound`).
+- `import` reads at most 64 KiB; larger input is refused. Input that is not a
+  token JSON object is a usage error. A token with no `type` is refused
+  (`ErrInvalidArgument`). The token replaces any token with that id, and the
+  command prints `Token <id> stored on <device>`.
 - `remove` deletes the token only. **The keyslot still opens the volume**; to
   revoke the credential use [`killslot`](../keyslots/cli.md#removekey-and-killslot).
-- `free` and `count` print a bare number. `exists` answers in its exit status:
-  0 present, 1 absent. Other failures keep their own
-  [exit status](../volumes/cli.md#exit-status).
+  An absent id fails with `ErrTokenNotFound`.
+- `free` prints the lowest free id, and fails with `ErrNoSpace` when all 32
+  are used. `count` prints how many tokens there are. Both print a bare number.
+- `exists` prints `Token <id> is present on <device>` or `... is not present
+  ...`, and answers in its exit status: 0 present, 1 absent. Other failures
+  keep their own [exit status](../volumes/cli.md#exit-status).
 
 ```bash
-sudo luks2 token export /dev/sdb1 0 --file token0.json
-sudo luks2 token export /dev/sdb1 0 | sudo luks2 token import /dev/sdb1 1 --file -
-if sudo luks2 token exists /dev/sdb1 0; then echo present; fi
+sudo luks2 token export --file token0.json /dev/sdb1 0
+sudo luks2 token export /dev/sdb1 0 | sudo luks2 token import --file - /dev/sdb1 1
+if sudo luks2 token exists /dev/sdb1 0 >/dev/null; then echo present; fi
 ```

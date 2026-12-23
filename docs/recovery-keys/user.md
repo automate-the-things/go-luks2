@@ -1,6 +1,6 @@
 # Recovery keys — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-08 against main (bd23163)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Prerequisites: an existing LUKS2 volume and a passphrase that already opens
@@ -24,7 +24,8 @@ sudo luks2 recovery verify --recovery-file /root/recovery.txt /dev/sdb1
 ```
 
 This is read-only and safe to run periodically to confirm a backup is still
-good.
+good. It exits 0 and prints `The recovery key opens <device>` when the key
+works.
 
 ## Use a recovery key to open a volume
 
@@ -42,6 +43,9 @@ because the keyslot holds the printed text itself.
 
 | Symptom | Likely cause | Next step |
 |---|---|---|
-| `recovery verify` rejects a key that looks right | The key was enrolled by an older version and the keyslot holds decoded bytes, not the text | Re-enroll a fresh key with `recovery add` while a passphrase still opens the volume; no exported function decodes the old form |
+| `recovery verify` prints `That recovery key does NOT open <device>` and exits 2 | The key was mistyped (dashes and case count), or the keyslot holds decoded bytes, not the text | Re-type it exactly as printed; if it still fails, re-enroll as below |
+| `recovery verify` rejects a key that looks right | The keyslot holds decoded bytes, not the text | Re-enroll a fresh key with `recovery add` while a passphrase still opens the volume; no exported function decodes the old form |
 | `recovery add` printed the key but then failed | Writing to `--output` failed after the key was already added (an existing file is refused, never overwritten) | The key is already live in the keyslot; copy it from the terminal output before it scrolls away |
 | `recovery add` failed and the keyslot is gone | The key could not be printed (output write failed), so the keyslot and token were rolled back; `--output` is written only after the key is printed | Make sure standard output is not redirected somewhere that fails, then re-run |
+| `recovery add` failed and stderr says `Remove it with: luks2 killslot …` or `luks2 token remove …` | The key could not be printed and removing its keyslot or token failed too | Run the command stderr names |
+| `recovery add` or `generate` exits 1 with `unknown recovery key format` | `--format` is not `dashed`, `hex` or `base64` | Drop `--format` or pick one of the three |
