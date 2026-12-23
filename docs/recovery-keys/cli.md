@@ -1,17 +1,28 @@
 # Recovery keys — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11 against main (f871541)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ```
 luks2 recovery generate [--format <name>] [--length <n>] [--output <path>]
-luks2 recovery add      [--key-file <path>] [--format <name>] [--length <n>]
+luks2 recovery add      [--key-file <path|->] [--format <name>] [--length <n>]
                         [--slot <n>] [--output <path>] [KDF options] <device>
 luks2 recovery verify   [--recovery-file <path>] <device>
 ```
 
 A recovery key is a random credential in an ordinary keyslot, meant to be
-written down and kept away from the volume.
+written down and kept away from the volume. The verbs live in
+`internal/cli/recovery.go` and `internal/cli/recoveryfile.go`.
+
+| Flag | Verbs | Type | Default |
+|---|---|---|---|
+| `--format` | generate, add | `dashed`, `hex` or `base64` | `dashed` |
+| `--length` | generate, add | integer, random bytes | 32 |
+| `--output` | generate, add | path, created exclusively, mode 0400 | none: the key is only shown |
+| `--slot` | add | keyslot number | the first free keyslot |
+| `--key-file` | add | path to the EXISTING passphrase, `-` for standard input | prompt |
+| KDF options | add | see [create](../volumes/cli.md#kdf-options) | `DefaultKDFType()` |
+| `--recovery-file` | verify | path | prompt or pipe |
 
 ## The printed line is the passphrase
 
@@ -79,7 +90,8 @@ sudo luks2 recovery add --pbkdf pbkdf2 --hash sha512 --pbkdf-force-iterations 10
 ```
 
 `--output` writes a file with mode 0400: comment lines with the volume UUID,
-keyslot, token and checksum, then the key. The file is created exclusively,
+keyslot, token and checksum, then the key. `generate --output` writes the
+checksum line only. The file is created exclusively,
 so an existing path is refused rather than overwritten. If the file cannot
 be written the command fails, but the key is already in the keyslot and on
 screen; copy it then.

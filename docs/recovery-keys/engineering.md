@@ -1,11 +1,11 @@
 # Recovery keys — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
 
-### `*Volume` (`pkg/luks2`)
+### `pkg/luks2` (`recovery.go`, `provider.go`)
 
 ```go
 type RecoveryKeyFormat uint8
@@ -46,8 +46,8 @@ deleted.
 - The printed/written text, not the decoded bytes, is what the keyslot
   holds, so the same recovery key opens the volume through stock cryptsetup.
   `ParseRecoveryKey` only trims surrounding whitespace and refuses anything
-  that is not one line; it does not decode, so a key enrolled before this was
-  the case (its keyslot holds the decoded bytes) has no exported path.
+  that is not one line (`ErrInvalidCredential`); it does not decode, so a key
+  whose keyslot holds the decoded bytes has no exported path.
 - Two-phase enrollment: the caller shows or persists the key **before**
   `AddRecoveryKey` is called. If the CLI's `recovery add` cannot print the
   key (the write to standard output fails), the keyslot and token are removed
@@ -63,8 +63,9 @@ deleted.
 
 Recovery keys are random bytes drawn by the library, so there is no offline
 search for an iteration count to slow down. For keyslots written by
-`AddRecoveryKey` the floor is 1000, which is what systemd writes (`pbkdf2`,
-`sha512`, 1000). `WithRecoveryLength` is bounded below by 32 bytes (`ErrInvalidArgument`
+`AddRecoveryKey` the floor is 1000 (`kdf.MinPBKDF2Iterations`,
+`internal/kdf/cost.go`), which is what systemd writes (`pbkdf2`, `sha512`,
+1000). `WithRecoveryLength` is bounded below by 32 bytes (`ErrInvalidArgument`
 otherwise). `Enroll` ([tokens/engineering.md](../tokens/engineering.md)) keeps
 the full passphrase floor. The exemption is an unexported policy type; no
 exported option selects it.
@@ -86,8 +87,17 @@ raised before the passphrase is read.
 
 | Error | Meaning |
 |---|---|
-| `ErrInvalidArgument` | Format name is not `dashed`/`hex`/`base64`, a length below 32 bytes or a rendering over 512 characters, or the recovery floor's own iteration count overflowed the shared ceiling (`*KDFCostError`; should not occur with library defaults); the original message is in `Detail` |
+| `ErrInvalidArgument` | Format name is not `dashed`/`hex`/`base64`, a length below 32 bytes or a rendering over 512 characters (`MaxPassphraseLength`), a nil `key` or `rk`, or a forced PBKDF2 count below 1000 or above `header.MaxKDFIterations` (`*KDFCostError`) |
+| `ErrInvalidCredential` | `ParseRecoveryKey` got empty input or more than one line |
+| `ErrReadOnly` | `AddRecoveryKey` on a volume opened `WithReadOnly()`; nothing is written |
+| `ErrNoSpace` | No free token slot; checked before the keyslot is written |
+| `ErrIO` | `WriteTo`'s writer failed (wrapped); also the default kind of a failed token write whose keyslot was removed again |
+| `ErrProtectedMemory` | `WriteTo` could not reach the locked memory holding the credential |
 | `*OrphanedKeyslotError` (`ErrOrphanedKeyslot`) | The keyslot was added but the token write failed and the keyslot could not be removed again; names the slot to kill by hand. `OrphanedKeyslotError.Unwrap` reports `ErrOrphanedKeyslot`, `ErrKeyProvider` and the original failure |
+
+Fail closed: a failed token write removes the keyslot before the error
+returns, under a context that ignores cancellation, so no keyslot is left that
+no token describes unless the removal itself fails (`*OrphanedKeyslotError`).
 
 A keyslot or token written as JSON `null` (from any source, not specific to
 recovery keys) is dropped on read; see
