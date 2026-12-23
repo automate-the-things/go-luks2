@@ -1,6 +1,6 @@
 # go-luks2 roadmap
 
-> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-12-23 against fa84020
+> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-12-23 against 933bde2
 > Changes are proposed by docs-only PR. [docs/SPEC.md](docs/SPEC.md) is normative: every line here names one of its features, and where the two disagree, SPEC.md wins.
 
 ## Mission
