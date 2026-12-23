@@ -79,7 +79,7 @@ and the underlying errno (`unix.EPERM`, `unix.EDQUOT`, `unix.ENOSYS`).
 | `ErrKeyringBlocked` | `EPERM` or `EACCES`: the syscalls are refused by policy, almost always a container seccomp profile. | yes | yes |
 | `ErrKeyringUnsupported` | `ENOSYS`: the kernel was built without `CONFIG_KEYS`. | yes | yes |
 | `ErrKeyringQuotaExhausted` | `EDQUOT` or `EKEYREJECTED`: the per-user key quota is full. | yes | yes |
-| `ErrKeyringFailed` | Any other errno: the syscalls are reachable and the kernel refused anyway. | yes | yes |
+| `ErrKeyringFailed` | Any other errno: the syscalls are reachable and the kernel refused anyway. `CheckKeyring` also reports a failure to set up its probe in protected memory this way, unless the errno is one listed above. | yes | yes |
 | `ErrKeyringEntryExists` | An entry is already present under this mapping's description. An anomaly, refused and not resolved. | **no** | yes |
 | `ErrKeyringKeyNotReleased` | The entry could not be confirmed gone after revoke and unlink. The key may still be in the kernel. | **no** | yes |
 
