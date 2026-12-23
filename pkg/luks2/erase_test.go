@@ -164,7 +164,6 @@ func TestVolumeEraseOnAReadOnlyVolumeFailsWithErrReadOnly(t *testing.T) {
 	}
 }
 
-
 // eraseClaimOpening returns a volumeSys whose exclusive claim (the O_EXCL
 // open of the locked descriptor's /proc/self/fd entry) is answered by
 // reopen instead; every other open goes to os.OpenFile unchanged.
