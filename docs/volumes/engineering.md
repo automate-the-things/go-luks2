@@ -123,14 +123,18 @@ and `pkg/filesystem` in [filesystems/engineering.md](../filesystems/engineering.
 `baseline/disposition-luks2.tsv`) checks that every export recorded in
 `baseline/luks2.tsv`, the earlier `pkg/luks2` surface, is where its disposition row
 says: `KEEP` rows still exported, `RENAME`/`MOVE`/`UNEXPORT`/`DELETE` rows
-gone under the old name. It does not see exports added since, such as
-`DefaultKDFSpec` and `LegacyToken`.
+gone under the old name. It also compares every package under `pkg/` with its
+listing in `test/tools/apidump/surface`, and fails on an export that was
+removed, changed or added without being recorded there; and it runs the golden
+tests for the CLI surface, the token JSON and the images earlier releases wrote.
+`make api-baseline` records a deliberate change to the API, the CLI surface or
+the token JSON; it does not touch the release images.
 
-Those are checked by a second gate, `TestEveryPkgExportIsNamedInAFeatureDoc`
-in `test/tools/apidump` (`apidump documented`), which the unit tests run on
-every push. Every exported constant, variable, function, type and method of
-every package under `pkg/` must be named in a feature doc: a `*.md` in a
-`docs/<feature>/` directory that has an `api.md`; a directory without one does not count.
+A second gate, `TestEveryPkgExportIsNamedInAFeatureDoc`
+in `test/tools/apidump` (`apidump documented`), checks the docs; the unit tests
+run it on every push. Every exported constant, variable, function, type and
+method of every package under `pkg/` must be named in a feature doc: a `*.md`
+in a `docs/<feature>/` directory that has an `api.md`; a directory without one does not count.
 Only code counts, meaning inline code spans and fenced blocks, never prose,
 and only whole identifiers: `OpenVolume` does not name `Open`. A top-level
 identifier is covered by its own name. A method is covered by `Type.Method`,
@@ -159,9 +163,11 @@ names.
   `KeyProvider.Passphrase` called before the mutex or any file lock is taken
   (go-style's rule on locks around external code).
 - **The volume key is a capability, not a byte slice.** `*luks2.Key` (alias
-  of `volkey.Key`) is obtained only by unlocking (`Unlock`, `UnlockKeyslot`,
-  `UnlockWithProvider`, `UnlockWithVolumeKey`), is bound to the volume, and
-  records the keyslot it came from (`-1` for a supplied key). Mutations that
+  of `volkey.Key`) is obtained by unlocking (`Unlock`, `UnlockKeyslot`,
+  `UnlockWithProvider`, `UnlockWithVolumeKey`) or as the new key of a finished
+  rotation (`Reencrypt`, `ResumeReencrypt`), is bound to the volume, and
+  records the keyslot it came from (`-1` for a supplied key and for the key
+  `Reencrypt` returns). Mutations that
   need it (`AddKeyslot`, `ChangeKeyslot`, `AddRecoveryKey`, `Enroll`,
   `Reencrypt`)
   re-verify it against the digest under the exclusive lock, because the
@@ -212,7 +218,7 @@ kinds with no single owner below the public API: defined once in
 `ErrPermissionDenied`, `ErrDeviceInUse`, `ErrDeviceChanged`,
 `ErrDeviceCacheStale`, `ErrLockContended`, `ErrMetadataLockUnavailable`) are
 defined once in `internal/device` the same way, and `pkg/wipe` re-exports
-the ones it can return (`ErrDeviceInUse`, `ErrDeviceChanged`,
+four of them (`ErrDeviceInUse`, `ErrDeviceChanged`,
 `ErrPermissionDenied`, `ErrLockContended`, `pkg/wipe/errors.go`). Errors are typed only: `forbidigo` in
 `.golangci.yml` refuses `fmt.Errorf` everywhere but `_test.go` files and
 `test/`, and `errors.New` everywhere but a package's `errors.go`, where its
@@ -233,7 +239,7 @@ so `errors.Is(err, context.DeadlineExceeded)` holds.
 
 A few struct types still carry data a caller needs programmatically rather
 than folding into `Kind` + `Detail` alone: `LockTimeoutError{Path, Waited,
-Attempts}` (device.LockTimeoutError, aliased), `KDFCostError{Param, Value,
+Attempts, Err}` (device.LockTimeoutError, aliased), `KDFCostError{Param, Value,
 Min, Max}` (one type for both KDFs' cost bounds; `Is` reports
 `ErrInvalidArgument`), `KDFCalibrationError`, `FIPSImportRequiredError` and
 `FIPSMigrationError`. A keyslot or unlock refusal has no type of its own: it
@@ -247,7 +253,7 @@ method that refused, and neither touches the device:
 | Sentinel | Returned when |
 |---|---|
 | `ErrClosed` | Any method except `Path` and `Close` is called after `Close`. `Close` itself is idempotent and returns `nil` the second time |
-| `ErrReadOnly` | A method that writes (`Format`, `Erase`, `AddKeyslot`, `ChangeKeyslot`, `RemoveKeyslot`, `AddToken`, `SetToken`, `RemoveToken`, `Enroll`, `AddRecoveryKey`, `RestorePrimaryHeader`, `ReplacePrimaryHeader`, `MigrateToFIPS`, `Reencrypt`, `ResumeReencrypt`) is called on a `Volume` opened with `WithReadOnly`. A closed handle is checked first, so it reports `ErrClosed` |
+| `ErrReadOnly` | A method that writes (`Format`, `Erase`, `AddKeyslot`, `ChangeKeyslot`, `RemoveKeyslot`, `AddToken`, `SetToken`, `RemoveToken`, `Enroll`, `AddRecoveryKey`, `RestorePrimaryHeader`, `ReplacePrimaryHeader`, `MigrateToFIPS`, `Reencrypt`, `ResumeReencrypt`) is called on a `Volume` opened with `WithReadOnly`. A closed handle is checked first, so it reports `ErrClosed`. `ResumeReencrypt` refuses parameters other than `Progress` before either check, with `ErrInvalidArgument` |
 
 No "wrong passphrase" error exists: with an unauthenticated keyslot cipher a
 wrong passphrase and damaged key material look the same, so both match
@@ -330,8 +336,12 @@ the cryptsetup two-way compatibility matrix
 every package under `pkg/` and `internal/`, `pkg/luks2` included, with an
 EMPTY allowlist (`test/makefile/seamvars_test.go`). The seams live in
 the unexported `volumeSys` each `*Volume` carries, so a test builds a `Volume`
-with its own `volumeSys` and nothing is shared through package state. A
-separate test (`TestSeamAllowlistNamesOnlyRealSeams`) keeps the allowlist
+with its own `volumeSys` and shares no func or interface seam through package
+state. The check does not report package variables of other types:
+`reencryptTestMaxHotzone` and `keyslotLockWait` in `pkg/luks2`, which are
+variables for tests, and the `dataFormatter` hook in `internal/integrity`,
+which `pkg/dmcrypt` registers. A separate test
+(`TestSeamAllowlistNamesOnlyRealSeams`) keeps the allowlist
 honest if one is ever added.
 
 Integration tests live under `test/integration/<package>/`, except
@@ -359,7 +369,7 @@ here rather than restate it.
 make test-unit          # unit tests, -race, per-package coverage profiles
 make test-unit-norace   # the same legs and profiles without -race (not run by CI)
 make coverage-gate      # refuse unit coverage below any package's floor
-make ci                 # everything CI's fast tier runs, including the above
+make ci                 # format, vet, lint, security, releasability and API gates, test-unit, coverage-gate, test-calibration, build
 make integration-test   # integration suite as the devcontainer's compose service (Docker)
 make ci-full            # ci, then the container and the combined coverage gate
 ```
@@ -517,10 +527,13 @@ need, so a job removes only what it created, by name. CI names its containers an
 `make ci-reap-stacks`, which removes only stopped or never-started stacks under that prefix,
 and only once they are older than the runners' job timeout. The CI stages keep
 their Go build, golangci-lint and module caches in named volumes under the same
-prefix, one set for pushes to `main` and another for every other event, never
-in a job container's own layer; `make ci-trim-caches` keeps their total on a
-host under `CI_CACHE_MAX_GIB` (default 32 GiB) by removing the largest unused
-volume.
+prefix, never in a job container's own layer. There is one set for pushes to
+`main` and scheduled runs, one for the merge queue and one for every other
+event; the last two are filled from `main`'s set when empty or nearly so. On a
+GitHub-hosted runner a host directory (`CI_GO_CACHE_DIR`) that `actions/cache`
+restores takes the place of the volumes, and only runs on `main` save it.
+`make ci-trim-caches` keeps the volumes' total on a host under
+`CI_CACHE_MAX_GIB` (default 32 GiB) by removing the largest unused volume.
 
 CI's integration image is named by its content instead: `make -s it-image`
 prints `go-luks2-ci-it:` and 16 hex digits of a sha256 over the image's
@@ -693,7 +706,7 @@ does not change.
 
 | Mode | Stored before the data write | Recovery of a hot zone | Hot zone length |
 |---|---|---|---|
-| checksum (default) | sha256 of each block of old ciphertext | per block: old if the checksum matches, else new | area / hash size × block |
+| checksum (default) | sha256 of each block of old ciphertext (a resume also accepts sha384 and sha512, as the header declares) | per block: old if the checksum matches, else new | area / hash size × block |
 | journal | the zone's old ciphertext itself | decrypt the journal with the old key, write under the new | the keyslot area size |
 | none | nothing, and no hot zone header | none: a crash mid-zone loses that zone | 32 MiB |
 
@@ -705,7 +718,9 @@ rewritten.
 
 **Cancellation**. The context is checked between hot zones; `Progress` runs
 on the caller's goroutine after each zone, so cancelling from it stops the
-run at the next checkpoint. A canceled run returns `ctx.Err()` (wrapped) and
+run at the next checkpoint. `Progress` must not call a method of the same
+`Volume`: the run holds the volume lock, and a method that takes it deadlocks.
+A canceled run returns `ctx.Err()` (wrapped) and
 leaves the header in reencryption; `ResumeReencrypt` or
 `cryptsetup reencrypt --resume-only` continues it.
 
@@ -725,7 +740,7 @@ anything is read or written. Online rotation under a live dm-crypt mapping
 
 **Interop**. `test/integration/interop/reencrypt_test.go` runs on inactive
 loop devices: this library resumes a run `cryptsetup reencrypt --init-only`
-started and one cryptsetup was interrupted in by SIGINT; cryptsetup
+started and one cryptsetup was killed in (SIGKILL); cryptsetup
 `--resume-only` finishes a run of this library canceled part way under each
 resilience; and a finished rotation with a cipher change and two rebound
 keyslots opens in cryptsetup under both passphrases.
@@ -736,8 +751,9 @@ keyslots opens in cryptsetup under both passphrases.
 lock, in cryptsetup's order:
 
 1. A digest for the new key, bound to no segment (`LUKS2_digest_create`), and
-   the new passphrase keyslot assigned to it (`crypt_keyslot_add_by_key` with
-   `CRYPT_VOLUME_KEY_NO_SEGMENT`). This header write is an ordinary one.
+   one new passphrase keyslot assigned to it for each keyslot being rebound
+   (`crypt_keyslot_add_by_key` with `CRYPT_VOLUME_KEY_NO_SEGMENT`). This step
+   uses the ordinary header write.
 2. The reencrypt keyslot, the backup segments and the requirement flag
    (`header.ReencryptInit`).
 3. The verification digest (`LUKS2_keyslot_reencrypt_digest_create`): a
@@ -746,7 +762,8 @@ lock, in cryptsetup's order:
    (`reenc_keyslot_serialize`) and the backup segments
    (`backup_segments_serialize`). The buffer holds both keys, so it lives in
    locked memory.
-4. Both header copies, written with `EncodeMetadataIgnoringRequirements`.
+4. Both header copies, encoded with `EncodeMetadataIgnoringRequirements` and
+   checked against the header-wide rules before the write.
 
 **Run** (`reencryptRun`, cryptsetup `reencrypt_load` then `reencrypt_step`
 per hot zone). The verification digest is checked against both keys first

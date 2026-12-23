@@ -51,15 +51,18 @@ cause it can act on and fall back to either umbrella.
 - `Activate` re-verifies the key against the header as it is now, every time.
   It does not trust a key that was verified at unlock.
 - Once `Activate`'s create succeeds, the outcome is one of: a verified mapping
-  is returned, or the target this call created is removed. The rollback never
-  removes a target it did not create (matching dm UUID and device number).
+  is returned; the target this call created is removed, or the name no longer
+  names it; or the error matches `ErrStillLive`, because the removal could not
+  be confirmed. The rollback never removes a target it did not create (matching
+  dm UUID and device number).
 - The rollback is not cancellable. A cancelled caller still gets it.
 - The keyring entry is released before the key borrow closes, on every path
   including a panic. A failed release fails the activation, even when the load
   and resume succeeded, and the mapping is rolled back.
 - `Deactivate` identifies the target before removing it and re-checks the
   identity before every attempt. If the name was removed or replaced during the
-  wait, it returns nil without removing the replacement.
+  wait, it returns nil without removing the replacement, and without removing
+  `<name>_dif`.
 - `Deactivate` on a name with no target is `ErrNotActive`, not success.
   Removal itself is not idempotent.
 - Two concurrent `Activate` calls for one name: the kernel's refusal of the
@@ -135,9 +138,11 @@ sector size, `luks2.ErrInvalidHeader` for a dm-integrity superblock that does
 not match the header, and `luks2.ErrIO` for a device-mapper or device failure
 with no finer kind. `Deactivate` and `Lookup` use `luks2.ErrIO` the same way.
 
-When a rollback also fails, the returned error joins the cause with the
-rollback's, so `errors.Is` matches both (for instance `ErrKeyringFailed` and
-`ErrStillLive`).
+Once `Activate` has created a target, a failure returns a join, not a bare
+`*Error`: the cause, plus the rollback's error if the rollback also fails.
+`errors.Is` then matches both (for instance `ErrKeyringFailed` and
+`ErrStillLive`). An `*Error` inside the join carries no `Op`, except the one
+for a failed create of `<name>` over an authenticated volume.
 
 Fail-closed paths: an unavailable keyring, a failed keyring release, an
 unverifiable node, an inspection error during rollback (reported as
@@ -173,7 +178,7 @@ dm-integrity superblock and zero the data area.
   back through this package what cryptsetup wrote and the reverse, and
   compares both `dmsetup table` lines with cryptsetup's own open.
 - `errorshape_test.go` pins that `Error` is the module error shape and that
-  the sentinels carry the package prefix.
+  the sentinels carry a `dmcrypt: ` prefix, or `luks2: ` for the shared ones.
 - The real-kernel tests need root and live in `test/integration/dmcrypt`.
   `TestTheActiveTableNamesTheKeyByItsLogonReference` reads the live table
   and requires the key field to be the `:64:logon:` keyring reference, with
