@@ -5,7 +5,7 @@
 
 Prerequisites: a LUKS2 device or container file. On a container file you
 own, inspecting and restoring the header need no root; a block device needs
-root.
+root. Backing a header up needs `cryptsetup`, which `luks2` itself does not.
 
 ## Check whether a device is a LUKS2 container
 
@@ -46,9 +46,13 @@ sudo cryptsetup luksHeaderBackup /dev/sdb1 --header-backup-file /root/sdb1.heade
 sudo cryptsetup luksHeaderRestore /dev/sdb1 --header-backup-file /root/sdb1.header
 ```
 
-Take a new backup after every keyslot change: restoring an old one brings
+Take a new backup after every keyslot change, under a new file name:
+`luksHeaderBackup` refuses a file that already exists. Restoring an old one brings
 removed passphrases back. A backup from before a key rotation holds the old
 key and cannot read the data; destroy it.
+
+A header backup holds the keyslots and none of your data. Back the files up
+separately, from the mounted volume.
 
 ## Troubleshooting
 

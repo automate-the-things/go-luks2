@@ -36,7 +36,8 @@ Slot  Type     Key size  KDF        Encryption
 4     luks2    64        pbkdf2     aes-xts-plain64
 ```
 
-Listed by ascending slot number (`internal/cli/keyslot.go`), with gaps where slots were removed. `open`
+Listed by ascending slot number (`internal/cli/keyslot.go`), with gaps where slots were removed. `Key size`
+is the size of the volume key in bytes, not the size `--keyslot-key-size` sets. `open`
 tries only slots bound to the data segment: `prefer` slots first, then `normal`
 ones, each in that order, and never an `ignore` slot, as `cryptsetup open`
 without `--key-slot` does. A header with no keyslots prints `<device> has NO keyslots. Nothing can open
@@ -62,8 +63,8 @@ The KDF options are the ones `create` takes (`--pbkdf`, `--hash`,
 `--iter-time`, `--pbkdf-force-iterations`, `--pbkdf-memory`, `--pbkdf-parallel`;
 [volumes/cli.md](../volumes/cli.md#kdf-options)). With none given, the new
 keyslot is `pbkdf2` (SHA-512) in FIPS 140-3 mode and `argon2id` otherwise, and
-an Argon2 keyslot takes the cost of the volume's first Argon2 keyslot in unlock
-order. `--hash` takes `sha256`, `sha384` or `sha512`; SHA-1 is refused, as is
+an Argon2 keyslot takes the cost of the volume's lowest-numbered Argon2
+keyslot. `--hash` takes `sha256`, `sha384` or `sha512`; SHA-1 is refused, as is
 any option that does not apply to the chosen KDF, before any prompt.
 
 `--keyslot-cipher` and `--keyslot-key-size` choose the new keyslot's area

@@ -17,6 +17,7 @@ PBKDF2-SHA-256 for a migrated digest.
 | [api.md](api.md) | The fields, their zero values, and the calls that read them |
 | [cli.md](cli.md) | `--keyslot-cipher` and `--keyslot-key-size` |
 | [engineering.md](engineering.md) | Refusals, FIPS rules and the tests |
+| [user.md](user.md) | Choosing a keyslot cipher, moving a keyslot to another one |
 
 ## Where the code is
 

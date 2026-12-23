@@ -1,6 +1,6 @@
 # Kernel keyring — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 When you unlock a volume, the key is handed to the kernel through its keyring

@@ -58,7 +58,8 @@ the pre-flight check is `(KDFParams).Validate()`.
 
 ## Invariants
 
-- `fipsMode` (target: `fips.Probe()`) is consulted before any derivation
+- The FIPS mode (the volume's `volumeSys.fipsMode`, or `fips.Probe()` where no
+  volume policy applies) is consulted before any derivation
   that could run Argon2 or SHA-1, not only at the public entry point, so a
   foreign header cannot make a FIPS process run either
   ([architecture.md](architecture.md#the-problem-and-the-shape-chosen)).
@@ -97,11 +98,11 @@ Argon2 cost gets `argon2id`, which FIPS mode refuses.
 
 | Error | Meaning |
 |---|---|
-| `ErrFIPSNotApproved` | A derivation would use Argon2 or SHA-1 in FIPS mode; `KDFParams.Validate` or a write path was given Argon2 or a SHA-1 PBKDF2 in FIPS mode |
+| `ErrFIPSNotApproved` | A derivation would use Argon2 or SHA-1 in FIPS mode; `KDFParams.Validate` or a write path was given Argon2 or a SHA-1 PBKDF2 in FIPS mode; a new keyslot area names AES-CBC or a key that is not 256 or 512 bits; or `aead` integrity is asked for in FIPS mode |
 | `*FIPSImportRequiredError` / `ErrFIPSImportRequired` | Every keyslot that could not be tried was refused only for non-approval; the volume is intact and `MigrateToFIPS` would open it. `FIPSImportRequiredError.Unwrap` reports both `ErrFIPSImportRequired` and `ErrFIPSNotApproved` |
-| `*FIPSMigrationError` | A migration stage failed; names the stage and the state left behind. Calling `MigrateToFIPS` from a FIPS process, or with a passphrase whose key matches no digest binding every data segment, is reported this way, at the precondition and verify stages. `FIPSMigrationError.Unwrap` reports `ErrFIPSMigration` for every stage, and the stage's own cause |
+| `*FIPSMigrationError` | A migration stage failed; names the stage and the state left behind. Calling `MigrateToFIPS` from a FIPS process, or with a passphrase whose key matches no digest binding every data segment, is reported this way, at `Stage` `precondition` and `Stage` `unlock` respectively. `FIPSMigrationError.Unwrap` reports `ErrFIPSMigration` for every stage, and the stage's own cause |
 | `ErrDeviceCacheStale` | The page-cache and `O_DIRECT` reads of the header disagree at the start of a run |
-| `ErrUnsupported` | The device stack cannot be read with `O_DIRECT` and is not tmpfs/ramfs |
+| `ErrUnsupported` | The device stack cannot be read with `O_DIRECT` and is not tmpfs/ramfs; a device-mapper, md or partition stack sits on a buffered loop device (`pkg/luks2/medium.go`); or `MigrateParams.KDF.Hash` is not an approved SHA-2 hash |
 | `ErrKeyslotAreaOverlap` | A keyslot area is not confined to the keyslots area, clear of the data segment |
 
 When every keyslot that could not be tried was refused only because its KDF,

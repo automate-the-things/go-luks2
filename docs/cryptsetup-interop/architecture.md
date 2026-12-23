@@ -28,8 +28,10 @@ than being decided ad hoc per feature.
   (`KDFArgon2i`, `pkg/luks2/kdf.go`) and a `--pbkdf` value
   (`internal/cli/kdfflags.go`).
 - **Matching cryptsetup in every behaviour.** Rejected row by row: each
-  refusal in "Stricter than cryptsetup", below, gives its reason, and none
-  stops a cryptsetup volume from opening.
+  difference in [Stricter than cryptsetup](#stricter-than-cryptsetup) gives
+  its reason, and that section names the rows that can refuse a volume
+  cryptsetup wrote. The volumes go-luks2 does not open at all are in
+  [engineering.md](engineering.md#not-opened-here).
 - **Moving the four white-box integration files into
   `test/integration/interop/`.** Rejected: each reaches a security- or
   determinism-relevant seam, and moving it would mean exporting that seam
@@ -77,7 +79,9 @@ and no exported API could carry it without exposing it to every caller.
 ## Stricter than cryptsetup
 
 Each row is a refusal or an omission that leaves the volume as cryptsetup
-wrote it; none stops a cryptsetup volume from opening.
+wrote it. Three of them can refuse to open a volume that cryptsetup wrote and
+opens: activation with a detached header, SHA-1 and Argon2 in FIPS 140-3 mode,
+and a keyslot whose cost is above the per-derivation limits.
 
 | go-luks2 | cryptsetup | Why |
 |---|---|---|

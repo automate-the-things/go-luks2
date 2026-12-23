@@ -28,8 +28,9 @@ then removes the keyslots FIPS mode cannot run.
 
 Run it in a process that is **not** in FIPS mode — the migration itself
 needs to read the non-approved keyslots it is replacing. Keep the
-passphrase you migrated with; it is the one credential that survives the
-import unchanged.
+passphrase you migrated with: the import removes every other passphrase whose
+keyslot is not approved, unless `KeepNonApproved` is set. Passphrases of
+keyslots that are already approved keep working.
 
 ## Recognize when a migration is needed
 
@@ -45,5 +46,5 @@ signal to run the migration above, not a sign of a damaged volume.
 |---|---|---|
 | `create --pbkdf argon2id` is refused in FIPS mode | Argon2 is never approved, by design | Omit `--pbkdf` to get the FIPS default, or run outside FIPS mode |
 | `open` fails asking for a FIPS import | The volume only has non-approved keyslots | Run the import from a non-FIPS process, once |
-| The import fails partway through | Interrupted by a crash or a cancelled call | Re-run it; every intermediate state still opens with the original passphrase |
+| The import fails partway through | Interrupted by a crash or a cancelled call | Every intermediate state still opens with the original passphrase. Re-run it; if it reports an unreadable primary header, first rebuild that with `(*Volume).RestorePrimaryHeader` or cryptsetup |
 | A SHA-1 keyslot (from an old `cryptsetup convert`) cannot be read | SHA-1 is refused in FIPS mode before any hashing | Migrate it, or open with a non-FIPS process |

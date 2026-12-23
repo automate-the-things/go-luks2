@@ -61,17 +61,20 @@ in play, and they differ by what they judge:
   defaults to `fips.Probe`, the process's mode; a test can force a different
   policy on one volume without touching the others. The preflight of an
   explicit KDF in `Format`, `AddKeyslot`, `ChangeKeyslot`, `Enroll` and
-  `AddRecoveryKey`, before any lock is taken, reads it, and so does every key
-  derivation and area cipher on that volume.
+  `AddRecoveryKey`, before the device lock is taken, reads it, and so do every
+  keyslot derivation, the digest check of an unlock and the area cipher on
+  that volume.
 - **Checks with no volume, and the screening of what is already on disk**,
   use the process mode. The public `KDFParams.Validate()` and
-  `FormatParams.Validate()` read `fips.Probe` directly; they are the only
-  checks of caller-supplied KDF parameters that do. The screening of keyslots
-  and digests already on disk outside a derivation (the scan's cost budget,
-  the digest a new keyslot joins, the read-back of a written keyslot,
-  verification of a supplied volume key, `MigrateToFIPS`'s digest walk) also
-  reads `fips.Probe` directly (`pkg/luks2/kdfbudget.go`, `keyslotscreen.go`,
-  `keyslot.go`, `unlock.go`, `fipsmigrate.go`).
+  `FormatParams.Validate()` read `fips.Probe` directly; they, and the
+  Argon2 cost check of `AddKeyslot`, `ChangeKeyslot` and `Enroll` when no KDF
+  type is named (`callerArgon2Options`), are the only checks of
+  caller-supplied KDF parameters that do. The screening of keyslots and
+  digests already on disk, and the digest derivations it makes (the scan's
+  cost budget, the digest a new keyslot joins, verification of a supplied volume key, `MigrateToFIPS`'s digest
+  walk), and digest calibration also read `fips.Probe` directly
+  (`pkg/luks2/kdfbudget.go`, `keyslotscreen.go`, `keyslot.go`, `unlock.go`,
+  `fipsmigrate.go`, `format.go`, `kdf.go`).
 
 In production both sources are the same function.
 
@@ -101,15 +104,17 @@ in the kernel runs.
    then `Complete` is false and `RetainedNonApproved` lists them.
 7. Re-read the header and check it statically and with a real open.
 
-Nothing is removed before step 5 passes. Only the supplied passphrase carries
-over; other credentials that live only in Argon2 keyslots are removed. A
-failure returns `*FIPSMigrationError` naming the stage and the state the
-volume was left in.
+Nothing is removed before step 5 passes. Only the supplied passphrase is
+carried over to a new keyslot. A credential whose only keyslot is not approved
+is removed with it, unless `KeepNonApproved` is set; an approved keyslot of
+another passphrase stays. A failure returns `*FIPSMigrationError` naming the
+stage and the state the volume was left in.
 
 ### Interrupted imports
 
 Every state an interruption can leave opens to the original volume key, and
-running `MigrateToFIPS` again finishes the job.
+running `MigrateToFIPS` again finishes the job, once a torn primary header
+(below) is rebuilt.
 
 - Each write ends with a sync; new keyslot material is durable before a
   header names it; the primary copy is durable before the secondary is
@@ -132,7 +137,8 @@ running `MigrateToFIPS` again finishes the job.
 
 ## SHA-1
 
-LUKS1 split keys with SHA-1, and `cryptsetup convert --type luks2` keeps that,
+A LUKS1 volume made with `--hash sha1` (cryptsetup's default before 1.7.0)
+splits keys with SHA-1, and `cryptsetup convert --type luks2` keeps that,
 so converted volumes have `af.hash: "sha1"` keyslots and a PBKDF2-SHA1
 digest.
 
@@ -142,7 +148,8 @@ digest.
   `anti-forensic hash sha1`. Without this gate the module's SHA-1 `Write`
   error would be discarded and the merge would produce wrong bytes.
 - The import treats a SHA-1 split as non-approved whatever its KDF, writes a
-  PBKDF2-SHA256 keyslot with a SHA-256 split, and rewrites the digest.
+  PBKDF2 keyslot (SHA-256 by default) with a SHA-256 split unless the
+  passphrase already opens an approved keyslot, and rewrites the digest.
 - SHA-1 is never written. The split accepts SHA-256 and SHA-512 only.
   `Format`, `AddKeyslot`, `ChangeKeyslot` and the digest writer refuse
   `pbkdf2-sha1` and a `sha1` hash before doing anything, with
@@ -159,11 +166,11 @@ digest.
 `getPBKDF2HashFunc("sha1")`, the anti-forensic merge of a SHA-1 keyslot
 (`internal/af`) and the timing that converts a SHA-1 keyslot's cost
 (`internal/kdf/sha1.go`) are the only uses of SHA-1 (Argon2, the other non-approved
-primitive, is covered above). They exist to read headers cryptsetup wrote
-before 1.7.0 and LUKS1 volumes converted to LUKS2, which cannot be opened any
-other way. No keyslot or digest is created with SHA-1.
+primitive, is covered above). They exist to read LUKS2 headers written
+with `--hash sha1` and SHA-1 LUKS1 volumes converted to LUKS2, which cannot be
+opened any other way. No keyslot or digest is created with SHA-1.
 
-Both check FIPS mode first and return `ErrFIPSNotApproved`, so SHA-1 never
+All three check FIPS mode first and return `ErrFIPSNotApproved`, so SHA-1 never
 runs in a FIPS process and callers get a typed error instead of the module's
 panic. A runtime check covers every FIPS deployment, unlike a build tag. Such
 a volume must be imported, or opened by a non-FIPS process.

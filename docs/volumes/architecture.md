@@ -95,7 +95,8 @@ Runtime dependencies: `github.com/jeremyhahn/go-enclave` (locked memory),
 (Argon2, XTS), `golang.org/x/sys`, `golang.org/x/term`, `github.com/google/uuid`.
 
 `depguard` enforces this layout mechanically: `.golangci.yml`'s `depguard` settings carry one rule per
-package, each listing the in-module packages it may import.
+package except `internal/integrity`, which has none, each listing the in-module
+packages it may import.
 `pkg/luks2`'s allow list names none of `github.com/anatol/devmapper.go`,
 `pkg/dmcrypt`, `pkg/loop`, `pkg/filesystem`, `pkg/wipe`, `pkg/keyprovider`,
 `internal/dm`, `internal/keyring` or `internal/command`, and it additionally
@@ -190,7 +191,7 @@ the rollback cannot complete, the error matches `dmcrypt.ErrStillLive`.
 `(*Volume).Reencrypt(ctx, key, ReencryptParams)` rotates the volume key of an
 inactive volume in place (`pkg/luks2/reencrypt_v2.go`). It takes the exclusive
 lock and claims the device with O_EXCL, so a mapped or mounted volume is
-refused with `ErrDeviceInUse`. Every parameter is checked before anything is
+refused with `ErrDeviceInUse`. Checked before anything is
 written: the volume has exactly one segment and is not already in
 reencryption, the new cipher is one `Format` writes (in FIPS mode only
 `aes-xts-plain64`), and `ReencryptParams.Keyslots` names every keyslot bound to
@@ -361,7 +362,7 @@ The keyring logic lives in `internal/keyring`, called from `pkg/dmcrypt`;
 
 | Part | Implementation |
 |---|---|
-| Device-mapper | Wraps `anatol/devmapper.go` behind a seam. The dm UUID is `CRYPT-LUKS2-<header uuid without dashes>-<name>`. Without udev the library creates `/dev/dm-N` and `/dev/mapper/<name>` with `mknod`. |
+| Device-mapper | Wraps `anatol/devmapper.go` behind a seam. The dm UUID is `CRYPT-LUKS2-<header uuid without dashes>-<name>`. Without udev the library creates `/dev/dm-N` with `mknod`, and `/dev/mapper/<name>` as a symlink to it. |
 | Mapping names | `dmcrypt.ValidateName`: `[A-Za-z0-9]`, then `[A-Za-z0-9_.+-]`, at most `dmcrypt.MaxNameLength` (127) bytes, and not `control` (the device-mapper control node). Anything else: `dmcrypt.ErrInvalidName` |
 | Close | `dmcrypt.Deactivate` records the target's UUID and device number, then retries removal on `EBUSY` for up to 3 s, re-checking them before each attempt. A mapping recreated under the same name normally gets a new device number and is left alone; a reused number in the gap between check and removal is a remaining race. Still held: `dmcrypt.ErrBusy`. |
 | Loop devices | Loop ioctls through `/dev/loop-control` |

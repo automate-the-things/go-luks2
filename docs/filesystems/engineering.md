@@ -138,7 +138,8 @@ and the mount table.
   root nor a real device. The mount-table parsers are driven from tables the
   test writes, including escaped paths.
 - Integration tests under `test/integration/filesystem/` run the package against
-  real devices and the real tools, as root.
+  real devices and the real tools, as root. They cover ext4 and xfs. vfat and
+  ZFS are covered by the unit tests only.
 - The per-package coverage floor is in `coverage-floors.txt`.
 
 ## Observability

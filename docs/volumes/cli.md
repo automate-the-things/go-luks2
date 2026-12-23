@@ -25,7 +25,7 @@ Every `luks2` verb, by the feature folder that documents it:
 | `header show`, `header secondary`, `header restore`, `isluks` | [header/cli.md](../header/cli.md) |
 | `wipe` | [wipe/cli.md](../wipe/cli.md) |
 | `help`, `--help`, `-h` | Print usage (exit 0) |
-| `version`, `--version`, `-v` | Print the version (exit 0) |
+| `version`, `--version`, `-v` | Print the version (exit 0); `dev` when built with `go install` |
 
 Every verb above has a `CommandDefinition` in the CLI parity suite
 (`test/integration/cli/commands/`). A verb in one and not the
@@ -145,7 +145,9 @@ sudo luks2 create /srv/data.luks 500M xfs
 
 `size` is required: a positive whole number with an optional `K`, `M`, `G` or
 `T` suffix (powers of 1024, either case); no suffix means bytes. Anything else
-(`1.5G`, `10x`, an overflowing value) is refused. `filesystem` is
+(`1.5G`, `10x`, an overflowing value) is refused. The header takes the first
+16 MiB, so a file or device of 16 MiB or less is refused, and the filesystem
+needs its own minimum on top. `filesystem` is
 `ext4` (default), `xfs` or `vfat`. `zfs` needs a pool name and is not offered.
 
 Steps, in order:
@@ -272,7 +274,7 @@ device or a loop device; for a file, attach one first with
 `losetup -f --show <file>`. Every keyslot is tried; there is no slot option.
 
 `<name>` starts with a letter or digit, continues with letters, digits and
-`_ . + -`, and is at most 127 bytes.
+`_ . + -`, and is at most 127 bytes (123 for a volume made with `--integrity`).
 
 ```bash
 sudo luks2 open /dev/sdb1 backup

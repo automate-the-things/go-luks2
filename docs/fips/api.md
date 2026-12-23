@@ -16,7 +16,9 @@ library; it has no REST, gRPC, QUIC, MCP or Unix-socket transport.
 `MigrateParams.KeepNonApproved` keeps the original keyslots (a
 half-migration: `Migration.Complete` is then false and
 `Migration.RetainedNonApproved` lists them); `MigrateParams.KDF` sets the new
-PBKDF2 keyslot's cost and hash (`Hash`'s zero value is SHA-256); a `KDF`
+PBKDF2 keyslot's cost and hash, and the hash of every rewritten digest
+(`Hash`'s zero value is SHA-256; one other than SHA-256, SHA-384 or SHA-512 is
+refused at stage `precondition` with `ErrUnsupported`); a `KDF`
 naming Argon2, by type or by an Argon2 cost field, is refused before anything
 is written as a `*FIPSMigrationError` at stage `precondition`, matching
 `ErrFIPSMigration` and `ErrFIPSNotApproved` and naming the field. A failed
