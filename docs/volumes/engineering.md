@@ -1,8 +1,8 @@
 # Volumes — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8;
-> the container flag table was checked against `test/tools/docker-run`'s
-> `privileges`, and its measurements were not re-run.
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020.
+> The container flag table follows `test/tools/docker-run`'s `privileges`;
+> its measurements were not re-run.
 > Conflicts with this document are defects. Fix them here first.
 
 The implementation contract for the volume lifecycle: create, unlock, mount,
@@ -24,11 +24,13 @@ func (v *Volume) Close() error
 
 func (v *Volume) Format(ctx context.Context, pass enclave.ByteAccess, p FormatParams) error
 func (v *Volume) Unlock(ctx context.Context, pass enclave.ByteAccess) (*Key, error)
-func (v *Volume) UnlockKeyslot(ctx context.Context, slot int, pass enclave.ByteAccess) (*Key, error)
+func (v *Volume) UnlockKeyslot(ctx context.Context, keyslot int, pass enclave.ByteAccess) (*Key, error)
 func (v *Volume) UnlockWithProvider(ctx context.Context, p KeyProvider) (*Key, error)
 func (v *Volume) UnlockWithVolumeKey(ctx context.Context, vk enclave.ByteAccess) (*Key, error)
 func (v *Volume) Target(ctx context.Context, key *Key) (*Target, error)
 func (v *Volume) Erase(ctx context.Context) error
+func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*Key, error)
+func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p ReencryptParams) (*Key, error)
 ```
 
 `(*Volume).Header`/`SecondaryHeader`/`RestorePrimaryHeader`/
@@ -160,7 +162,8 @@ names.
   of `volkey.Key`) is obtained only by unlocking (`Unlock`, `UnlockKeyslot`,
   `UnlockWithProvider`, `UnlockWithVolumeKey`), is bound to the volume, and
   records the keyslot it came from (`-1` for a supplied key). Mutations that
-  need it (`AddKeyslot`, `ChangeKeyslot`, `AddRecoveryKey`, `Enroll`)
+  need it (`AddKeyslot`, `ChangeKeyslot`, `AddRecoveryKey`, `Enroll`,
+  `Reencrypt`)
   re-verify it against the digest under the exclusive lock, because the
   header may have changed since `Unlock`. Its bytes are not exported:
   `volkey.Borrow` is reachable only inside the module, so `dmcrypt` can hand
@@ -209,7 +212,8 @@ kinds with no single owner below the public API: defined once in
 `ErrPermissionDenied`, `ErrDeviceInUse`, `ErrDeviceChanged`,
 `ErrDeviceCacheStale`, `ErrLockContended`, `ErrMetadataLockUnavailable`) are
 defined once in `internal/device` the same way, and `pkg/wipe` re-exports
-the same values (`pkg/wipe/errors.go`). Errors are typed only: `forbidigo` in
+the ones it can return (`ErrDeviceInUse`, `ErrDeviceChanged`,
+`ErrPermissionDenied`, `ErrLockContended`, `pkg/wipe/errors.go`). Errors are typed only: `forbidigo` in
 `.golangci.yml` refuses `fmt.Errorf` everywhere but `_test.go` files and
 `test/`, and `errors.New` everywhere but a package's `errors.go`, where its
 sentinels are declared.
@@ -243,7 +247,7 @@ method that refused, and neither touches the device:
 | Sentinel | Returned when |
 |---|---|
 | `ErrClosed` | Any method except `Path` and `Close` is called after `Close`. `Close` itself is idempotent and returns `nil` the second time |
-| `ErrReadOnly` | A method that writes (`Format`, `Erase`, `AddKeyslot`, `ChangeKeyslot`, `RemoveKeyslot`, `AddToken`, `SetToken`, `RemoveToken`, `Enroll`, `AddRecoveryKey`, `RestorePrimaryHeader`, `ReplacePrimaryHeader`, `MigrateToFIPS`) is called on a `Volume` opened with `WithReadOnly`. A closed handle is checked first, so it reports `ErrClosed` |
+| `ErrReadOnly` | A method that writes (`Format`, `Erase`, `AddKeyslot`, `ChangeKeyslot`, `RemoveKeyslot`, `AddToken`, `SetToken`, `RemoveToken`, `Enroll`, `AddRecoveryKey`, `RestorePrimaryHeader`, `ReplacePrimaryHeader`, `MigrateToFIPS`, `Reencrypt`, `ResumeReencrypt`) is called on a `Volume` opened with `WithReadOnly`. A closed handle is checked first, so it reports `ErrClosed` |
 
 No "wrong passphrase" error exists: with an unauthenticated keyslot cipher a
 wrong passphrase and damaged key material look the same, so both match
@@ -362,8 +366,7 @@ make ci-full            # ci, then the container and the combined coverage gate
 
 Unit tests need no root, devices or network. The integration suite needs a real
 kernel (loop devices, device-mapper, the kernel keyring, mounts), so it runs in
-a container with the privilege set below. `make integration-test`, which CI's
-`Integration Tests` job runs, starts it as the `integration` service of
+a container with the privilege set below. `make integration-test` starts it as the `integration` service of
 `build/docker/devcontainer/compose.yaml`; the narrower targets under "Running
 part of the suite" start it through `test/tools/docker-run`.
 
@@ -375,8 +378,8 @@ aggregate above 90% does not excuse a package below it. Floors are in
 
 | Tier | Measured by | Gated in |
 |---|---|---|
-| `unit` | `make test-unit-norace` in CI (`make test-unit`, the same legs with `-race`, locally): every package from `go list ./...`, default tags | CI's image job, in the toolchain image (PR tier), and `make ci` |
-| `combined` | `make coverage-combined` inside the container: unit plus integration, with `-coverpkg` over the packages `coverage-floors.txt` lists as `combined` | CI's `Integration Tests` job (full tier) and `make ci-full` |
+| `unit` | `make test-unit-norace` in CI (`make test-unit`, the same legs with `-race`, locally): every package from `go list ./...`, default tags | CI's `Devcontainer image` job and `make ci` |
+| `combined` | `make coverage-combined` inside the container: unit plus integration, with `-coverpkg` over the packages `coverage-floors.txt` lists as `combined` | CI's `Integration coverage` job and `make ci-full` |
 
 `pkg/luks2`, `pkg/dmcrypt`, `pkg/filesystem`, `pkg/loop`, `internal/dm`,
 `internal/keyring` and `test/internal/harness` are held to 90% in the combined
@@ -390,29 +393,15 @@ for a package that no longer exists, and a package held to 90% in no tier.
 `go test -race ./pkg/luks2` has a budget of 240 s on the CI runner
 (`UNIT_TEST_TARGET`, printed against the measured time) and a hard ceiling of
 10 minutes (`UNIT_TEST_TIMEOUT`). Both are Makefile variables CI reads through
-`make test-unit`, in the PR tier's `Race` job.
+`make test-unit`, in the `Race` jobs.
 
-The race detector covers the default-tag build of every package on every
-event, in the PR tier's `Race` job; CI's image job runs the same unit legs
-without `-race`, with their coverage gate, in the devcontainer's toolchain
-image. A pull request that changes only Markdown or `docs/` skips both. The
-`Lint Gates` job (PR tier) runs `make lint-gates` when the Makefile defines
-that target. A draft pull request runs no CI at all, and `CI Gate` fails on it
-until it is marked ready. The workflow is an instance of the shared CI template
-at v1.35.1 (customized), which puts `make deps-check` on the PR tier: the image job runs it
-on every event, a docs-only pull request included, as it runs `make lint`. The
-full tier (FIPS, integration, and the image job's security and `trivy image`
-steps) runs on push to `main`, on
-`workflow_dispatch`, and on a pull request labelled `ci:full`; the nightly
-tier (Soak, the integration suite looped) runs on
-`workflow_dispatch` only. CI does not run on label events: the label is read
-when a run starts, so a `ci:full` added to an open pull request takes effect
-on its next push or update-branch, or through `workflow_dispatch`. `CI Gate`,
-the one required check, gates all three tiers: a full-tier or nightly job may
-be skipped only when its tier was not selected. The
-`integration`-tagged tests run in the container without `-race`. `make vet`
-vets both the default and `integration` configurations; a new build tag needs
-its own vet leg.
+The race detector covers the default-tag build of every package in the `Race`
+jobs; the `Devcontainer image` job runs the same unit legs without `-race`,
+with their coverage gate. The `integration`-tagged tests run in the container
+without `-race`. The jobs, their triggers and the one required check,
+`CI Gate`, are defined in `.github/workflows/ci.yml`, an instance of the shared
+CI template. `make vet` vets both the default and `integration`
+configurations; a new build tag needs its own vet leg.
 
 ### The integration container
 
@@ -535,8 +524,8 @@ host under `CI_CACHE_MAX_GIB` (default 32 GiB) by removing the largest unused
 volume.
 
 CI's integration image is named by its content instead: `make -s it-image`
-prints `go-luks2-ci-it:` and 16 hex digits of a hash over the tree, the
-uncommitted and untracked changes, the build proxy and the image label. A run
+prints `go-luks2-ci-it:` and 16 hex digits of a sha256 over the image's
+inputs (`make -n it-image` lists them). A run
 that finds that image already on the host skips the build, and holds it with a
 created, never-started lease container while the job runs, so the image survives the
 run and the next run of the same tree reuses it. `make ci-reap-stacks` removes
@@ -639,7 +628,8 @@ does not stop a `core_pattern` that pipes to a handler; the dumpable flag does.
 
 ## Online reencryption data path
 
-`pkg/luks2/reencrypt.go` rewrites a volume from an old volume key to a new
+The rotation runs offline, on an inactive device only (see **Open volumes**
+below). `pkg/luks2/reencrypt.go` rewrites a volume from an old volume key to a new
 one in place, following cryptsetup's `lib/luks2/luks2_reencrypt.c`. It is cut
 to key rotation: reencrypt mode, forward direction, checksum, journal or none
 resilience, data under one of the ciphers `Format` writes, reencryption
@@ -726,7 +716,7 @@ backward, encrypt, decrypt, an integrity change, a cipher outside the table,
 or a header with more than one segment. `ErrDeviceInUse`: the volume is open.
 `Unlock` refuses a volume in reencryption, since its requirement flag is set.
 
-**Open volumes**. This release rewrites only an inactive device: a mapped or
+**Open volumes**. Only an inactive device is rewritten: a mapped or
 mounted volume fails the exclusive claim with `ErrDeviceInUse` before
 anything is read or written. Online rotation under a live dm-crypt mapping
 (cryptsetup's dm reload of the hot zone) is not implemented.
