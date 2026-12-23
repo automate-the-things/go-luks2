@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -531,4 +532,128 @@ func TestVolumeAddRecoveryKeyRollsBackTheKeyslotIfTheTokenWriteFails(t *testing.
 	if got := len(metadata.Keyslots); got != 1 {
 		t.Errorf("keyslots after a rolled-back enrollment: %d, want 1 (the original passphrase only)", got)
 	}
+}
+
+// TestNewRecoveryKeyFailingRandomSourceReturnsNoKey: a random source that
+// fails yields no key and the reader's error as ErrIO. Not parallel: it
+// replaces crypto/rand.Reader and custody.
+//
+// go-enclave draws its page canaries through crypto/rand.Read, which is
+// fatal when a replaced Reader fails, so the reader is a deadRNG only for
+// the one read after the key's enclave exists: the read of the key bytes.
+func TestNewRecoveryKeyFailingRandomSourceReturnsNoKey(t *testing.T) {
+	readErr := errors.New("random source unavailable")
+	gate := &armedRNG{live: rand.Reader, dead: deadRNG{err: readErr}}
+	previous := rand.Reader
+	t.Cleanup(func() { rand.Reader = previous })
+	rand.Reader = gate
+	made := recordEnclaves(t, nil)
+	sized := custody.Sized
+	custody.Sized = func(n int) (enclave.ByteAccess, error) {
+		e, err := sized(n)
+		gate.armed = true
+		return e, err
+	}
+
+	rk, err := NewRecoveryKey()
+	if rk != nil {
+		rk.Destroy()
+		t.Fatal("NewRecoveryKey returned a key from a failing random source")
+	}
+	if !gate.fired {
+		t.Fatal("the failing read never happened, so the test proves nothing")
+	}
+	if !errors.Is(err, readErr) {
+		t.Errorf("NewRecoveryKey = %v, want the reader's error through errors.Is", err)
+	}
+	if errs.KindOf(err, nil) != ErrIO {
+		t.Errorf("NewRecoveryKey = %v, want kind ErrIO", err)
+	}
+	assertAllDead(t, "after the failed read", *made)
+}
+
+// armedRNG reads from live until armed, then fails exactly one read with
+// dead and goes back to live.
+type armedRNG struct {
+	live, dead   io.Reader
+	armed, fired bool
+}
+
+func (r *armedRNG) Read(b []byte) (int, error) {
+	if r.armed && !r.fired {
+		r.fired = true
+		return r.dead.Read(b)
+	}
+	return r.live.Read(b)
+}
+
+// recordEnclaves wraps custody so every enclave it creates is recorded;
+// fail, when set, decides by allocation number (from 1) whether Sized
+// fails. Not parallel: custody is package state.
+func recordEnclaves(t *testing.T, fail func(n int) bool) *[]enclave.ByteAccess {
+	t.Helper()
+	var made []enclave.ByteAccess
+	sizedCalls := 0
+	record := func(e enclave.ByteAccess, err error) (enclave.ByteAccess, error) {
+		if e != nil {
+			made = append(made, e)
+		}
+		return e, err
+	}
+	previous := custody
+	t.Cleanup(func() { custody = previous })
+	recording := previous
+	recording.Sized = func(n int) (enclave.ByteAccess, error) {
+		sizedCalls++
+		if fail != nil && fail(sizedCalls) {
+			return nil, errors.New("locked memory exhausted")
+		}
+		return record(previous.Sized(n))
+	}
+	recording.Moved = func(b []byte) (enclave.ByteAccess, error) { return record(previous.Moved(b)) }
+	recording.Copied = func(b []byte) (enclave.ByteAccess, error) { return record(previous.Copied(b)) }
+	custody = recording
+	return &made
+}
+
+func assertAllDead(t *testing.T, when string, made []enclave.ByteAccess) {
+	t.Helper()
+	if len(made) == 0 {
+		t.Fatalf("%s: no enclave was recorded, so the check proves nothing", when)
+	}
+	for i, e := range made {
+		if e.IsAlive() {
+			t.Errorf("%s: enclave %d of %d is still alive", when, i+1, len(made))
+		}
+	}
+}
+
+// TestNewRecoveryKeyLeavesNoLockedMemoryAlive: after a success and
+// Destroy, and after a render that fails once the random bytes exist,
+// every enclave NewRecoveryKey created is dead. Not parallel: custody is
+// package state.
+func TestNewRecoveryKeyLeavesNoLockedMemoryAlive(t *testing.T) {
+	t.Run("success then Destroy", func(t *testing.T) {
+		made := recordEnclaves(t, nil)
+		rk, err := NewRecoveryKey()
+		if err != nil {
+			t.Fatalf("NewRecoveryKey: %v", err)
+		}
+		rk.Destroy()
+		assertAllDead(t, "after Destroy", *made)
+	})
+	t.Run("render fails", func(t *testing.T) {
+		// The first allocation holds the random bytes; the second, the
+		// rendering, fails.
+		made := recordEnclaves(t, func(n int) bool { return n >= 2 })
+		rk, err := NewRecoveryKey()
+		if rk != nil {
+			rk.Destroy()
+			t.Fatal("NewRecoveryKey returned a key although its render failed")
+		}
+		if !errors.Is(err, ErrProtectedMemory) {
+			t.Errorf("NewRecoveryKey = %v, want ErrProtectedMemory", err)
+		}
+		assertAllDead(t, "after the failed render", *made)
+	})
 }
