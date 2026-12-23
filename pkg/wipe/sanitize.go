@@ -271,7 +271,8 @@ func writePass(ctx context.Context, f passFile, path string, size int64, stream 
 		}
 		stream.fill(buffer[:n], off)
 		if _, err := f.WriteAt(buffer[:n], off); err != nil {
-			return &errs.Error{Kind: errs.ErrIO, Detail: "write wipe pass on " + path, Err: err}
+			return &errs.Error{Kind: errs.ErrIO, Detail: fmt.Sprintf("write wipe pass %d of %d on %s: %d of %d bytes written",
+				passNum, totalPasses, path, off, size), Err: err}
 		}
 		off += n
 
