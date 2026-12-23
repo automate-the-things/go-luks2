@@ -209,15 +209,22 @@ func TestWipeErrors(t *testing.T) {
 		name   string
 		device string
 		params wipe.Params
+		want   error // nil: any error
 	}{
-		{"nonexistent-device", "/nonexistent/device", wipe.Params{Patterns: patternsOf(1, false)}},
-		{"zero-passes", "/tmp/test", wipe.Params{}},
+		{"nonexistent-device", "/nonexistent/device", wipe.Params{Patterns: patternsOf(1, false)}, luks2.ErrDeviceNotFound},
+		// The zero Params is one Zeros pass, not an error: this case fails
+		// only because its path does not exist.
+		{"zero-passes", "/tmp/test", wipe.Params{}, nil},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := wipe.Sanitize(context.Background(), tt.device, tt.params); err == nil {
+			err := wipe.Sanitize(context.Background(), tt.device, tt.params)
+			if err == nil {
 				t.Fatal("Expected error, got nil")
+			}
+			if tt.want != nil && !errors.Is(err, tt.want) {
+				t.Fatalf("Sanitize = %v, want %v", err, tt.want)
 			}
 		})
 	}
