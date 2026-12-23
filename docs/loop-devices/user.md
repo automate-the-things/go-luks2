@@ -26,8 +26,8 @@ open.
 ```bash
 sudo luks2 unmount /mnt/encrypted
 sudo luks2 close luks-auto
-sudo losetup -j /srv/data.luks          # e.g. /dev/loop0: ... (/srv/data.luks)
-sudo losetup -d /dev/loop0
+sudo losetup -j /srv/data.luks          # shows the device
+sudo losetup -d "$(sudo losetup -n -O NAME -j /srv/data.luks)"
 ```
 
 `luks2 close` does not detach the loop device; `losetup -d` does.
@@ -35,8 +35,8 @@ sudo losetup -d /dev/loop0
 ## Open an existing encrypted file
 
 ```bash
-sudo losetup -f --show /srv/data.luks   # prints e.g. /dev/loop0
-sudo luks2 open /dev/loop0 data
+dev=$(sudo losetup -f --show /srv/data.luks)   # the device attach chose
+sudo luks2 open "$dev" data
 sudo luks2 mount data /mnt/data
 ```
 

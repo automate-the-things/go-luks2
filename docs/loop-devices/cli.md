@@ -34,8 +34,8 @@ sudo luks2 mount luks-auto /mnt/encrypted
 # later
 sudo luks2 unmount /mnt/encrypted
 sudo luks2 close luks-auto
-sudo losetup -j /srv/data.luks          # shows the device, e.g. /dev/loop0
-sudo losetup -d /dev/loop0
+sudo losetup -j /srv/data.luks          # shows the device
+sudo losetup -d "$(sudo losetup -n -O NAME -j /srv/data.luks)"
 ```
 
 | Failure | What is printed | Status |
@@ -57,8 +57,8 @@ luks2 open [--key-file <path>] <device> <name>
 device: <path>` (status 1); attach it first:
 
 ```bash
-sudo losetup -f --show /srv/data.luks   # prints e.g. /dev/loop0
-sudo luks2 open /dev/loop0 data
+dev=$(sudo losetup -f --show /srv/data.luks)   # the device attach chose
+sudo luks2 open "$dev" data
 ```
 
 ## close

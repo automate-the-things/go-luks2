@@ -37,7 +37,7 @@ var (
 | Name | Contract |
 |---|---|
 | `Attach` | Attaches `file`, read-write and whole, to a free loop device and waits for its node to appear. The `Device` records the file's device and inode from the descriptor handed to `LOOP_SET_FD`. |
-| `Find` | Returns the loop device whose backing file has the same device and inode as `file`, whatever path either was named by. With several, the first in `/sys/block` directory order. |
+| `Find` | Returns the loop device whose backing file has the same device and inode as `file`, whatever path either was named by. With several, the first in filename order (`loop10` before `loop2`). |
 | `Lookup` | Returns a `Device` for a `/dev/loopN` node, attached or not. It records what the device is attached to now, or nothing; that is what `Detach` later holds it to. |
 | `Device.Path` | The node, such as `/dev/loop0`, as `Attach` built it or the caller passed it. |
 | `Device.BackingFile` | The absolute path of the backing file when the `Device` was obtained, or `""` for a `Device` from `Lookup` on an idle device. It is recorded once and not re-read. |
@@ -58,7 +58,8 @@ var (
 - **No success without an authoritative observation.** `Detach` returns
   `Released` only after sysfs shows the association gone: the backing file
   changed from the one recorded before the clear, or, if that first reading
-  failed, the device shows nothing attached. An unreadable state is retried and
+  failed, the device shows nothing attached; or if an earlier reading showed
+  nothing attached. An unreadable state is retried and
   never concluded from. A device whose `/sys/block` entry is missing (a udev
   symlink, a partition) is unreadable, not unattached.
 - **Our descriptor is closed before the wait**, because the release cannot
@@ -106,7 +107,7 @@ than "unattached" is an `ErrIO` error.
 |---|---|---|
 | `ErrNotFound` | `Find` | No device is backed by the file, and every candidate was readable |
 | `ErrNodeAbsent` | `Attach` | The kernel allocated a number and no `/dev/loopN` appeared within the bound. The allocation succeeded; this is not "no loop devices available". Check that devtmpfs or udev creates nodes in this mount namespace. |
-| `ErrDetachIncomplete` | `Detach` | The clear was accepted and the release was not observed by the bound, with no autoclear flag seen. The detail says which: "something else still holds the device open" (a holder to find) or "the device's state was unreadable for N of M checks" (a host to fix), by whichever dominated the wait. |
+| `ErrDetachIncomplete` | `Detach` | The clear was accepted and the release was not observed by the bound, with no autoclear flag seen. The detail says which: "something else still holds the device open" (a holder to find) or "the device's state was unreadable for N of M checks" (a host to fix), by whichever dominated the wait, or "still attached", and its state before the detach could not be read. |
 | `ErrDeviceReassigned` | `Detach` | The device is backed by a different file than when the `Device` was obtained, or by a file where it had none. Nothing was done. |
 | `ErrIO` (`luks2.ErrIO`) | all | Opening the file, `/dev/loop-control` or the node failed; `LOOP_CTL_GET_FREE`, `LOOP_SET_FD` or `LOOP_CLR_FD` failed; the backing identity could not be read; `Lookup` could not read the device's sysfs state; `Detach` found nothing attached; `Find` could not inspect a candidate |
 | `ErrInvalidArgument` (`luks2.ErrInvalidArgument`) | `Lookup` | The path is not `/dev/loopN` |
