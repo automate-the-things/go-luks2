@@ -141,9 +141,8 @@ loaded and the target resumed. Nothing is written to the volume or to disk.
   substitute. A seccomp block, a release that does not take and a pre-existing
   entry cannot be produced for real, so they are injected here; `Live()` is the
   real implementation.
-- **Integration:** `TestCheckKeyringPassesOnARealKernel`
-  (`pkg/dmcrypt/activate_integration_test.go`), the keyring suite under
-  `test/integration/keyring` and the activation tests under
+- **Integration:** the keyring suite under
+  `test/integration/keyring` (`TestCheckKeyringPassesOnARealKernel` among them) and the activation tests under
   `test/integration/dmcrypt` run against a real kernel, in a container with `test/integration/seccomp.json` (Docker's default profile plus
   an allow block for the three syscalls). See
   [volumes/engineering.md](../volumes/engineering.md).

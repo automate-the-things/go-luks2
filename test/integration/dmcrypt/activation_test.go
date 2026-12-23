@@ -60,7 +60,11 @@ func attachLoop(t *testing.T, image string) string {
 	if err != nil {
 		t.Fatalf("attaching %s failed: %v", image, err)
 	}
-	t.Cleanup(func() { _ = harness.DetachLoopDevice(loopDev) })
+	t.Cleanup(func() {
+		if err := harness.DetachLoopDevice(loopDev); err != nil {
+			t.Errorf("detaching %s failed: %v", loopDev, err)
+		}
+	})
 	return loopDev
 }
 
@@ -124,6 +128,13 @@ func openAndUnlock(t *testing.T, device string, passphrase []byte) (*luks2.Volum
 // refuses the activation; a mapping live under an identity other than the
 // recorded one is deactivated rather than left unattributable.
 func activateRecorded(v *luks2.Volume, key *luks2.Key, name string) error {
+	_, err := activateRecordedMapping(v, key, name)
+	return err
+}
+
+// activateRecordedMapping is activateRecorded that also returns the Mapping
+// Activate reported.
+func activateRecordedMapping(v *luks2.Volume, key *luks2.Key, name string) (*dmcrypt.Mapping, error) {
 	ctx := context.Background()
 	var mapping *dmcrypt.Mapping
 	err := runSuite.Ledger.ActivateRecordedAhead(runSuite.Remover, v.Path(), name, func() error {
@@ -134,7 +145,7 @@ func activateRecorded(v *luks2.Volume, key *luks2.Key, name string) error {
 	if err != nil && mapping != nil {
 		_ = dmcrypt.Deactivate(ctx, name)
 	}
-	return err
+	return mapping, err
 }
 
 // mappedPath resolves name's mapping to its device-mapper path through pkg/dmcrypt.Lookup.
@@ -319,6 +330,79 @@ func TestActivateUnderTheLongestValidNameOnTheRealKernel(t *testing.T) {
 	}
 	if isActive(name) {
 		t.Fatal("the mapping is still there after Deactivate")
+	}
+}
+
+
+// TestActivateDeactivateLookupRoundTrip is the end-to-end happy path: a
+// real dm-crypt target is created, named, found by Lookup, read from and
+// written to through its mapped path, and torn down again.
+func TestActivateDeactivateLookupRoundTrip(t *testing.T) {
+	name := runVolume(t, "roundtrip")
+	loopDev := libraryVolumeLoop(t, "roundtrip.img")
+	v, key := openAndUnlock(t, loopDev, []byte(canonicalPassphrase))
+
+	defer releaseVolume(t, name)
+	mapping, err := activateRecordedMapping(v, key, name)
+	if err != nil {
+		t.Fatalf("Activate failed: %v", err)
+	}
+	if mapping.Name != name {
+		t.Fatalf("mapping.Name = %q, want %q", mapping.Name, name)
+	}
+	if mapping.Path() != "/dev/mapper/"+name {
+		t.Fatalf("mapping.Path() = %q", mapping.Path())
+	}
+
+	looked, err := dmcrypt.Lookup(context.Background(), name)
+	if err != nil {
+		t.Fatalf("Lookup failed right after Activate: %v", err)
+	}
+	if looked.UUID != mapping.UUID || looked.Major != mapping.Major || looked.Minor != mapping.Minor {
+		t.Fatalf("Lookup = %+v, want the identity Activate reported: %+v", looked, mapping)
+	}
+
+	// A write through the mapping and a read-back agree only if the kernel
+	// resolved the keyring reference and decrypts with the right key.
+	written := bytes.Repeat([]byte{0xA5}, 4096)
+	writeThroughMapping(t, name, written)
+	if !bytes.Equal(readThroughMapping(t, name, len(written)), written) {
+		t.Fatal("the mapped device did not read back what was written to it")
+	}
+
+	if err := dmcrypt.Deactivate(context.Background(), name); err != nil {
+		t.Fatalf("Deactivate failed: %v", err)
+	}
+	if _, err := dmcrypt.Lookup(context.Background(), name); !errors.Is(err, dmcrypt.ErrNotActive) {
+		t.Fatalf("Lookup after Deactivate = %v, want ErrNotActive", err)
+	}
+}
+
+// TestActivateRefusesAnAlreadyActiveNameOnTheRealKernel confirms the
+// early refusal reaches the real device-mapper control node.
+func TestActivateRefusesAnAlreadyActiveNameOnTheRealKernel(t *testing.T) {
+	name := runVolume(t, "already-active")
+	loopDev := libraryVolumeLoop(t, "already-active.img")
+	v, key := openAndUnlock(t, loopDev, []byte(canonicalPassphrase))
+
+	defer releaseVolume(t, name)
+	if err := activateRecorded(v, key, name); err != nil {
+		t.Fatalf("the first Activate failed: %v", err)
+	}
+	if err := activateRecorded(v, key, name); !errors.Is(err, dmcrypt.ErrActive) {
+		t.Fatalf("a second Activate under the same name = %v, want ErrActive", err)
+	}
+	if !isActive(name) {
+		t.Fatal("the refused second Activate took down the first mapping")
+	}
+}
+
+// TestDeactivateReportsErrNotActiveOnTheRealKernel is Lookup's refusal
+// sibling, against the real control node.
+func TestDeactivateReportsErrNotActiveOnTheRealKernel(t *testing.T) {
+	name := runVolume(t, "never-activated")
+	if err := dmcrypt.Deactivate(context.Background(), name); !errors.Is(err, dmcrypt.ErrNotActive) {
+		t.Fatalf("Deactivate of a name nothing opened = %v, want ErrNotActive", err)
 	}
 }
 
