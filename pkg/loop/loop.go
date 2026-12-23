@@ -176,7 +176,12 @@ func attach(ctx context.Context, file string, s sys) (*Device, error) {
 	// LOOP_CTL_GET_FREE does not reserve the device, so EBUSY means ask for another, as losetup does.
 	var lastErr error
 	for range s.attachAttempts {
-		path, err := attachFreeLoopDevice(ctx, loopControl, backingFile, s)
+		// Outside the retry: EBUSY from LOOP_CTL_GET_FREE is not a lost race.
+		devNum, err := s.getFree(loopControl)
+		if err != nil {
+			return nil, &errs.Error{Kind: errs.ErrIO, Detail: "LOOP_CTL_GET_FREE failed", Err: err}
+		}
+		path, err := attachFreeLoopDevice(ctx, devNum, backingFile, s)
 		if err == nil {
 			return &Device{path: path, backing: abs, ident: ident, sys: s}, nil
 		}
@@ -188,15 +193,9 @@ func attach(ctx context.Context, file string, s sys) (*Device, error) {
 	return nil, lastErr
 }
 
-// attachFreeLoopDevice attaches backingFile to the device LOOP_CTL_GET_FREE
-// names.
-func attachFreeLoopDevice(ctx context.Context, loopControl, backingFile *os.File, s sys) (string, error) {
-	// Get a free loop device number.
-	devNum, err := s.getFree(loopControl)
-	if err != nil {
-		return "", &errs.Error{Kind: errs.ErrIO, Detail: fmt.Sprintf("LOOP_CTL_GET_FREE failed: %v", err)}
-	}
-
+// attachFreeLoopDevice attaches backingFile to loop device devNum, the
+// number LOOP_CTL_GET_FREE named.
+func attachFreeLoopDevice(ctx context.Context, devNum uintptr, backingFile *os.File, s sys) (string, error) {
 	loopDevice := fmt.Sprintf("%s/loop%d", s.devDir, devNum)
 
 	// LOOP_CTL_GET_FREE does not create /dev/loop<N>; wait for udev or devtmpfs to make it.
