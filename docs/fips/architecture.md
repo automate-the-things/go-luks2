@@ -13,8 +13,9 @@ substitute so the policy is tested in every ordinary run
 
 ## The problem and the shape chosen
 
-Argon2 comes from `golang.org/x/crypto`, outside the Go Cryptographic Module,
-so `GODEBUG=fips140=only` cannot stop it running — the runtime flag alone is
+Argon2 comes from `golang.org/x/crypto/argon2`, outside the Go Cryptographic
+Module; only `internal/kdf` (`kdf.go`) imports it. Being outside the module,
+it is not something `GODEBUG=fips140=only` can stop running — the runtime flag alone is
 not enough. The library adds its own refusal rather than relying on the
 module boundary: `fips.Mode.RequireKDF` (`internal/fips`) refuses Argon2 in
 FIPS mode with `ErrFIPSNotApproved`, and it is called wherever an Argon2 KDF
@@ -25,8 +26,16 @@ could be chosen or run:
   `Volume` methods that take a `KDFParams`. It resolves an empty type to the
   default first, so an Argon2 cost with no type is refused too.
 - `createKDF`, when a keyslot's KDF is built.
-- `screenKDFParameters`, when a keyslot already on disk is screened.
-- `kdf.Deriver` (`internal/kdf`), before any derivation runs.
+- `screenKDFParameters` (`pkg/luks2/keyslotscreen.go`), when a keyslot already
+  on disk is screened.
+- `kdf.Deriver` (`internal/kdf`), in `DerivePlain`, which `Derive` calls,
+  before any derivation runs.
+
+`RequireKDF` refuses the names `argon2i` and `argon2id`, compared without case
+or surrounding space, and passes every other name. `internal/kdf` also exports
+`DeriveArgon2i` and `DeriveArgon2id`, which run with no FIPS check. In
+`pkg/luks2` only the `deriveArgon2i` and `deriveArgon2id` wrappers in
+`kdf.go` call them, and only tests call those wrappers.
 
 So a FIPS process can neither create nor open an Argon2 keyslot regardless of
 how the header got there. `MigrateToFIPS` decides what it must replace with a
