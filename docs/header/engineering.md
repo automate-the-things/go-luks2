@@ -53,7 +53,9 @@ unexported into `internal/header`.
 - Every write applies the full structural validator first, with these
   exceptions. `RestorePrimaryHeader`, `ReplacePrimaryHeader` and stale-copy
   repair apply only the header-wide rules. Reencryption init and checkpoint
-  headers are written without the validator.
+  headers apply the header-wide rules too (`writeReencryptHeader` calls
+  `ValidateHeaderWideStructure` after encoding, before the first write);
+  only the requirement check is bypassed.
 - `(*Volume).SecondaryHeader`/`RestorePrimaryHeader` never read or derive
   against the data segment; the import/migration code that shares this
   invariant is [fips/engineering.md](../fips/engineering.md).

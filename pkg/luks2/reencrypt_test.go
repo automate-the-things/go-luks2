@@ -721,3 +721,37 @@ func TestReencryptRefusesIntegrity(t *testing.T) {
 		}
 	})
 }
+
+// TestReencryptHeaderWriteValidates proves a reencryption header that breaks a
+// header-wide rule is refused before a byte of it reaches the device.
+func TestReencryptHeaderWriteValidates(t *testing.T) {
+	f := newReencFixture(t, 512)
+	before, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, dev, err := lockKeyslotDevice(context.Background(), f.path, reencTestSys())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	hdr, m, err := header.ReadHeaderCopyFrom(dev.file, header.PrimaryHeaderOffset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := hdr.SequenceID
+	m.Config.KeyslotsSize = "4097"
+	if err := writeReencryptHeader(context.Background(), dev, hdr, m, "write the reencryption init header"); err == nil {
+		t.Fatal("a header with a broken keyslots_size was written")
+	}
+	if hdr.SequenceID != seq {
+		t.Fatalf("sequence id %d after the refusal, want %d", hdr.SequenceID, seq)
+	}
+	after, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("the refused header changed the device")
+	}
+}
