@@ -14,9 +14,9 @@ more are documented here for how they treat a loop device.
 | `close <name>` | Never detaches one | [volumes/cli.md](../volumes/cli.md#close) |
 
 Exit statuses follow [volumes/cli.md](../volumes/cli.md#exit-status)
-(`exitTable` in `internal/cli/exit.go`). `loop.ErrPermissionDenied` is the
-shared device sentinel, so it exits 2; every other loop-device error exits 1.
-Root is required.
+(`exitTable` in `internal/cli/exit.go`). No loop-device error has a row of
+its own: a refused open comes back as an I/O error, not
+`loop.ErrPermissionDenied`, so each exits 1. Root is required.
 
 ## create (file volume)
 
@@ -40,7 +40,7 @@ sudo losetup -d /dev/loop0
 
 | Failure | What is printed | Status |
 |---|---|---|
-| The attach fails | `Failed to set up a loop device for <path>: …`, `The container was formatted but is not open. Attach a loop device by hand:` and `losetup -f --show <path>`. The formatted file is kept. | 1, or 2 when permission is denied |
+| The attach fails | `Failed to set up a loop device for <path>: …`, `The container was formatted but is not open. Attach a loop device by hand:` and `losetup -f --show <path>`. The formatted file is kept. | 1 |
 | Opening, unlocking or activating on the loop device fails | `Failed to open /dev/loopN: …`, then `Detached loop device /dev/loopN.` or, if that detach failed, `Failed to detach loop device /dev/loopN: …` and `Detach it with: losetup -d /dev/loopN`; last, `The container at <path> was formatted but is not open.` | The open failure's own status |
 | `mkfs` fails | `Failed to create the <filesystem> filesystem: …`. `luks-auto` is closed and then the loop device detached (not attempted if the close failed); a failed step prints `Failed to close luks-auto: …; run: luks2 close luks-auto` or `Failed to detach /dev/loopN: …; run: losetup -d /dev/loopN` | The mkfs failure's status |
 

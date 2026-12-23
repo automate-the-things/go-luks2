@@ -1,6 +1,6 @@
 # Loop devices — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against base/331 (a9c840c)
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -94,9 +94,9 @@ Bounds, on the package's clock:
 
 Match with `errors.Is` on the sentinel. Errors are `*loop.Error` with `Op`
 (`Attach`, `Find`, `Lookup`, `Device.Detach`) and `Path` set, except that a
-failure to list `/sys/block` in `Find`, or a `Lookup` whose read of the
-device's `backing_file` fails for a reason other than "unattached", comes back
-as the bare `os` error.
+failure to list `/sys/block` in `Find` comes back as the bare `os` error. A
+`Lookup` whose read of the device's `backing_file` fails for a reason other
+than "unattached" is an `ErrIO` error.
 
 | Error | From | When |
 |---|---|---|
@@ -104,7 +104,7 @@ as the bare `os` error.
 | `ErrNodeAbsent` | `Attach` | The kernel allocated a number and no `/dev/loopN` appeared within the bound. The allocation succeeded; this is not "no loop devices available". Check that devtmpfs or udev creates nodes in this mount namespace. |
 | `ErrDetachIncomplete` | `Detach` | The clear was accepted and the release was not observed by the bound, with no autoclear flag seen. The detail says which: "something else still holds the device open" (a holder to find) or "the device's state was unreadable for N of M checks" (a host to fix), by whichever dominated the wait. |
 | `ErrDeviceReassigned` | `Detach` | The device is backed by a different file than when the `Device` was obtained, or by a file where it had none. Nothing was done. |
-| `ErrIO` (`luks2.ErrIO`) | all | Opening the file, `/dev/loop-control` or the node failed; `LOOP_CTL_GET_FREE`, `LOOP_SET_FD` or `LOOP_CLR_FD` failed; the backing identity could not be read; `Detach` found nothing attached; `Find` could not inspect a candidate |
+| `ErrIO` (`luks2.ErrIO`) | all | Opening the file, `/dev/loop-control` or the node failed; `LOOP_CTL_GET_FREE`, `LOOP_SET_FD` or `LOOP_CLR_FD` failed; the backing identity could not be read; `Lookup` could not read the device's sysfs state; `Detach` found nothing attached; `Find` could not inspect a candidate |
 | `ErrInvalidArgument` (`luks2.ErrInvalidArgument`) | `Lookup` | The path is not `/dev/loopN` |
 | `context.Canceled`, `context.DeadlineExceeded` | all | The context ended |
 | `ErrPermissionDenied` | none | Declared for the shared vocabulary. A refused open is an `ErrIO` error wrapping the `os` error (which matches `fs.ErrPermission`), not this sentinel. |
@@ -149,10 +149,13 @@ any other failure means the state could not be read.
   unit-tested in `internal/cli` against a fake `looper`. The CLI integration
   suite drives `create` on a loop device the harness attached, not the
   file-volume path that attaches one itself.
-- **Coverage.** `pkg/loop`'s ioctl paths need a real device, so it gates on the
-  combined unit+integration tier, as the other root-only packages do.
-- **Isolation.** Loop devices are not namespaced. The test harness records
-  every device it attaches in a host-side ledger and detaches only those.
+- **Coverage.** `pkg/loop`'s ioctl paths need a real device. `coverage-floors.txt`
+  sets a low `unit` floor and a `combined` (unit+integration) floor, as for
+  the other root-only packages.
+- **Isolation.** Loop devices are not namespaced. The test harness
+  (`test/internal/harness`) records the backing files and run roots it
+  creates in a host-side ledger, and detaches only loop devices still backed
+  by a recorded file, after re-checking their identity.
 
 ## Observability
 
