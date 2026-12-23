@@ -1,6 +1,6 @@
 # Filesystems — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 Package `github.com/jeremyhahn/go-luks2/pkg/filesystem`. Linux only. Every name
@@ -29,7 +29,7 @@ below is checked against `go doc -all ./pkg/filesystem`.
 |---|---|
 | `Type` | `string`, spelled as `blkid` and the tools spell it (`vfat`, not `fat32`) |
 | `Ext4`, `XFS`, `ZFS`, `FAT32` | `"ext4"`, `"xfs"`, `"zfs"`, `"vfat"`. `Supported()` returns these four. |
-| `MakeParams` | `Label string`, `BlockSize int` (ext4/xfs, 0 = default), `Force bool`, `Ext4 *Ext4Params`, `XFS *XFSParams`, `ZFS *ZFSParams`. The zero value means library policy. |
+| `MakeParams` | `Label string`, `BlockSize int` (ext4 only, 0 = default; xfs takes `XFSParams.BlockSize`), `Force bool`, `Ext4 *Ext4Params`, `XFS *XFSParams`, `ZFS *ZFSParams`. The zero value means library policy. |
 | `Ext4Params` | `JournalSize`, `InodeSize`, `InodesPerGroup int`; `ReservedBlocksPercent float64`; `StrideSize`, `StripeWidth int`; `DisableMetadataChecksums`, `EnableLargeDir`, `Enable64bit bool` |
 | `XFSParams` | `AgCount`, `BlockSize`, `InodeSize`, `SectorSize`, `LogSize int`; `RealTime`, `RefLink`, `BigTime`, `NoAlign bool` |
 | `ZFSParams` | `PoolName`, `DatasetName`, `Compression`, `RecordSize`, `MountPoint string`; `Ashift int`; `EnableDedup bool`; `Features []string`; `Properties map[string]string` |
@@ -37,7 +37,7 @@ below is checked against `go doc -all ./pkg/filesystem`.
 | `Info` | `Type Type`, `Label`, `UUID string`, `BlockSize int`, `TotalSize`, `UsedSize`, `FreeSize uint64`, `MountPoint string` |
 | `MountParams` | `Source`, `Target string`, `Type Type` (empty = detect), `Flags uintptr` (`mount(2)` flags), `Data string` |
 | `UnmountFlags` | `int`. `Force`, `Detach`, `Expire`; zero is an ordinary unmount. |
-| `Error` | Alias of the internal error shape: a classifying `Kind`, a `Detail` string and a wrapped `Err`. |
+| `Error` | Alias of the internal error shape: `Op` and `Path` (the call and its device or target), a classifying `Kind`, a `Detail` string and a wrapped `Err`. |
 | `CommandError` | `Command string`, `ExitCode int`, `Output string`, `Err error`; has `Error()` and `Unwrap()`. |
 
 `Info.TotalSize`, `UsedSize`, `FreeSize` and `MountPoint` are reserved: `Inspect`
@@ -59,7 +59,8 @@ does not fill them.
 | `Inspect` | `blkid` | `-o export -- device` |
 
 `Make` for ZFS requires `MakeParams.ZFS` with a `PoolName`. `DatasetName` empty or
-`root` creates the pool only.
+`root` creates the pool only. `Force` reaches `mkfs.ext4`, `mkfs.xfs` and
+`zpool create`; `mkfs.fat` gets no force flag. vfat uses only `Label`.
 
 ## Invariants
 
@@ -84,8 +85,8 @@ does not fill them.
 - `Check` never writes for ext4, xfs and vfat. A ZFS `Check` starts a scrub,
   which repairs damaged data on a redundant pool, and returns once it has
   started.
-- `Repair` for ext4 treats `e2fsck` exit 1 (corrected) and 2 (corrected, reboot
-  requested) as success; a status with an uncorrected or failure bit is an
+- `Repair` for ext4 treats `e2fsck` exits 1 to 3 (bit 1 corrected, bit 2
+  corrected and reboot requested) as success; a status with an uncorrected or failure bit is an
   error. A vfat repair that `fsck.fat` reports by exiting 1 is confirmed with a
   read-only recheck. `xfs_repair` and `zpool scrub` report neither, so their
   `CheckResult` is always zero. ZFS ignores repair.
@@ -97,16 +98,17 @@ does not fill them.
 
 | Error | Returned when |
 |---|---|
-| `ErrInvalidArgument` | A ZFS pool, dataset, feature or property name could be read as an option or breaks the tool's naming rules; `ZFSParams` missing or `PoolName` empty on a ZFS `Make`; a bad `UnmountFlags`; a `Mount` target that does not exist. |
+| `ErrInvalidArgument` | A ZFS pool, dataset, feature or property name could be read as an option or breaks the tool's naming rules (also the pool name of a ZFS `Check` or `Repair`); a ZFS `Compression` or `RecordSize` that is not such a token; `Ashift` other than 0 or 9 to 16; a `MountPoint` that is not an absolute path, `none` or `legacy`; a property value with a NUL or newline; `ZFSParams` missing or `PoolName` empty on a ZFS `Make`; a bad `UnmountFlags`; a `Mount` target that does not exist. |
 | `ErrUnsupported` | `Make`, `Check` or `Repair` is given a type outside `Supported()`, including `ext2`, `ext3` and the empty string. |
 | `ErrNotDetected` | `Detect`, or `Mount` with no type, found no signature, more than one, or one that is not a filesystem. The message names what was found. |
 | `ErrTool` | A program is not in the fixed directories, or it or a directory above it is owned by another user or writable by group or others. |
 | `ErrNotMounted` | `Unmount`'s target is not a mount point. |
-| `*CommandError` | A creator, checker or `blkid` ran and exited unsuccessfully, or could not be started. `ExitCode` is -1 when it did not start or did not exit normally. `Output` is its combined stdout and stderr. `Command` is the program, or `zpool create` / `zfs create` for ZFS `Make`. `Unwrap` reaches the run error, so a program that was not found also matches `ErrTool`. |
+| `*CommandError` | A creator, checker or `blkid` ran and exited unsuccessfully, or could not be started. `ExitCode` is -1 when it did not start or did not exit normally. `Output` is its combined stdout and stderr, except for `blkid` in `Detect` and type-detecting `Mount`, where it is stdout only. `Command` is the program, or `zpool create` / `zfs create` for ZFS `Make`. `Unwrap` reaches the run error, so a program that was not found also matches `ErrTool`. |
 | `Error` with an I/O kind | A failed `mount(2)` or `umount2(2)` other than `EINVAL`, or an unreadable mount table. |
 
 `Inspect` reports a `blkid` failure as an `Error` whose detail is `blkid failed`;
-its kind is `ErrTool` when the program was unavailable. Match with
+its kind is the context error when `ctx` ended, and `ErrTool` otherwise, whether
+the program was unavailable or exited nonzero. Match with
 `errors.Is` for the sentinels and `errors.As` for `*CommandError`.
 
 When a tool is absent: `Make`, `Check`, `Repair` and `Detect` return a
