@@ -1,6 +1,6 @@
 # FIPS 140-3 — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against a9c840c
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Prerequisites: a build running under `GODEBUG=fips140=on` or
@@ -10,11 +10,13 @@ runtime setting.
 ## Create a volume that is FIPS-compliant from the start
 
 ```bash
-GODEBUG=fips140=only sudo luks2 create /dev/sdb1
+sudo env GODEBUG=fips140=only luks2 create /dev/sdb1
 ```
 
 No options are needed: the default KDF in FIPS mode is already
 PBKDF2-SHA512. Requesting Argon2 explicitly is refused before any prompt.
+`sudo` drops most of the caller's environment, so set `GODEBUG` through
+`env` after `sudo`, as above.
 
 ## Bring an existing (non-FIPS) volume into compliance
 

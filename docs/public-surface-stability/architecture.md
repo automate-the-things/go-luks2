@@ -1,6 +1,6 @@
 # Public-surface stability — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-10 against 69c3e0c
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 What go-luks2 promises to keep, the version each promise is made under, and
@@ -35,9 +35,10 @@ cryptsetup and the reverse, and breaking that is a defect, not a version bump
 | `github.com/jeremyhahn/go-luks2/pkg/wipe` | Crypto-erase and full-device sanitization | [wipe](../wipe/) | `test/tools/apidump/surface/wipe.tsv` |
 
 Each listing is the package's exported API, one declaration per line, in the
-format `apidump dump` writes: kind, name, declaring file. Struct fields and
-interface methods are recorded with their type (`fields Params{...}`), so a
-removed field or method is a removed line. Nothing under `internal/` or
+format `apidump dump` writes: kind, name, declaring file. A struct's field names
+and an interface's method names are recorded on one line per type
+(`fields KDFParams{Type,Hash,...}`, `ifacemethods KeyProvider{...}`), so a
+removed field or method changes that line. Nothing under `internal/` or
 `cmd/` is a Go surface.
 
 ## The `luks2` command
@@ -97,7 +98,8 @@ aliases, no upgrade path. The cleanest API wins.
 What counts as incompatible is the list in the [versioning
 policy](../README.md#versioning-policy): a removed or renamed export, a
 changed signature, a changed error a caller is documented to match, a refused
-input that used to be accepted.
+input that used to be accepted, a change to what is written to a LUKS2
+header.
 
 ## Guards
 
@@ -178,5 +180,4 @@ Each guard fails the build on an incompatible change.
   worktree only. Then put the tag first in `releaseImages`
   (`pkg/luks2/releaseimage_test.go`) and commit the two files. A release whose
   image cannot be written keeps its entry with `skip` set to the reason.
-  The current two images were written from their release preparation commits
-  (`source_rev` in each sidecar), as the tags were not in the clone.
+  Each sidecar's `source_rev` names the commit its image was written from.
