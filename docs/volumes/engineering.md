@@ -335,7 +335,6 @@ separate test (`TestSeamAllowlistNamesOnlyRealSeams`) keeps the allowlist
 honest if one is ever added.
 
 Integration tests live under `test/integration/<package>/`, except
-`pkg/dmcrypt/activate_integration_test.go`,
 `test/internal/harness/system_integration_test.go` and four white-box files in
 `pkg/luks2` (`canonicalconformance_integration_test.go`,
 `lockcompat_integration_test.go`, `lockwait_integration_test.go` and
