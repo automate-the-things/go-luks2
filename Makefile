@@ -754,9 +754,8 @@ API_GOLDEN_TESTS='^(TestCLISurface|TestTokenGolden|TestReleaseImage|TestUpgradeF
 RELEASE_IMAGES=pkg/luks2/testdata/releases
 API_GOLDEN_PKGS=./internal/cli ./pkg/luks2 ./pkg/keyprovider
 
-api-dump: ## Print the exported API of every pkg/ package and cmd/luks2
+api-dump: ## Print the exported API of every pkg/ package
 	@for p in $(API_PKGS); do $(GO) run ./test/tools/apidump dump ./pkg/$$p || exit 1; done
-	@$(GO) run ./test/tools/apidump dump ./cmd/luks2
 
 api-diff: ## Gate: every pkg/ package matches its listing in test/tools/apidump/surface; pkg/luks2 honors baseline/disposition-luks2.tsv; the luks2 CLI surface and token JSON match their goldens
 	@$(GO) run ./test/tools/apidump honor $(API_BASELINE)/luks2.tsv $(API_BASELINE)/disposition-luks2.tsv ./pkg/luks2
