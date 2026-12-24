@@ -87,8 +87,8 @@ This page covers the parameter model, formatting and the trust boundaries.
   chosen by the caller (`FormatParams.Integrity` with the cipher,
   `luks2 create --integrity`) among the table's entries, and recorded in the
   header as cryptsetup records them; the default is `aes-xts-plain64` with
-  `hmac(sha256)`. Selection follows the cryptographic agility contract
-  (go-xkms `docs/crypto-agility/engineering.md`).
+  `hmac(sha256)`. Selection follows go-xkms's
+  [cryptographic agility contract](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-agility/engineering.md).
 - **The kernel.** Tags are computed and checked by dm-crypt and dm-integrity
   in the kernel. This library writes no tag itself; it builds the tables
   cryptsetup builds and reads the superblock the kernel wrote.

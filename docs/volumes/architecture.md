@@ -212,8 +212,8 @@ than main does. Main already changes the cipher and the key size
 default) and refuses only an authenticated volume. The row still asks for the
 rotation to run on an open, mounted volume, and for the same operation to
 change the integrity mode, so retiring an algorithm is a rotation, never a new
-volume. Selection follows the cryptographic agility contract
-(go-xkms `docs/crypto-agility/engineering.md`).
+volume. Selection follows go-xkms's
+[cryptographic agility contract](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-agility/engineering.md).
 
 ### Volume, Target and activation
 
