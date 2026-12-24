@@ -175,9 +175,11 @@ leaves no mapping, but if the error says the mapping may still be live, close
 `luks-auto` yourself. The name is always `luks-auto`, so creating a second file
 volume while one is open stops here.
 
-If step 7 fails, the command tries to close the mapping and detach the loop
-device, keeps the container file and exits with the failure's status. If either cleanup step fails it
-says so and prints the `luks2 close` or `losetup -d` command to finish. Whatever
+If step 7 fails, the command tries to close the mapping and then detach the
+loop device, keeps the container file and exits with the failure's status. If
+the close fails, it says so, prints the `luks2 close` command and leaves the
+loop device attached: after closing, detach it yourself with `losetup -d`. If
+only the detach fails, it says so and prints the `losetup -d` command. Whatever
 mkfs wrote may be partial.
 
 ### Authenticated volumes
@@ -296,7 +298,7 @@ that needs a seccomp profile allowing the keyring syscalls; see
 | `no valid keyslots` | Nothing in the header can be tried. No passphrase will help. |
 | `mandatory requirement` | The header declares a feature this tool does not implement, such as `online-reencrypt-v2` from an interrupted `cryptsetup reencrypt`. Finish it with `cryptsetup reencrypt --resume-only <device>`. |
 | `select the segment to activate` | The header has more than one segment, or no crypt segment. |
-| `not a block device` | `<device>` is a file; attach a loop device first. |
+| `identify the device to map` | `<device>` is a file; attach a loop device first. |
 | `invalid keyslot`, `invalid LUKS header` | The header or a keyslot is malformed. The passphrase may be correct. |
 | `mapping is already active` | `<name>` is in use; close it or pick another. |
 | `could not resolve the session keyring`, `could not search the session keyring`, `could not add the volume key to the session keyring` | The keyring syscalls are blocked or unsupported, or the key quota is exhausted; the text before `could not` names which. The message ends with the remedy. |
