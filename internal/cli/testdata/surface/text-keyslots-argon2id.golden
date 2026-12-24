@@ -1,0 +1,2 @@
+Slot  Type     Key size  KDF        Encryption
+0     luks2    32        argon2id   aes-xts-plain64

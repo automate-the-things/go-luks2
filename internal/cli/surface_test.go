@@ -6,9 +6,12 @@ package cli
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,7 +27,7 @@ import (
 // (make api-baseline sets it).
 const surfaceUpdateEnv = "LUKS2_SURFACE_UPDATE"
 
-// surfaceDir holds the CLI listing and the machine-readable output goldens.
+// surfaceDir holds the CLI listing and the output goldens.
 const surfaceDir = "testdata/surface"
 
 // exitErrorNames names every error of exitTable for the listing. A row error
@@ -82,7 +85,7 @@ func globalForms(t *testing.T) []string {
 		ok         func(out []byte) bool
 	}{
 		{[]string{"help", "-h", "--help"}, func(out []byte) bool { return string(out) == topUsage }},
-		{[]string{"version", "-v", "--version"}, func(out []byte) bool { return bytes.HasPrefix(out, []byte("luks2 version ")) }},
+		{[]string{"version", "-v", "--version"}, func(out []byte) bool { return string(out) == "luks2 version "+Version+"\n" }},
 	}
 	var lines []string
 	for _, g := range groups {
@@ -294,6 +297,61 @@ func TestCLISurfaceMachineOutput(t *testing.T) {
 	checkGolden(t, "token-export-systemd-recovery", out)
 
 	checkGolden(t, "exit-status", []byte(strings.Join(exits, "\n")+"\n"))
+}
+
+// surfaceVolumeDir holds the volumes of earlier releases. Their UUID, label,
+// keyslots and tokens are fixed, so what the CLI prints about them is too.
+const surfaceVolumeDir = "../../pkg/luks2/testdata/releases"
+
+// surfaceDevice stands for the volume's temporary path in the text goldens,
+// the only part of the text that differs between runs.
+const surfaceDevice = "<device>"
+
+// newReleaseVolumeImage unpacks the release volume of the given stem into a
+// temporary file and returns its path.
+func newReleaseVolumeImage(t *testing.T, stem string) string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join(surfaceVolumeDir, stem+".img.gz.b64"))
+	if err != nil {
+		t.Fatalf("read image: %v", err)
+	}
+	zr, err := gzip.NewReader(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(text)))
+	if err != nil {
+		t.Fatalf("gunzip image: %v", err)
+	}
+	raw, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("gunzip image: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "surface-text.img")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("write image: %v", err)
+	}
+	return path
+}
+
+// TestCLISurfaceTextOutput goldens the whole text info, keyslots, token list
+// and header show print. The PBKDF2 volume has two keyslots and a token; the
+// Argon2id volume has one keyslot and no token.
+func TestCLISurfaceTextOutput(t *testing.T) {
+	volumes := []struct{ name, stem string }{
+		{"pbkdf2", "v1.0.19-alpha"},
+		{"argon2id", "v1.0.19-alpha-argon2id"},
+	}
+	verbs := [][]string{{"info"}, {"keyslots"}, {"token", "list"}, {"header", "show"}}
+	for _, vol := range volumes {
+		path := newReleaseVolumeImage(t, vol.stem)
+		for _, verb := range verbs {
+			name := "text-" + strings.Join(verb, "-") + "-" + vol.name
+			t.Run(name, func(t *testing.T) {
+				code, out := runSurface(t, "", append(append([]string{}, verb...), path)...)
+				if code != 0 {
+					t.Fatalf("exit %d, output %q", code, out)
+				}
+				checkGolden(t, name, bytes.ReplaceAll(out, []byte(path), []byte(surfaceDevice)))
+			})
+		}
+	}
 }
 
 // surplusFixture is one verb call of TestCLISurfaceSurplusArguments: the

@@ -1,0 +1,14 @@
+Primary header: <device>
+===========================================================
+Version:        LUKS2
+UUID:           16299a49-81f4-416c-9f0a-3f580302e34b
+Label:          release-image
+Subsystem:      golden
+Header size:    16384 bytes
+Header offset:  0
+Checksum algo:  sha256
+Sequence ID:    3
+
+Keyslots:       2
+Tokens:         1
+Segments:       1
