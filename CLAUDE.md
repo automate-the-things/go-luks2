@@ -34,10 +34,12 @@ interoperate with cryptsetup in both directions. Module
   Dependency updates and CI-configuration changes go on the standing
   maintenance row, `row/564-maintenance` (#564).
 - A PR body names its issue (`Closes #n`, or `Refs #564` for maintenance).
-- Every user-visible change adds one fragment `changelog.d/<issue>-<slug>.md`
-  (format in `changelog.d/README.md`). Never edit `CHANGELOG.md` by hand.
-- `SPEC.md`, `ROADMAP.md`, `CLAUDE.md` and `.github/workflows/` change only
-  when the task names them.
+- Every user-visible change adds or edits an entry in its feature's file,
+  `changelog.d/<feature>.md` (format in `changelog.d/README.md`). CI, lint and
+  tooling changes get none. Never edit `CHANGELOG.md` by hand.
+- `SPEC.md`, `ROADMAP.md`, `CLAUDE.md`, `AGENTS.md` and `.github/workflows/`
+  change only when the task names them.
+- `AGENTS.md` is a copy of `CLAUDE.md`: change both together.
 - Workflows come from the shared CI template. Adopt a template release whole;
   never hand-patch template code. Template defects go back to the template.
 - Commits are signed. Never force-push or rewrite shared history.

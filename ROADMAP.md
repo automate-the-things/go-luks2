@@ -1,6 +1,6 @@
 # go-luks2 roadmap
 
-> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-12-23 against ffd751c
+> **Status: REFERENCE** · Last verified: 2026-12-24 against ec9dfe5
 > Changes are proposed by docs-only PR. [docs/SPEC.md](docs/SPEC.md) is normative: every line here names one of its features, and where the two disagree, SPEC.md wins.
 
 ## Mission
@@ -11,52 +11,42 @@ It runs embedded in its consumer's process, never as a second product, with no s
 
 ## Milestones
 
-- [Dev complete (M7)](../../milestone/1) — Dev complete — Due: 2026-10-16. Closes when every item of the dev-complete list of the [SPEC.md release criteria](docs/SPEC.md#release-criteria) is true: every own feature row shipped apart from release, maintenance and public-surface-stability, every seam row that a consumer's SPEC names on go-luks2 (go-xkms's `luks` row, and go-trusted-platform's `luks` criterion met through go-xkms) shipped on go-luks2's side. SPEC marks each item Done or Open; the API is stable from the release candidate on, not at dev complete; `-alpha` tags only until go-trusted-platform is dev complete, and the release-candidate tags already cut stay.
+- [Dev complete (M7)](../../milestone/1) — closes when every item of the dev-complete list in the [SPEC.md release criteria](docs/SPEC.md#release-criteria) is true. Still open: the **online-key-rotation**, **sbom** and **docs-match-main** features. Until go-trusted-platform is dev complete too, only `-alpha` tags are cut, unless something needs a release candidate.
 
 ## Complete
 
-Shipped features, with the release or closing issues that shipped them.
+Shipped features, each with a release that contains it or the issue that shipped it.
 
-- **volumes** — every `pkg/luks2` export documented and unprovided operations stated — [#317](../../issues/317) — done
-- **volumes** — stale names, paths and keyring order corrected — [#318](../../issues/318) — done
-- **volumes** — `ValidatePassphrase` returns one error shape — [#335](../../issues/335) — done
-- **volumes** — every export gated against the feature docs — [#336](../../issues/336) — done
-- **keyslots** — rejected alternatives recorded — [#320](../../issues/320) — done
-- **keyslots** — `pkg/luks2` unit tests inside the CI time budget — [#327](../../issues/327) — done
-- **recovery-keys** — rejected alternatives recorded — [#320](../../issues/320) — done
-- **tokens** — exports documented — [#317](../../issues/317) — done
-- **tokens** — rejected alternatives recorded — [#320](../../issues/320) — done
-- **header** — exports documented and unprovided operations stated — [#317](../../issues/317) — done
-- **header** — rejected alternatives recorded — [#320](../../issues/320) — done
-- **header** — LUKS2 On-Disk Format 1.1.4: `integrity.key_size` parsed and round-tripped; `inline-hw-tags` preserved and refused with `ErrUnsupportedRequirement` for unlock, activation and every write — [#386](../../issues/386) — done
-- **dm-crypt-activation** — specified — [#313](../../issues/313) — done
-- **kernel-keyring** — specified — [#314](../../issues/314) — done
-- **kernel-keyring** — the keyring-unavailable remedy names `dmcrypt.CheckKeyring` — [#325](../../issues/325) — done
-- **loop-devices** — specified — [#316](../../issues/316) — done
-- **filesystems** — specified — [#315](../../issues/315) — done
-- **wipe** — rejected alternatives recorded — [#320](../../issues/320) — done
-- **fips** — nightly FIPS gate green — [#309](../../issues/309) — done
-- **fips** — exports documented — [#317](../../issues/317) — done
-- **fips** — stale names, paths and keyring order corrected — [#318](../../issues/318) — done
-- **cryptsetup-interop** — rejected alternatives recorded — [#320](../../issues/320) — done
-- **integrity** — authenticated LUKS2 segments (dm-crypt authenticated encryption over dm-integrity), interoperable with cryptsetup — [#597](../../issues/597) — done
-- **keyslot-parameters** — keyslot cipher and digest as LUKS2 format parameters — [docs/keyslot-parameters/](docs/keyslot-parameters/), [#606](../../issues/606) — done
+- **volumes** — create, open, unlock, mount and close LUKS2 volumes in process — [v1.0.3-rc.1](CHANGELOG.md)
+- **keyslots** — up to 32 credentials for one volume, added and revoked without re-encrypting data — [v1.0.3-rc.1](CHANGELOG.md)
+- **recovery-keys** — generated recovery credentials in an ordinary keyslot — [v1.0.3-rc.1](CHANGELOG.md)
+- **tokens** — header token metadata, and credentials from helper commands and FIDO2 — [v1.0.3-rc.1](CHANGELOG.md)
+- **header** — cryptsetup's header read, written, bounded and repaired, per LUKS2 On-Disk Format 1.1.4 — [v1.0.3-rc.1](CHANGELOG.md)
+- **dm-crypt-activation** — an unlocked volume mapped at `/dev/mapper/<name>`, with rollback and teardown — [v1.0.3-rc.1](CHANGELOG.md)
+- **kernel-keyring** — the volume key handed to dm-crypt by keyring reference, never inline — [v1.0.3-rc.1](CHANGELOG.md)
+- **loop-devices** — regular files attached and detached as block devices — [v1.0.3-rc.1](CHANGELOG.md)
+- **filesystems** — filesystems made, checked, detected, mounted and unmounted — [v1.0.3-rc.1](CHANGELOG.md)
+- **wipe** — crypto-erase, and full-device sanitization — [v1.0.3-rc.1](CHANGELOG.md)
+- **fips** — FIPS 140-3 mode, and import of existing volumes onto approved KDFs — [v1.0.3-rc.1](CHANGELOG.md)
+- **cryptsetup-interop** — volumes open both ways, held by a measured interop matrix — [v1.0.3-rc.1](CHANGELOG.md)
+- **integrity** — authenticated volumes over dm-integrity: a modified sector fails to read — [#597](../../issues/597)
+- **keyslot-parameters** — keyslot cipher, key size and digest as LUKS2 format parameters — [#606](../../issues/606)
 
 ## Now
 
-- **maintenance** — standing maintenance row: dependency updates and CI configuration land as pull requests from `row/564-maintenance` — [#564](../../issues/564) — in progress; worked all the time, no milestone, never gates a release
-- **release** — public release readiness — [#533](../../issues/533) — blocked: go-enclave final release; go-trusted-platform dev complete; the joint staging run on the release candidate (publish approved and public version chosen, recorded on [#533](../../issues/533))
-- **online-key-rotation** — replace a volume key in place while the volume stays open, resumable, interoperable with cryptsetup — [#598](../../issues/598) — in progress
-- **public-surface-stability** — exported API, CLI and token types listed with versions; additive-only from the platform's version 1 freeze; guarded by the API gate, the interop matrix and golden headers — [docs/public-surface-stability/](docs/public-surface-stability/), [#599](../../issues/599) — in progress
+- **online-key-rotation** — replace a volume key in place while the volume stays open, resumable, interoperable with cryptsetup; an inactive volume can be rotated today, through the library only — [#598](../../issues/598) — in progress
 - **docs-match-main** — the SPEC statuses, feature folders, README, API and SDK reference and operator guides describe what main does today — [#652](../../issues/652) — in progress
+- **public-surface-stability** — exported API, CLI and token types listed with versions, and guarded by the API gate, the interop matrix and golden headers; additive-only from the platform's version 1 freeze, which closes the feature — [docs/public-surface-stability/](docs/public-surface-stability/), [#599](../../issues/599) — in progress
+- **release** — the release candidate `v1.0.3-rc.N`, published to the public mirror only (no `v1.0.0` before go-trusted-platform's v1) — [#533](../../issues/533) — in progress; blocked by a final go-enclave release, go-trusted-platform dev complete and the joint staging run on the candidate
+- **maintenance** — dependency updates and CI configuration, landed from `row/564-maintenance` — [#564](../../issues/564) — in progress; always open, has no milestone and never gates a release
 
 ## Next
 
-- **release** — the release candidate `v1.0.3-rc.N`, published to the public mirror only (no `v1.0.0` before go-trusted-platform's v1), cut after [M7](../../milestone/1) — [#533](../../issues/533) — blocked: go-enclave final release; go-trusted-platform dev complete; the joint staging run on the release candidate
+Nothing is queued between Now and Later.
 
 ## Later
 
-- **sbom** — a signed CycloneDX SBOM per released artifact and a licence check on every PR — [#633](../../issues/633) — planned
+- **sbom** — a signed CycloneDX SBOM per released artifact and a license check on every PR — [#633](../../issues/633) — planned
 
 ## Future
 
