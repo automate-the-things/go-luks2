@@ -6,13 +6,52 @@ cryptsetup. Volumes interoperate with cryptsetup in both directions.
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-Last verified: 2026-12-23
+## Status
 
-Releases are prerelease tags (`vX.Y.Z-alpha` or `vX.Y.Z-rc.N`), listed on the
-project's GitHub releases page. The newest has the highest version number; the
-page's "Latest" label can point at an older one. See
-[docs/README.md](docs/README.md#versioning-policy) for what a version number
-promises and the compatibility policy.
+The project has only pre-releases (`vX.Y.Z-alpha` or `vX.Y.Z-rc.N`) and no
+final release. Until `1.0.0`, the API, the CLI and the on-disk choices can
+change between any two releases, with no compatibility code.
+
+Releases are listed on the project's
+[GitHub releases page](https://github.com/automate-the-things/go-luks2/releases).
+The newest has the highest version number; the page's "Latest" label can point
+at an older one. See [docs/README.md](docs/README.md#versioning-policy) for
+what a version number promises and the compatibility policy.
+
+## Features
+
+What the current code does. [docs/SPEC.md](docs/SPEC.md#features) lists every
+feature with its status, including those not finished.
+
+- [Volumes](docs/volumes/): create, open, mount and close a LUKS2 container.
+- [Keyslots](docs/keyslots/): up to 32 credentials for one volume, added,
+  changed and removed without re-encrypting the data.
+- [Keyslot parameters](docs/keyslot-parameters/): a choice of keyslot cipher
+  and key size.
+- [Recovery keys](docs/recovery-keys/): generated recovery credentials, each in
+  its own keyslot.
+- [Tokens and key providers](docs/tokens/): header token metadata; unlocking
+  with FIDO2 or a helper command (library only).
+- [Header](docs/header/): both header copies read, checked and written; the
+  primary copy repaired from the secondary.
+- [dm-crypt activation](docs/dm-crypt-activation/): an unlocked volume mapped
+  to `/dev/mapper/<name>`, with rollback when activation fails.
+- [Kernel keyring](docs/kernel-keyring/): the volume key reaches dm-crypt
+  through the keyring, never in the device-mapper table.
+- [Integrity](docs/integrity/): authenticated volumes, on which a modified
+  sector fails to read.
+- [Loop devices](docs/loop-devices/): a regular file attached as a block
+  device.
+- [Filesystems](docs/filesystems/): make, detect, mount and unmount; check,
+  repair and inspect from the library only.
+- [Wipe](docs/wipe/): crypto-erase of the header and keyslots, or an overwrite
+  of the full device.
+- [FIPS 140-3 mode](docs/fips/): approved algorithms only, and existing volumes
+  moved to approved KDFs (library only).
+- [cryptsetup interoperability](docs/cryptsetup-interop/): volumes written by
+  either tool open in the other.
+- [Key rotation](docs/volumes/architecture.md#key-rotation): a new volume key
+  for an inactive volume, resumable after an interruption (library only).
 
 ## Install
 
@@ -52,7 +91,9 @@ sum (`sha256sum --ignore-missing -c checksums.txt`), then install the file as
   attach it again.
 - The Go version `go.mod` names, to build.
 
-## CLI quick start
+## Quick start
+
+### CLI
 
 The CLI resolves relative paths against the working directory, except that
 `unmount` needs the absolute mountpoint, with no trailing slash. The library
@@ -87,7 +128,7 @@ folder (see [Documentation](#documentation), below).
 Scripts and systemd units pass passphrases with `--key-file`; see
 [key input](docs/volumes/cli.md#key-input).
 
-## Library quick start
+### Library
 
 Open the container, format it, unlock it, activate the dm-crypt mapping,
 mount a filesystem on it, and tear both down. It erases `/dev/sdb1` and needs
@@ -189,8 +230,8 @@ by task, the errors to branch on, and key custody; the on-disk format is
 ## Documentation
 
 [docs/SPEC.md](docs/SPEC.md) is the specification: purpose, boundaries, the
-feature table and release criteria. The documentation is one folder per
-feature; each holds the pages that have content, drawn from architecture,
+feature table and release criteria. [ROADMAP.md](ROADMAP.md) lists what is
+done, in progress and planned. The documentation is one folder per feature; each holds the pages that have content, drawn from architecture,
 engineering, CLI, API and user guide. [docs/README.md](docs/README.md) is the
 index and the versioning policy.
 

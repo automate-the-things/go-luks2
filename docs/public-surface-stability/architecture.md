@@ -2,6 +2,12 @@
 
 > **Status: NORMATIVE** · Last verified: 2026-12-23 against 0d996bb
 > Conflicts with this document are defects. Fix them here first.
+>
+> **This folder is not complete.** It holds this page only: the surfaces, the
+> stability rule and the guards in place today. An engineering page comes with
+> the row's remaining work, when the rule for changes after the platform's
+> version 1 freeze takes effect. The verbs, flags and Go API are documented in
+> the feature folders linked below, not here.
 
 What go-luks2 promises to keep, the version each promise is made under, and
 the guards that fail the build when a change breaks one. This is the SPEC row
