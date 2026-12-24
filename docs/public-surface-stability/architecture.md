@@ -104,7 +104,12 @@ candidate through the dispatcher, so a form dropped from it drops out of the
 listing. The machine-readable output scripts read is pinned beside it in
 `internal/cli/testdata/surface/*.golden`, and `surplus-arguments.golden` holds
 what each verb, and the global forms, do with a surplus positional argument
-and a surplus option: ignored or refused.
+and a surplus option: ignored or refused. The text people read is recorded
+there too: `text-info-*.golden`, `text-keyslots-*.golden`,
+`text-token-list-*.golden` and `text-header-show-*.golden` hold all that
+`info`, `keyslots`, `token list` and `header show` print for a PBKDF2 volume
+(`*-pbkdf2`, two keyslots and a token) and an Argon2id volume (`*-argon2id`,
+no token). A change to this text is noticed and has to be recorded.
 
 ## Token types written into a header
 
@@ -174,7 +179,12 @@ Each guard fails the build on an incompatible change.
   byte for byte, the bare numbers of `token free` and `token count`, the
   indented JSON of `token show` and `token export` for a `systemd-recovery`
   token, and the exit statuses of `token exists` (present, absent) and
-  `isluks` (LUKS2, not LUKS2). `TestCLISurfaceSurplusArguments` appends a
+  `isluks` (LUKS2, not LUKS2). `TestCLISurfaceTextOutput` holds, byte for
+  byte, the text of `info`, `keyslots`, `token list` and `header show` for two
+  volumes of an earlier release (`pkg/luks2/testdata/releases`), with the
+  volume's temporary path written as `<device>`. The version line is compared
+  whole with the version the command was built with.
+  `TestCLISurfaceSurplusArguments` appends a
   surplus word, then a surplus option, to a valid call of every registered
   verb and compares the result, ignored or refused, with
   `surplus-arguments.golden`; a verb with no case fails it.
