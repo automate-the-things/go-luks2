@@ -43,8 +43,8 @@ separate predicate, `isFIPSCompliantKDF` (`pkg/luks2/kdf.go`: PBKDF2, bare or
 with SHA-256, SHA-384 or SHA-512), which `fipsApprovedKDF` extends with the
 on-disk PBKDF2 hash, so `pbkdf2` over SHA-1 also counts as non-approved. Rejected: a public `fips` package
 (see [volumes/architecture.md](../volumes/architecture.md#the-problem-and-the-shape-chosen))
-— FIPS mode is a process property, and migrating a volume into compliance is
-a `Volume` operation, not a separate subsystem to configure.
+— FIPS mode is a process property, and migrating a volume to approved
+algorithms is a `Volume` operation, not a separate subsystem to configure.
 
 ## Component boundaries
 
@@ -177,7 +177,7 @@ a volume must be imported, or opened by a non-FIPS process.
 
 ## What this feature deliberately does not do
 
-No partial FIPS compliance: a keyslot or digest the policy does not approve
+No partial acceptance: a keyslot or digest the policy does not approve
 is never silently accepted in FIPS mode, only refused with a typed error
 naming `MigrateToFIPS`. No build-tag-gated FIPS behaviour — the check is a
 runtime probe so it covers every deployment.
