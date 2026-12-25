@@ -222,12 +222,12 @@ func TestScannerPinsAgree(t *testing.T) {
 		pins := map[string]string{}
 		for file, pattern := range map[string]string{
 			pinFile:                         `(?m)^` + key + `=(v[0-9.]+)$`,
-			".github/workflows/ci.yml":      `(?m)^  ` + key + `: ['"]?(v[0-9.]+)['"]?`,
-			".github/workflows/release.yml": `(?m)^  ` + key + `: ['"]?(v[0-9.]+)['"]?`,
+			".github/workflows/ci.yml":      `(?m)^  ` + key + `: ['"]?(v[0-9.]+)['"]?(?:[ \t]+#.*)?[ \t]*$`,
+			".github/workflows/release.yml": `(?m)^  ` + key + `: ['"]?(v[0-9.]+)['"]?(?:[ \t]+#.*)?[ \t]*$`,
 		} {
 			m := regexp.MustCompile(pattern).FindAllStringSubmatch(readFile(t, file), -1)
 			if len(m) != 1 {
-				t.Fatalf("%s names %s %d times, want 1", file, key, len(m))
+				t.Fatalf("%s pins %s to a plain release version %d times, want 1", file, key, len(m))
 			}
 			pins[file] = m[0][1]
 		}
