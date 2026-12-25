@@ -188,9 +188,10 @@ labelled `ci:full`; a docs-only change skips it; gated by `CI Gate`) runs
 `make test-fips-mode`. That target sets `GODEBUG=fips140=only` and, once
 under `GOFIPS140=v1.26.0` and once under `GOFIPS140=latest`, builds `./...`,
 runs the cross-process import tests below, and runs `go test ./...`; a failure
-under either version fails the target. `v1.26.0` is the pinned Go
-Cryptographic Module (NIST certificate 5581) and `latest` is the module source
-in the Go toolchain; `FIPS_MODULES` in the `Makefile` names both.
+under either version fails the target. `v1.26.0` is the pinned module version
+and `latest` is the module source in the Go toolchain; `FIPS_MODULES` in the
+`Makefile` names both. Built on the Go Cryptographic Module v1.26.0, NIST
+certificate 5581, run in its approved mode.
 `fips140=only` is used because `on` still
 lets non-approved algorithms run.
 
