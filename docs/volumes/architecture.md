@@ -51,8 +51,8 @@ Rejected alternatives for the package split:
   boundary with ioctl code and drag `exec` into every importer, including
   ones that only ever open block devices.
 - **A public `fips` package.** Rejected: FIPS mode is a process property, not
-  a thing to configure per call, and migrating a volume into FIPS compliance
-  is a `Volume` operation, not a separate subsystem.
+  a thing to configure per call, and migrating a volume to the algorithms
+  FIPS mode approves is a `Volume` operation, not a separate subsystem.
 
 ## Place in the stack
 

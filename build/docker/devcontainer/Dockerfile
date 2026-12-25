@@ -41,12 +41,14 @@ ENV GOWORK=off \
 WORKDIR /workspace
 
 # Fill the module cache at build time; private-module credentials and the build proxy arrive as optional BuildKit secrets, never ARG or ENV. GOSUMDB is never changed.
+# A pinned GOFIPS140 version is unpacked from GOROOT into the module cache at first use, and the image's user cannot write there: unpack every pinned version in the Makefile's FIPS_MODULES here.
 COPY go.mod go.sum ./
 RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     set -eu; \
     if [ -f /run/secrets/gomodauth ]; then set -a; . /run/secrets/gomodauth; set +a; fi; \
     if [ -s /run/secrets/goproxy ]; then GOPROXY="$(cat /run/secrets/goproxy)"; export GOPROXY; fi; \
     go mod download; \
+    GOFIPS140=v1.26.0 go list crypto/sha256; \
     chmod -R a+rX "$(go env GOMODCACHE)"
 
 # ---- tools (build-only) ----

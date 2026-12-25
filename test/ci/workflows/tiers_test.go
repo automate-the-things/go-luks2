@@ -912,13 +912,18 @@ func TestFIPSGateIsStrictAndInCI(t *testing.T) {
 	if end := strings.Index(recipe[1:], "\n\n"); end >= 0 {
 		recipe = recipe[:end+1]
 	}
+	// The pinned certified module first, then the toolchain's own: both, always.
+	if want := "\nFIPS_MODULES := v1.26.0 latest\n"; !strings.Contains(mk, want) {
+		t.Errorf("the Makefile lacks %q", strings.TrimSpace(want))
+	}
 	last := -1
 	for _, want := range []string{
-		fipsModeTarget + ": export GOFIPS140 := latest",
 		fipsModeTarget + ": export GODEBUG := fips140=only",
-		"go build ./...",
-		"go test -count=1 -timeout=900s -v -run '^TestFIPSImportOf(ACryptsetupArgon2idVolume|ACryptsetupVolumeWithShortSalts|ACryptsetupVolumeWithAnUnboundKey|SHA1AFVolumes)$$' ./pkg/luks2",
-		"go test -count=1 -timeout=900s ./...",
+		"set -eu; for module in $(FIPS_MODULES); do ",
+		`export GOFIPS140="$$module"; `,
+		"go build ./...; ",
+		"go test -count=1 -timeout=900s -v -run '^TestFIPSImportOf(ACryptsetupArgon2idVolume|ACryptsetupVolumeWithShortSalts|ACryptsetupVolumeWithAnUnboundKey|SHA1AFVolumes)$$' ./pkg/luks2; ",
+		"go test -count=1 -timeout=900s ./...; ",
 	} {
 		i := strings.Index(recipe, want)
 		if i < 0 {
@@ -935,6 +940,34 @@ func TestFIPSGateIsStrictAndInCI(t *testing.T) {
 	}
 	if strings.Contains(readFile(t, ".github/workflows/nightly.yml"), "fips140") {
 		t.Error("nightly.yml still carries a FIPS job; it runs in ci.yml's full tier")
+	}
+}
+
+// TestImageUnpacksEveryPinnedFIPSModule: the gate's image user cannot write the module cache, so the image build unpacks each pinned version of FIPS_MODULES before the chmod that lets that user read it.
+func TestImageUnpacksEveryPinnedFIPSModule(t *testing.T) {
+	modules := regexp.MustCompile(`(?m)^FIPS_MODULES := (.+)$`).FindStringSubmatch(readFile(t, "Makefile"))
+	if modules == nil {
+		t.Fatal("the Makefile has no FIPS_MODULES")
+	}
+	_, step, ok := strings.Cut(readFile(t, "build/docker/devcontainer/Dockerfile"), "\n    go mod download; \\\n")
+	if ok {
+		step, _, ok = strings.Cut(step, `    chmod -R a+rX "$(go env GOMODCACHE)"`+"\n")
+	}
+	if !ok {
+		t.Fatal("the devcontainer Dockerfile has no go mod download step that ends in the module cache's chmod")
+	}
+	pinned := 0
+	for _, module := range strings.Fields(modules[1]) {
+		if module == "latest" {
+			continue // the toolchain's own source: nothing to unpack
+		}
+		pinned++
+		if want := "    GOFIPS140=" + module + " go list crypto/sha256; \\\n"; !strings.Contains(step, want) {
+			t.Errorf("the devcontainer Dockerfile does not unpack %s of FIPS_MODULES: its go mod download step lacks %q", module, strings.TrimSpace(want))
+		}
+	}
+	if pinned == 0 {
+		t.Error("FIPS_MODULES pins no version; this check has gone dark")
 	}
 }
 
