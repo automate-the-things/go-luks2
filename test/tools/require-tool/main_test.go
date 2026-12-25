@@ -134,7 +134,7 @@ type fakeHost struct {
 // fakeModuleDir is the throwaway module directory fakeHost hands out.
 const fakeModuleDir = "/tmp/gosec-build-x"
 
-const pinsWithXTools = "# x/tools for gosec\nGOSEC_VERSION=v2.29.0\nXTOOLS_VERSION=v0.52.0\nGOSEC_XNET_VERSION=v0.64.0\n"
+const pinsWithXToolsAndXNet = "# x/tools for gosec\nGOSEC_VERSION=v2.29.0\nXTOOLS_VERSION=v0.52.0\nGOSEC_XNET_VERSION=v0.64.0\n"
 
 func (h *fakeHost) host() host {
 	return host{
@@ -268,7 +268,7 @@ func TestRequire_OnGitHubAMissingToolIsInstalledThenVerified(t *testing.T) {
 			"gosec --version": gosecReport,
 		},
 		installPutsOnPath: true,
-		pins:              pinsWithXTools,
+		pins:              pinsWithXToolsAndXNet,
 	}
 	var out bytes.Buffer
 	err := require(&out, h.host(), request{
@@ -346,7 +346,7 @@ func TestRequire_OnGitHubAFailedGosecBuildIsReported(t *testing.T) {
 	h := &fakeHost{
 		onPath:   map[string]bool{},
 		env:      map[string]string{"GITHUB_SERVER_URL": "https://github.com"},
-		pins:     pinsWithXTools,
+		pins:     pinsWithXToolsAndXNet,
 		failures: map[string]bool{get: true},
 		outputs:  map[string]string{get: "no route to host"},
 	}
@@ -367,7 +367,7 @@ func TestRequire_OnGitHubAnInstallThatIsNotOnPathFails(t *testing.T) {
 	h := &fakeHost{
 		onPath: map[string]bool{},
 		env:    map[string]string{"GITHUB_SERVER_URL": "https://github.com"},
-		pins:   pinsWithXTools,
+		pins:   pinsWithXToolsAndXNet,
 	}
 	err := require(&bytes.Buffer{}, h.host(), request{bin: "gosec", pin: "v2.29.0", module: "github.com/securego/gosec/v2/cmd/gosec"})
 	var notOnPath *NotOnPathError
