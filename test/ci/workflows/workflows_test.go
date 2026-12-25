@@ -214,6 +214,31 @@ func TestReleaseGoVersionIsCIs(t *testing.T) {
 	}
 }
 
+// TestScannerPinsAgree: the release scans with the gosec and govulncheck CI
+// scans with, and CI with the ones the devcontainer image builds.
+func TestScannerPinsAgree(t *testing.T) {
+	const pinFile = "build/docker/devcontainer/tool-pins.env"
+	for _, key := range []string{"GOSEC_VERSION", "GOVULNCHECK_VERSION"} {
+		pins := map[string]string{}
+		for file, pattern := range map[string]string{
+			pinFile:                         `(?m)^` + key + `=(v[0-9.]+)$`,
+			".github/workflows/ci.yml":      `(?m)^  ` + key + `: ['"]?(v[0-9.]+)['"]?`,
+			".github/workflows/release.yml": `(?m)^  ` + key + `: ['"]?(v[0-9.]+)['"]?`,
+		} {
+			m := regexp.MustCompile(pattern).FindAllStringSubmatch(readFile(t, file), -1)
+			if len(m) != 1 {
+				t.Fatalf("%s names %s %d times, want 1", file, key, len(m))
+			}
+			pins[file] = m[0][1]
+		}
+		for file, got := range pins {
+			if got != pins[pinFile] {
+				t.Errorf("%s %s is %s, %s has %s; keep them in lockstep", file, key, got, pinFile, pins[pinFile])
+			}
+		}
+	}
+}
+
 // TestReleaseRequiresMainAndCIsGate: the publishing job needs every stage, and the CI stage is the release gate.
 func TestReleaseRequiresMainAndCIsGate(t *testing.T) {
 	wf := readFile(t, ".github/workflows/release.yml")
