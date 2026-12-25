@@ -43,7 +43,14 @@ type volumeTemplate struct {
 // failure is kept and reported to every test that asks for the template.
 func (vt *volumeTemplate) load() error {
 	vt.once.Do(func() {
-		dir, err := os.MkdirTemp("", "cli-fixture-")
+		// luks2.Open takes absolute paths only, and os.TempDir is relative
+		// when TMPDIR is.
+		tmp, err := filepath.Abs(os.TempDir())
+		if err != nil {
+			vt.err = fmt.Errorf("fixture dir: %w", err)
+			return
+		}
+		dir, err := os.MkdirTemp(tmp, "cli-fixture-")
 		if err != nil {
 			vt.err = fmt.Errorf("fixture dir: %w", err)
 			return
@@ -61,11 +68,14 @@ func (vt *volumeTemplate) load() error {
 }
 
 // copyTo writes a copy of the template to name under t.TempDir() and returns
-// its path.
+// its absolute path: t.TempDir is relative when TMPDIR or GOTMPDIR is.
 func (vt *volumeTemplate) copyTo(t *testing.T, name string) string {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), name)
+	path, err := filepath.Abs(filepath.Join(t.TempDir(), name))
+	if err != nil {
+		t.Fatalf("resolve fixture path: %v", err)
+	}
 	if err := vt.writeImage(path); err != nil {
 		t.Fatalf("copy fixture: %v", err)
 	}
