@@ -56,10 +56,11 @@ var (
   is touched. The check and the clear are two ioctls, so a reassignment between
   them remains possible.
 - **No success without an authoritative observation.** `Detach` returns
-  `Released` only after sysfs shows the association gone: the backing file
-  changed from the one recorded before the clear, or, if that first reading
-  failed, the device shows nothing attached; or if an earlier reading showed
-  nothing attached. An unreadable state is retried and
+  `Released` only on what sysfs showed. If the state read before the clear
+  showed nothing attached, that is `Released` at once, with no wait. If it showed
+  a backing file, `Released` needs a later reading that shows a different one, or
+  none. If that first read failed, only a reading that shows nothing attached
+  will do. An unreadable state is retried and
   never concluded from. A device whose `/sys/block` entry is missing (a udev
   symlink, a partition) is unreadable, not unattached.
 - **Our descriptor is closed before the wait**, because the release cannot
@@ -67,9 +68,10 @@ var (
   joined to whatever the wait concludes.
 - **Deferred is decided at the bound, not on first sight.** Seeing the
   autoclear flag does not end the wait: a holder is usually momentary, and
-  waiting turns most deferred cases into `Released`. Only a device still held
-  with autoclear set when the bound expires returns `Deferred`, with the
-  device still attached and released by the kernel when the last user goes.
+  waiting turns most deferred cases into `Released`. If no release has been
+  observed when the bound expires and the flag was seen on any reading, not only
+  the last, `Detach` returns `Deferred`: the kernel releases the device when the
+  last user goes.
 - **`Find` never answers "not attached" when it could not tell.** If no device
   matches and any candidate's state or identity could not be read, it fails
   with an `ErrIO` error naming how many, not `ErrNotFound`.

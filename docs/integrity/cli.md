@@ -39,7 +39,8 @@ sudo luks2 close data              # removes data, then data_dif
 ```
 
 `open` also maps a volume cryptsetup formatted with `--integrity
-hmac-sha256` or `hmac-sha512`. A combination outside those, a dm-integrity
+hmac-sha256` or `hmac-sha512`, or, outside FIPS mode, with `--cipher
+aes-gcm-random --integrity aead`. A combination outside those, a dm-integrity
 journal, or `aead` in FIPS mode is refused before any key is derived
 (exit 1). A dm-integrity superblock whose tag or block size does not match
 the header exits 4 (`ErrInvalidHeader`).

@@ -54,7 +54,8 @@ The cryptsetup/systemd two-way tests (`compatmatrix`, `fipsimport`,
 `headercopies`, `keyslotparams`, `luks114`, `reencrypt`, `sha1af`) live in
 `test/integration/interop/`: cryptsetup and
 systemd are the real peer, so these tests drive the real binaries in both
-directions. Four white-box integration files stay in `pkg/luks2` instead,
+directions. `zeropassfailure`, which drives no cryptsetup, lives there too.
+Four white-box integration files stay in `pkg/luks2` instead,
 under `//go:build integration`: `canonicalconformance_integration_test.go`,
 `lockcompat_integration_test.go`, `lockwait_integration_test.go` and
 `pinnedpaths_integration_test.go`. Each builds a `Volume` with a
