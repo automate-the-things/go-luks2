@@ -36,8 +36,8 @@ callers could set by habit.
   destroys the area.
 - **Whole-device destruction inside a single `host` package.** Rejected: it
   would mix the exec trust boundary with ioctl code and drag `exec` into every
-  importer. `pkg/wipe` imports only `internal/device`, `internal/clock` and
-  `internal/errs`; it runs no external program.
+  importer. Of this module, `pkg/wipe` imports only `internal/device`, `internal/clock`
+  and `internal/errs`, and it also uses `golang.org/x/sys/unix`; it runs no external program.
 - **Taking the lock and claim through `pkg/luks2`.** Rejected: `pkg/wipe` is
   LUKS-independent and does not import `pkg/luks2`. `sanitize`
   (`pkg/wipe/sanitize.go`) runs `internal/device`'s lock-and-claim sequence

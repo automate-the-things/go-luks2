@@ -137,7 +137,8 @@ compatibility policy; it is in
 [volumes/engineering.md](../volumes/engineering.md#the-integration-container).
 
 `compatmatrix`, `fipsimport`, `headercopies`, `keyslotparams`, `luks114`,
-`reencrypt` and `sha1af` live in `test/integration/interop/`. `lockcompat` and `lockwait` stay in `pkg/luks2`
+`reencrypt`, `sha1af` and `zeropassfailure` live in
+`test/integration/interop/`. `lockcompat` and `lockwait` stay in `pkg/luks2`
 as `lockcompat_integration_test.go`/`lockwait_integration_test.go`, under
 `//go:build integration`, because each overrides a `volumeSys` seam
 (`calibratedCountFloor`, `lockHeld`) the public API must not expose; see
