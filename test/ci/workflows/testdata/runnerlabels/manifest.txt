@@ -53,6 +53,7 @@ reject|x.yml|reject-release-tagged-key.yml|x.yml:lint: (c) has a key the check c
 reject|x.yml|reject-release-escaped-key.yml|x.yml:lint: (c) has a key the check cannot read
 reject|x.yml|reject-release-duplicate-runs-on.yml|x.yml:lint: (c) has a duplicate `runs-on` key
 reject|x.yml|reject-release-duplicate-if.yml|x.yml:lint: (c) has a duplicate `if` key
+reject|x.yml|reject-uses-invalid-escape.yml|x.yml: (s) cannot be checked: the double-quoted value "./x\q" has an escape|!Traceback
 reject|x.yml|reject-release-remote-reusable.yml|x.yml:lint: (c) calls a reusable workflow outside this repository
 reject|x.yml|reject-release-runs-on-group.yml|x.yml:lint: (c) its runs-on names a runner group
 reject|x.yml|reject-release-waived-matrix.yml|x.yml:lint: (b) its runs-on expression is not allow-listed
