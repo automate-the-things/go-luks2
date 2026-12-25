@@ -272,13 +272,19 @@ test-calibration: ## Run the PBKDF2 calibration tests without -race (the mode th
 	@$(GO) test -count=1 -timeout 10m -run '$(CALIBRATION_TESTS)' ./internal/kdf
 	@echo "$(COLOR_GREEN)✓ Calibration tests passed$(COLOR_RESET)"
 
-# FIPS 140-3 gate: GOFIPS140=latest and GODEBUG=fips140=only make any non-approved algorithm fail at its call.
-test-fips-mode: export GOFIPS140 := latest
+# FIPS 140-3 gate: GODEBUG=fips140=only makes any non-approved algorithm fail at its call.
+# The Go Cryptographic Module versions it runs under: the pinned certified one, then the toolchain's own.
+FIPS_MODULES := v1.26.0 latest
+
 test-fips-mode: export GODEBUG := fips140=only
-test-fips-mode: ## Build and test the module in FIPS 140-3 only mode (GOFIPS140=latest, GODEBUG=fips140=only)
-	go build ./...
-	go test -count=1 -timeout=900s -v -run '^TestFIPSImportOf(ACryptsetupArgon2idVolume|ACryptsetupVolumeWithShortSalts|ACryptsetupVolumeWithAnUnboundKey|SHA1AFVolumes)$$' ./pkg/luks2
-	go test -count=1 -timeout=900s ./...
+test-fips-mode: ## Build and test the module in FIPS 140-3 only mode (GODEBUG=fips140=only), once under each GOFIPS140 in FIPS_MODULES
+	@set -eu; for module in $(FIPS_MODULES); do \
+		export GOFIPS140="$$module"; \
+		echo "$(COLOR_BOLD)FIPS mode under GOFIPS140=$$module...$(COLOR_RESET)"; \
+		go build ./...; \
+		go test -count=1 -timeout=900s -v -run '^TestFIPSImportOf(ACryptsetupArgon2idVolume|ACryptsetupVolumeWithShortSalts|ACryptsetupVolumeWithAnUnboundKey|SHA1AFVolumes)$$' ./pkg/luks2; \
+		go test -count=1 -timeout=900s ./...; \
+	done
 
 # assert-build-tags: each declared GO_BUILD_TAGS tag must change the selected file set, test files included.
 BUILD_TAG_FILES = {{$$p := .ImportPath}}{{range .GoFiles}}{{$$p}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$$p}}/{{.}}{{"\n"}}{{end}}{{range .TestGoFiles}}{{$$p}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$$p}}/{{.}}{{"\n"}}{{end}}

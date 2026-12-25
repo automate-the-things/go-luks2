@@ -185,9 +185,13 @@ default, refused in FIPS mode), decides it instead.
 CI's `FIPS` job (`.github/workflows/ci.yml`, full tier: every push to `main`,
 every merge-queue run, a `workflow_dispatch` on `main` or `ci/deps-bump` and a pull request
 labelled `ci:full`; a docs-only change skips it; gated by `CI Gate`) runs
-`make test-fips-mode`. That target sets `GOFIPS140=latest` and
-`GODEBUG=fips140=only`, builds `./...`, runs the cross-process import tests
-below, and runs `go test ./...`. `fips140=only` is used because `on` still
+`make test-fips-mode`. That target sets `GODEBUG=fips140=only` and, once
+under `GOFIPS140=v1.26.0` and once under `GOFIPS140=latest`, builds `./...`,
+runs the cross-process import tests below, and runs `go test ./...`; a failure
+under either version fails the target. `v1.26.0` is the pinned Go
+Cryptographic Module (NIST certificate 5581) and `latest` is the module source
+in the Go toolchain; `FIPS_MODULES` in the `Makefile` names both.
+`fips140=only` is used because `on` still
 lets non-approved algorithms run.
 
 `TestMigrateToFIPSEveryCrashStateStillOpens`,

@@ -912,13 +912,18 @@ func TestFIPSGateIsStrictAndInCI(t *testing.T) {
 	if end := strings.Index(recipe[1:], "\n\n"); end >= 0 {
 		recipe = recipe[:end+1]
 	}
+	// The pinned certified module first, then the toolchain's own: both, always.
+	if want := "\nFIPS_MODULES := v1.26.0 latest\n"; !strings.Contains(mk, want) {
+		t.Errorf("the Makefile lacks %q", strings.TrimSpace(want))
+	}
 	last := -1
 	for _, want := range []string{
-		fipsModeTarget + ": export GOFIPS140 := latest",
 		fipsModeTarget + ": export GODEBUG := fips140=only",
-		"go build ./...",
-		"go test -count=1 -timeout=900s -v -run '^TestFIPSImportOf(ACryptsetupArgon2idVolume|ACryptsetupVolumeWithShortSalts|ACryptsetupVolumeWithAnUnboundKey|SHA1AFVolumes)$$' ./pkg/luks2",
-		"go test -count=1 -timeout=900s ./...",
+		"set -eu; for module in $(FIPS_MODULES); do ",
+		`export GOFIPS140="$$module"; `,
+		"go build ./...; ",
+		"go test -count=1 -timeout=900s -v -run '^TestFIPSImportOf(ACryptsetupArgon2idVolume|ACryptsetupVolumeWithShortSalts|ACryptsetupVolumeWithAnUnboundKey|SHA1AFVolumes)$$' ./pkg/luks2; ",
+		"go test -count=1 -timeout=900s ./...; ",
 	} {
 		i := strings.Index(recipe, want)
 		if i < 0 {

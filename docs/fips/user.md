@@ -7,7 +7,7 @@ Prerequisites: a build running under `GODEBUG=fips140=on` or
 `fips140=only`. There is no separate installation step; FIPS mode is a Go
 runtime setting.
 
-## Create a volume that is FIPS-compliant from the start
+## Create a volume that uses only FIPS-approved algorithms
 
 ```bash
 sudo env GODEBUG=fips140=only luks2 create /dev/sdb1
@@ -18,7 +18,7 @@ PBKDF2-SHA512. Requesting Argon2 explicitly is refused before any prompt.
 `sudo` drops most of the caller's environment, so set `GODEBUG` through
 `env` after `sudo`, as above.
 
-## Bring an existing (non-FIPS) volume into compliance
+## Migrate an existing volume to FIPS-approved algorithms
 
 The FIPS import has no CLI verb: a program built on the library runs it, on
 a volume it has opened read-write, with the volume's passphrase

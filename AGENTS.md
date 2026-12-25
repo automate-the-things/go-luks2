@@ -49,8 +49,9 @@ interoperate with cryptsetup in both directions. Module
 - `make ci` — fmt-check, vet, lint (gofmt, golangci-lint, actionlint),
   security, releasability, api-diff, unit tests with race detector, coverage
   floors (`coverage-floors.txt`), calibration, build.
-- `make test-fips-mode` — the module under `GOFIPS140=latest`,
-  `GODEBUG=fips140=only`. The FIPS gate is never weakened or skipped.
+- `make test-fips-mode` — the module under `GOFIPS140=v1.26.0`, then under
+  `GOFIPS140=latest`, both with `GODEBUG=fips140=only`. The FIPS gate is never
+  weakened or skipped.
 - `make integration-test` — needs root and device-mapper; runs in the
   integration container, never on a shared host.
 - `make deps-check` — fails when a module lags a release 7+ days old without
