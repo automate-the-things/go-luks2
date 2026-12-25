@@ -943,6 +943,34 @@ func TestFIPSGateIsStrictAndInCI(t *testing.T) {
 	}
 }
 
+// TestImageUnpacksEveryPinnedFIPSModule: the gate's image user cannot write the module cache, so the image build unpacks each pinned version of FIPS_MODULES before the chmod that lets that user read it.
+func TestImageUnpacksEveryPinnedFIPSModule(t *testing.T) {
+	modules := regexp.MustCompile(`(?m)^FIPS_MODULES := (.+)$`).FindStringSubmatch(readFile(t, "Makefile"))
+	if modules == nil {
+		t.Fatal("the Makefile has no FIPS_MODULES")
+	}
+	_, step, ok := strings.Cut(readFile(t, "build/docker/devcontainer/Dockerfile"), "\n    go mod download; \\\n")
+	if ok {
+		step, _, ok = strings.Cut(step, `    chmod -R a+rX "$(go env GOMODCACHE)"`+"\n")
+	}
+	if !ok {
+		t.Fatal("the devcontainer Dockerfile has no go mod download step that ends in the module cache's chmod")
+	}
+	pinned := 0
+	for _, module := range strings.Fields(modules[1]) {
+		if module == "latest" {
+			continue // the toolchain's own source: nothing to unpack
+		}
+		pinned++
+		if want := "    GOFIPS140=" + module + " go list crypto/sha256; \\\n"; !strings.Contains(step, want) {
+			t.Errorf("the devcontainer Dockerfile does not unpack %s of FIPS_MODULES: its go mod download step lacks %q", module, strings.TrimSpace(want))
+		}
+	}
+	if pinned == 0 {
+		t.Error("FIPS_MODULES pins no version; this check has gone dark")
+	}
+}
+
 // fipsModeTarget is the Makefile target the FIPS job runs.
 const fipsModeTarget = "test-fips-mode"
 
