@@ -220,8 +220,9 @@ defined once in `internal/device` the same way: `ErrNotFound`, `ErrInUse`,
 `ErrDeviceNotFound`, `ErrDeviceInUse`, `ErrDeviceChanged` and
 `ErrDeviceCacheStale`, and `ErrPermissionDenied`, `ErrLockContended` and
 `ErrMetadataLockUnavailable`, which keep their names. `pkg/wipe` re-exports
-four of them (`ErrDeviceInUse`, `ErrDeviceChanged`,
-`ErrPermissionDenied`, `ErrLockContended`, `pkg/wipe/errors.go`). Errors are typed only: `forbidigo` in
+four of them: `ErrInUse` and `ErrChanged` under the other names `ErrDeviceInUse`
+and `ErrDeviceChanged`, and `ErrPermissionDenied` and `ErrLockContended` under
+their own (`pkg/wipe/errors.go`). Errors are typed only: `forbidigo` in
 `.golangci.yml` refuses `fmt.Errorf` everywhere but `_test.go` files and
 `test/`, and `errors.New` everywhere but a package's `errors.go`, where its
 sentinels are declared.

@@ -143,8 +143,9 @@ two devices, the stack cryptsetup builds for the same header:
 2. `<name>`, a crypt target over `<name>_dif` at offset 0, with the
    authenticated cipher (`capi:authenc(hmac(sha256),xts(aes))-plain64` or
    `capi:authenc(hmac(sha512),xts(aes))-plain64`, or `capi:gcm(aes)-random` for
-   `aead`) and the `integrity:<tag>:aead` argument. The whole volume key, cipher key
-   then integrity key, goes through the keyring handoff below.
+   `aead`) and the `integrity:<tag>:aead` argument. The whole volume key goes
+   through the keyring handoff below: the cipher key then the integrity key for
+   the HMAC types, the cipher key alone for `aead` (GCM authenticates by itself).
 
 `<name>_dif` carries the UUID `CRYPT-SUBDEV-<uuid>-<name>_dif`. A failure at
 either layer removes both, or reports `ErrStillLive`. `Deactivate` removes the
