@@ -13,8 +13,8 @@ not repeat the flag tables. `luks2 mount` also calls `dmcrypt.Lookup` to find
 the mapping it mounts; it is documented in volumes/cli.md.
 
 There is no verb for `Lookup`, `CheckKeyring` or `ValidateName`. `open` and
-`close` do not check a name themselves: `Activate` and `Lookup` run
-`ValidateName` before they touch device-mapper.
+`close` do not check a name themselves: `Activate`, `Lookup` and `Deactivate`
+run `ValidateName` before they touch device-mapper.
 
 Transport: embedded only. There is no server mode and no `--local` flag.
 
@@ -63,7 +63,7 @@ sudo luks2 open --key-file /etc/luks/backup.key /dev/sdb1 backup
 | `invalid device-mapper mapping name` | `ErrInvalidName` | 1 | The name breaks the rules above |
 | `mapping is already active` | `ErrActive` | 5 | `<name>` is in use; close it or pick another |
 | `could not` … `keyring` | `*KeyringError` (`ErrKeyringUnavailable` family) | 1 | The keyring syscalls are blocked, unsupported or out of quota; the message names the step that failed and the remedy |
-| `may still be live` | `ErrStillLive` | 1 | The open failed and the cleanup could not confirm the removal; run `luks2 close` on the name the message gives (`<name>`, or `<name>_dif` for a volume made with `--integrity`) |
+| `may still be live` | `ErrStillLive` | 1 | The open failed and the cleanup could not confirm the removal; run `sudo luks2 close <name>` on the device the message names (`<name>`, or `<name>_dif` for a volume made with `--integrity`), even where it says `dmcrypt.Deactivate`; if it says the device could not be inspected, check first with `dmsetup info <name>` |
 | `no device node verifiably names` | `ErrNodeUnverified` | 1 | The device node could not be confirmed; the mapping was rolled back |
 | `master key verification failed` | `luks2.ErrWrongKey` | 2 | The key does not verify against the header |
 | `permission denied` | `dmcrypt.ErrPermissionDenied` | 2 | The process lacks the privilege for device-mapper; run as root. A refused keyring is `ErrKeyringBlocked` (CLI exit 1) |

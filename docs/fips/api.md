@@ -42,7 +42,12 @@ defer v.Close()
 
 // pass is the passphrase, held in an enclave.ByteAccess.
 res, err := v.MigrateToFIPS(ctx, pass, luks2.MigrateParams{})
-// res.Complete: no keyslot or digest FIPS mode cannot run remains
+if err != nil {
+	return err
+}
+if !res.Complete {
+	// A keyslot or digest that FIPS mode cannot run remains.
+}
 ```
 
 `Migration.Keyslot` is the approved keyslot the passphrase now opens

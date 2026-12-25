@@ -214,10 +214,12 @@ the human-readable reason.
 `ErrInvalidArgument`, `ErrInvalidCredential` and `ErrIO` are module-wide
 kinds with no single owner below the public API: defined once in
 `internal/errs` and re-exported by value from `luks2` (`pkg/luks2/errors.go`,
-`ErrInvalidArgument = errs.ErrInvalidArgument`). The shared device kinds (`ErrDeviceNotFound`,
-`ErrPermissionDenied`, `ErrDeviceInUse`, `ErrDeviceChanged`,
-`ErrDeviceCacheStale`, `ErrLockContended`, `ErrMetadataLockUnavailable`) are
-defined once in `internal/device` the same way, and `pkg/wipe` re-exports
+`ErrInvalidArgument = errs.ErrInvalidArgument`). The shared device kinds are
+defined once in `internal/device` the same way: `ErrNotFound`, `ErrInUse`,
+`ErrChanged` and `ErrCacheStale`, which `luks2` re-exports as
+`ErrDeviceNotFound`, `ErrDeviceInUse`, `ErrDeviceChanged` and
+`ErrDeviceCacheStale`, and `ErrPermissionDenied`, `ErrLockContended` and
+`ErrMetadataLockUnavailable`, which keep their names. `pkg/wipe` re-exports
 four of them (`ErrDeviceInUse`, `ErrDeviceChanged`,
 `ErrPermissionDenied`, `ErrLockContended`, `pkg/wipe/errors.go`). Errors are typed only: `forbidigo` in
 `.golangci.yml` refuses `fmt.Errorf` everywhere but `_test.go` files and
