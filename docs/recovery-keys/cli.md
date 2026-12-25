@@ -91,7 +91,7 @@ sudo luks2 recovery add --pbkdf pbkdf2 --hash sha512 --pbkdf-force-iterations 10
 
 `--output` writes a file with mode 0400: comment lines with the volume UUID,
 keyslot, token and checksum, then the key. `generate --output` writes the
-checksum line only. The file is created exclusively,
+same comment lines, leaving out the volume UUID, keyslot and token. The file is created exclusively,
 so an existing path is refused rather than overwritten. If the file cannot
 be written the command fails, but the key is already in the keyslot and on
 screen; copy it then.

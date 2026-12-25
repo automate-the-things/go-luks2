@@ -73,7 +73,9 @@ This page covers the parameter model, formatting and the trust boundaries.
   `journal_integrity` `"none"` are accepted; any other value is
   `ErrUnsupported` at unlock.
 - **File-backed authenticated volumes.** dm-integrity maps a block device;
-  the CLI refuses `--integrity` on a file path before creating the file.
+  `create` refuses `--integrity` on a file path, saying `--integrity needs a
+  block device` for a path that does not exist yet and `file already exists` for
+  an existing file, and creates or changes no file.
 - **Skipping the zero pass** (cryptsetup's `--integrity-no-wipe`). Not
   offered: a volume without it reads `EIO` on every sector not yet written.
 

@@ -50,7 +50,8 @@ Slot  Type                 Keyslots
   command prints `Token <id> stored on <device>`.
 - `remove` deletes the token only. **The keyslot still opens the volume**; to
   revoke the credential use [`killslot`](../keyslots/cli.md#removekey-and-killslot).
-  An absent id fails with `ErrTokenNotFound`.
+  On success it prints `Token <id> removed from <device>` and says that the
+  keyslot is unchanged. An absent id fails with `ErrTokenNotFound`.
 - `free` prints the lowest free id, and fails with `ErrNoSpace` when all 32
   are used. `count` prints how many tokens there are. Both print a bare number.
 - `exists` prints `Token <id> is present on <device>` or `... is not present
