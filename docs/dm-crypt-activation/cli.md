@@ -89,7 +89,8 @@ Exit status per [the exit-status table](../volumes/cli.md#exit-status). A
 mapping that is held open (`ErrBusy`) exits 5; `ErrNotActive`,
 `ErrInvalidName` and `ErrStillLive` exit 1. `ErrStillLive` means `<name>` is
 closed but its `<name>_dif` device (volumes made with `--integrity`) could not
-be removed; run the `dmsetup remove <name>_dif` the message gives.
+be removed; run `sudo luks2 close <name>_dif`, or the `dmsetup remove <name>_dif`
+the message gives.
 
 ```bash
 sudo luks2 unmount /mnt/backup
