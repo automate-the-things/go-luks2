@@ -1,6 +1,6 @@
 # Header — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against base/331 (a9c840c)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -50,9 +50,12 @@ unexported into `internal/header`.
 - A header write syncs the primary, then writes and syncs the
   secondary, so a crash tears at most one copy. `sequence_id` advances on
   every keyslot or token change.
-- Every write applies the full structural validator first, so this library
-  never writes a header cryptsetup would refuse. `RestorePrimaryHeader` is
-  the one exception, applying only the header-wide rules.
+- Every write applies the full structural validator first, with these
+  exceptions. `RestorePrimaryHeader`, `ReplacePrimaryHeader` and stale-copy
+  repair apply only the header-wide rules. Reencryption init and checkpoint
+  headers apply the header-wide rules too (`writeReencryptHeader` calls
+  `ValidateHeaderWideStructure` after encoding, before the first write);
+  only the requirement check is bypassed.
 - `(*Volume).SecondaryHeader`/`RestorePrimaryHeader` never read or derive
   against the data segment; the import/migration code that shares this
   invariant is [fips/engineering.md](../fips/engineering.md).
@@ -60,7 +63,7 @@ unexported into `internal/header`.
   non-canonical number spellings) through every nested object in every
   rewrite; see [architecture.md](architecture.md#encoding).
 
-## Online-reencryption metadata (read only)
+## Online-reencryption metadata
 
 `internal/header/reencrypt.go` models what cryptsetup 2.7 leaves in the header
 during an online reencryption. Nothing is added to `Keyslot` or
@@ -81,11 +84,15 @@ cryptsetup function that enforces it.
 | `online-reencrypt` is version 1, `online-reencrypt-vN` version N | `ErrInvalidHeader` | `LUKS2_config_get_reencrypt_version` |
 
 `ValidateKeyslot` applies the keyslot rules, after the area bounds every
-keyslot type shares. `ReadHeader` applies the ambiguous-digest rule as a
-header-wide structure check, so a read is never stricter than cryptsetup's.
-`Metadata.ReencryptState` returns `ok == false` when no reencryption
-requirement is declared. Every write still refuses such a header with
-`ErrUnsupportedRequirement`.
+keyslot type shares. The read path applies the ambiguous-digest rule as a
+header-wide structure check (`validateReencryptDigestsStructure` in
+`ValidateHeaderWideStructure`), so a read refuses ambiguous digests, which
+cryptsetup resolves by digest-id order. `Metadata.ReencryptState` returns `ok == false` when no
+reencryption requirement is declared. The normal write path and unlock refuse
+a header that declares the requirement with `ErrUnsupportedRequirement`. The
+one writer that may write it is the key rotation of `(*Volume).Reencrypt` and
+`(*Volume).ResumeReencrypt` (`writeReencryptHeader` in
+`pkg/luks2/reencrypt.go`, through `EncodeMetadataIgnoringRequirements`).
 
 ### Segment member presence
 
@@ -150,7 +157,8 @@ answer for every table cryptsetup writes.
 `ReencryptInit(m, p)` returns a deep copy of the header with what
 `reencrypt_init` adds. The caller supplies the digest values in
 `ReencryptInitParams`: nothing here computes a digest or handles a key.
-Nothing writes the result yet.
+`(*Volume).Reencrypt` writes the result (`reencryptStart` in
+`pkg/luks2/reencrypt.go`).
 
 | Rule | Error | cryptsetup |
 |---|---|---|
@@ -160,7 +168,7 @@ Nothing writes the result yet.
 | Plain `datashift` takes the first gap of `roundup(1 × 4000, 4096)` bytes; every other resilience takes the largest gap, the first one on ties | `ErrInvalidHeader` when none | `LUKS2_keyslot_reencrypt_allocate`, `LUKS2_find_area_gap`, `LUKS2_find_area_max_gap` |
 | The keyslot is `reencrypt`, `key_size` 1, priority 0, with `mode` and `direction`; its area carries `hash` and `sector_size` (checksum) or `shift_size` (datashift) | `ErrInvalidArgument` when `reencryptView` refuses it | `reenc_keyslot_alloc`, `reenc_keyslot_store_data` |
 | Backups take ids from one past the largest: moved (a copy of segment 0, only when moving the first segment), previous, final | — | `reencrypt_make_backup_segments`, `LUKS2_segment_first_unused_id` |
-| `backup-previous` is a copy of the default segment. When moving, it is crypt at the data offset with segment 0's cipher. In encrypt mode it is linear over the data size, at 0 when moving | — | `reencrypt_make_backup_segments`, `LUKS2_get_data_size` |
+| `backup-previous` is a copy of the default segment. In encrypt mode it is instead linear over the data size (dynamic when a segment is dynamic), at the data offset, or at 0 when moving the first segment | — | `reencrypt_make_backup_segments`, `LUKS2_get_data_size` |
 | `backup-final` is crypt in the new cipher (linear for decrypt), dynamic, at the data offset. Outside encrypt mode, a forward run moves it down by the shift and a backward run up | `ErrInvalidHeader` when the shift passes the offset | `reencrypt_make_backup_segments`, `modify_offset` |
 | The data offset is the smallest segment offset | — | `LUKS2_get_data_offset` |
 | A forward data shift on an attached header sets `keyslots_size` to the new data offset less both header copies, capped and aligned down to 4096; the keyslot area is allocated after | `ErrInvalidHeader` | `LUKS2_set_keyslots_size` |
@@ -176,9 +184,9 @@ fixture and checks that `ReencryptInit` rebuilds it byte for byte.
 | Error | Meaning |
 |---|---|
 | `ErrInvalidHeader` | A rule about the header as a whole failed (magic, checksum, structure, a member named twice) |
-| `ErrInvalidArgument` | `FormatParams.MetadataSize` is not a power of two from 16 KiB to 4 MiB |
+| `ErrInvalidArgument` | `FormatParams.MetadataSize` is neither zero nor a power of two from 16 KiB to 4 MiB (`validateMetadataSize`) |
 | `ErrNotLUKS2` | The device is LUKS1, not LUKS2 |
-| `ErrUnsupported` | The checksum algorithm field names anything but `sha256`; on unlock, more than one segment or a segment with an `integrity` member |
+| `ErrUnsupported` | The checksum algorithm field names anything but `sha256`; on unlock, a header with other than one segment, or a segment on dm-integrity that is not a supported combination for its volume key size; on reencryption, a mode other than `reencrypt`, a direction other than `forward`, a resilience other than `checksum`, `journal` or `none`, a data cipher other than `aes-xts-plain64` or `aes-cbc-essiv:sha256`, or a segment with integrity (`checkReencryptSupported`, `reencryptSideOf` in `pkg/luks2/reencrypt.go`) |
 | `ErrUnsupportedRequirement` | A write or unlock met a mandatory requirement this library does not implement |
 | `ErrPrimaryHeaderCurrent` | `RestorePrimaryHeader` would roll the volume back; use `ReplacePrimaryHeader` deliberately |
 | `ErrDeviceChanged` | Not returned by the header operations: a claim re-opens the locked descriptor itself, not the path, so a re-pointed path cannot reach it; the sentinel stays exported for `errors.Is` |
@@ -193,7 +201,7 @@ specific sentinels that were folded into them are listed in
 ## Configuration
 
 `FormatParams.MetadataSize` is the only header-shape knob: 16 KiB to 4 MiB,
-power of two. Everything else about the binary/JSON layout is fixed by the
+power of two; zero is 16 KiB. Everything else about the binary/JSON layout is fixed by the
 specification and not configurable.
 
 ## Persistence

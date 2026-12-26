@@ -256,7 +256,7 @@ test-unit-shard: ## Run unit race shard RACE_SHARD (1, 2 or 3): test-unit and co
 releasability: ## Run the public-releasability gate over the tracked tree (needs a git checkout)
 	@$(GO) run ./test/tools/releasability-gate .
 
-# Consumer check of a release tag (docs/release/public-releasability.md): its archive export, outside the checkout, required by a fresh module through a replace; go mod tidy, build, vet and a run there.
+# Consumer check of a release tag: its archive export, outside the checkout, required by a fresh module through a replace; go mod tidy, build, vet and a run there.
 consumer-check: export CC_VERSION := $(value VERSION)
 consumer-check: export CC_ASSETS := $(value ASSETS)
 consumer-check: ## Check a release tag as a consumer would (VERSION=vX.Y.Z-rc.N, default the newest v* tag; ASSETS=<dir> also checks its downloaded release assets)
@@ -755,9 +755,8 @@ API_GOLDEN_TESTS='^(TestCLISurface|TestTokenGolden|TestReleaseImage|TestUpgradeF
 RELEASE_IMAGES=pkg/luks2/testdata/releases
 API_GOLDEN_PKGS=./internal/cli ./pkg/luks2 ./pkg/keyprovider
 
-api-dump: ## Print the exported API of every pkg/ package and cmd/luks2
+api-dump: ## Print the exported API of every pkg/ package
 	@for p in $(API_PKGS); do $(GO) run ./test/tools/apidump dump ./pkg/$$p || exit 1; done
-	@$(GO) run ./test/tools/apidump dump ./cmd/luks2
 
 api-diff: ## Gate: every pkg/ package matches its listing in test/tools/apidump/surface; pkg/luks2 honors baseline/disposition-luks2.tsv; the luks2 CLI surface and token JSON match their goldens
 	@$(GO) run ./test/tools/apidump honor $(API_BASELINE)/luks2.tsv $(API_BASELINE)/disposition-luks2.tsv ./pkg/luks2
@@ -770,7 +769,7 @@ api-baseline: ## Record a deliberate API change: rewrite every test/tools/apidum
 	@LUKS2_SURFACE_UPDATE=1 $(GO) test -count=1 -run $(API_GOLDEN_TESTS) $(API_GOLDEN_PKGS)
 	@echo "recorded $(API_PKGS) in $(API_SURFACE), the CLI in internal/cli/testdata/surface and the tokens in pkg/*/testdata/tokens; review git diff"
 
-release-images: ## Write the golden volume of release TAG (REV=<commit> when the tag is not local) with that release's own code into pkg/luks2/testdata/releases
+release-images: ## Write the golden PBKDF2 and Argon2id volumes of release TAG (REV=<commit> when the tag is not local) with that release's own code into pkg/luks2/testdata/releases
 	@test -n "$(TAG)" || { echo "usage: make release-images TAG=<tag> [REV=<commit>]" >&2; exit 2; }
 	@set -e; rev="$(if $(REV),$(REV),$(TAG))"; top=$$(pwd); wt=$$(mktemp -d); \
 	reqs=$$($(GO) list -m -f '{{if and (not .Main) (not .Indirect)}}-require={{.Path}}@{{.Version}}{{end}}' all); \
@@ -782,9 +781,18 @@ release-images: ## Write the golden volume of release TAG (REV=<commit> when the
 		echo "release-images: $$rev needs modules the cache lacks; requiring this tree's direct dependency versions in the worktree" >&2; \
 		$(GO) mod edit $$reqs; GOFLAGS=-mod=mod GOPROXY=off $(GO) mod tidy >/dev/null 2>&1 || true; \
 	fi; \
-	GOFLAGS=-mod=mod GOPROXY=off $(GO) run test/tools/releaseimage/main.go -tag "$(TAG)" -rev "$$(git rev-parse "$$rev")" \
-		-sidecar "$$top/$(RELEASE_IMAGES)/$(TAG).json" > "$$top/$(RELEASE_IMAGES)/$(TAG).img.gz.b64"; \
-	echo "wrote $(RELEASE_IMAGES)/$(TAG).img.gz.b64 and $(TAG).json from $$rev; review git diff"
+	out="$$top/$(RELEASE_IMAGES)"; sha=$$(git rev-parse "$$rev"); tmp=$$(mktemp -d "$$out/.release-images.XXXXXX"); \
+	trap 'rm -rf "$$tmp"; git -C "$$top" worktree remove --force "$$wt" >/dev/null 2>&1 || true' EXIT; \
+	GOFLAGS=-mod=mod GOPROXY=off $(GO) build -o "$$tmp/releaseimage" test/tools/releaseimage/main.go; \
+	for kdf in pbkdf2 argon2id; do \
+		name="$(TAG)"; [ "$$kdf" = pbkdf2 ] || name="$(TAG)-$$kdf"; \
+		"$$tmp/releaseimage" -kdf "$$kdf" -tag "$(TAG)" -rev "$$sha" -sidecar "$$tmp/$$name.json" > "$$tmp/$$name.img.gz.b64"; \
+	done; \
+	for kdf in pbkdf2 argon2id; do \
+		name="$(TAG)"; [ "$$kdf" = pbkdf2 ] || name="$(TAG)-$$kdf"; \
+		mv "$$tmp/$$name.json" "$$out/$$name.json"; mv "$$tmp/$$name.img.gz.b64" "$$out/$$name.img.gz.b64"; \
+	done; \
+	echo "wrote $(RELEASE_IMAGES)/$(TAG).{img.gz.b64,json} and $(TAG)-argon2id.{img.gz.b64,json} from $$rev; review git diff"
 
 bench: ## Run benchmarks
 	@echo "$(COLOR_BOLD)Running benchmarks...$(COLOR_RESET)"
@@ -825,6 +833,21 @@ ACTIONLINT_CONFIG   = .github/actionlint.yaml
 GO_LINT_PKGS ?=
 GO_LINT_PKG_ARGS := $(if $(strip $(GO_LINT_PKGS)),$(GO_LINT_PKGS),$(GO_TEST_PKG_ARGS))
 LINT_TAGGED_PASS = $$LINTER run --output.text.print-issued-lines=false --build-tags=$(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS))) --disable=unused $(GO_LINT_PKG_ARGS) || exit 1;
+# A selection can name packages whose Go files all carry a build tag (test/integration/...): the
+# untagged pass reads only the directories of the selected packages with an untagged Go file,
+# test files included, and names the rest. go list first loads the selection under GO_BUILD_TAGS without -e, so an
+# unknown package or one that does not parse still fails the target.
+LINT_HAS_UNTAGGED = or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles
+LINT_SCOPED_UNTAGGED_PASS = $(GO) list $(if $(strip $(GO_BUILD_TAGS)),-tags=$(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS)))) $(GO_LINT_PKGS) >/dev/null || exit 1; \
+	UNTAGGED=$$($(GO) list -e -f '{{if $(LINT_HAS_UNTAGGED)}}{{.Dir}}{{end}}' $(GO_LINT_PKGS)) || exit 1; \
+	NOUNTAGGED=$$($(GO) list -e -f '{{if not ($(LINT_HAS_UNTAGGED))}}{{.ImportPath}}{{end}}' $(GO_LINT_PKGS)) || exit 1; \
+	for p in $$NOUNTAGGED; do echo "untagged pass skips $$p: no Go file without build tags"; done; \
+	if [ -n "$$UNTAGGED" ]; then \
+		$$LINTER run --output.text.print-issued-lines=false $$UNTAGGED || exit 1; \
+	elif [ -z "$(strip $(GO_BUILD_TAGS))" ]; then \
+		echo "$(COLOR_RED)✗ GO_LINT_PKGS names no package with an untagged Go file$(COLOR_RESET)"; exit 1; \
+	fi;
+LINT_UNTAGGED_PASS = $(if $(strip $(GO_LINT_PKGS)),$(LINT_SCOPED_UNTAGGED_PASS),$$LINTER run --output.text.print-issued-lines=false $(GO_LINT_PKG_ARGS) || exit 1;)
 
 lint: export AL_CONFIG := $(ACTIONLINT_CONFIG)
 lint: ## Run gofmt, golangci-lint and actionlint over .github/workflows (all required)
@@ -842,7 +865,7 @@ lint: ## Run gofmt, golangci-lint and actionlint over .github/workflows (all req
 		echo "  Install: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)"; \
 		exit 1; \
 	fi; \
-	$$LINTER run --output.text.print-issued-lines=false $(GO_LINT_PKG_ARGS) || exit 1; \
+	$(LINT_UNTAGGED_PASS) \
 	$(if $(strip $(GO_BUILD_TAGS)),$(LINT_TAGGED_PASS)) \
 	echo "$(COLOR_GREEN)✓ Lint passed$(COLOR_RESET)"
 	@echo "$(COLOR_BOLD)Running actionlint...$(COLOR_RESET)"

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-luks2/pkg/filesystem"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
 
@@ -177,6 +178,25 @@ func TestRunCreateFileVolumeEndToEnd(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Errorf("the container file should still exist: %v", err)
+	}
+}
+
+// TestRunCreateFilesystemValues creates a file volume with each accepted filesystem value and wants that type passed
+// to the mounter's make.
+func TestRunCreateFilesystemValues(t *testing.T) {
+	for _, fs := range []string{"ext4", "xfs", "vfat"} {
+		t.Run(fs, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "vol.luks")
+			e, _, mnt, _, _ := newTestEnv(bytes.NewBufferString(testPassphrase + "\n"))
+
+			args := append(append([]string{}, fastKDFArgs...), path, "24M", fs)
+			if err := runCreate(context.Background(), e, args); err != nil {
+				t.Fatalf("runCreate %s: %v", fs, err)
+			}
+			if len(mnt.makeTypes) != 1 || mnt.makeTypes[0] != filesystem.Type(fs) {
+				t.Errorf("makeTypes = %v, want [%s]", mnt.makeTypes, fs)
+			}
+		})
 	}
 }
 

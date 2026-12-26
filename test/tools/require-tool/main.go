@@ -44,7 +44,7 @@
 // there is nothing to bake into. It is the only path here that touches the
 // network, and it still has to satisfy the same assertion afterwards. gosec is
 // built there the way the devcontainer image builds it, against the pin file's
-// golang.org/x/tools (see install).
+// golang.org/x/tools and golang.org/x/net (see install).
 package main
 
 import (
@@ -194,7 +194,8 @@ func require(out io.Writer, h host, req request) error {
 // devcontainer image builds it: in a throwaway module, with golang.org/x/tools
 // raised to the pin file's XTOOLS_VERSION, because the x/tools gosec's own
 // go.mod names cannot read the export data a current Go writes and every
-// import then fails to type-check.
+// import then fails to type-check, and golang.org/x/net raised to
+// GOSEC_XNET_VERSION, because the x/net it names has known vulnerabilities.
 func install(h host, req request) error {
 	if req.bin != "gosec" {
 		args := append(append([]string{"install"}, req.installArgs...), req.module+"@"+req.pin)
@@ -207,6 +208,10 @@ func install(h host, req request) error {
 	if err != nil {
 		return err
 	}
+	xnet, err := pinned(h, "GOSEC_XNET_VERSION")
+	if err != nil {
+		return err
+	}
 	dir, err := h.mkdirTemp()
 	if err != nil {
 		return &InstallError{Module: req.module, Pin: req.pin, Err: err}
@@ -214,7 +219,7 @@ func install(h host, req request) error {
 	defer func() { _ = h.removeAll(dir) }()
 	for _, args := range [][]string{
 		{"-C", dir, "mod", "init", "gosec-build"},
-		{"-C", dir, "get", req.module + "@" + req.pin, "golang.org/x/tools@" + xtools},
+		{"-C", dir, "get", req.module + "@" + req.pin, "golang.org/x/tools@" + xtools, "golang.org/x/net@" + xnet},
 		append(append([]string{"-C", dir, "install"}, req.installArgs...), req.module),
 	} {
 		if output, err := h.run("go", args...); err != nil {
@@ -225,7 +230,7 @@ func install(h host, req request) error {
 }
 
 // pinned reads key's value from the pin file. A pin that is absent or empty
-// fails: building against whatever x/tools happens to resolve is the defect
+// fails: building against whatever version happens to resolve is the defect
 // the pin exists to prevent.
 func pinned(h host, key string) (string, error) {
 	data, err := h.readFile(pinFile)

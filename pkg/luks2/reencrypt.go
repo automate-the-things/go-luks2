@@ -411,6 +411,11 @@ func encodeReencryptHeader(hdr *header.BinaryHeader, m *header.Metadata) ([]byte
 	if err != nil {
 		return nil, 0, reclassifyMetadataTooLarge(err)
 	}
+	// Only the requirement check is bypassed: an in-progress header still
+	// keeps every header-wide rule, so a broken one never reaches the device.
+	if err := header.ValidateHeaderWideStructure(area, m); err != nil {
+		return nil, 0, err
+	}
 	return jsonData, area, nil
 }
 

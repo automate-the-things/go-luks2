@@ -273,6 +273,48 @@ func TestToolchainBuildsGosecAgainstThePinnedXTools(t *testing.T) {
 	}
 }
 
+// TestToolchainBuildsTrivyFromSource: the newest trivy release archive is
+// built by a Go and an x/net with fixed HIGH findings, and the image publish
+// refuses them. The image builds trivy from its go.sum-verified module source
+// with its own Go, in a throwaway module with x/net raised to the pin, and
+// proves both at build time; it no longer installs the release archive.
+func TestToolchainBuildsTrivyFromSource(t *testing.T) {
+	root := repoRoot(t)
+	pins, err := os.ReadFile(filepath.Join(root, "build/docker/devcontainer/tool-pins.env")) // #nosec G304 -- the repository's own tool pin file
+	if err != nil {
+		t.Fatalf("reading tool-pins.env: %v", err)
+	}
+	if !regexp.MustCompile(`(?m)^TRIVY_XNET_VERSION=v\d+\.\d+\.\d+$`).Match(pins) {
+		t.Errorf("tool-pins.env carries no TRIVY_XNET_VERSION=vX.Y.Z pin")
+	}
+	dockerfile, err := os.ReadFile(filepath.Join(root, "build/docker/devcontainer/Dockerfile")) // #nosec G304 -- the repository's own Dockerfile
+	if err != nil {
+		t.Fatalf("reading the devcontainer Dockerfile: %v", err)
+	}
+	for _, want := range []string{
+		`go mod init trivy-build`,
+		`go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}" "golang.org/x/net@${TRIVY_XNET_VERSION}"`,
+		`go install -ldflags "-X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" github.com/aquasecurity/trivy/cmd/trivy;`,
+	} {
+		if !strings.Contains(string(dockerfile), want) {
+			t.Errorf("the devcontainer Dockerfile does not build trivy from source against the x/net pin: missing %q", want)
+		}
+	}
+	if strings.Contains(string(dockerfile), "trivy-install") {
+		t.Error("the devcontainer Dockerfile still installs the trivy release archive")
+	}
+	stage := toolchainStage(t)
+	for _, want := range []string{
+		`built="$(go version -m "$(command -v trivy)")"`,
+		`{ echo "trivy was not built by $gover" >&2; exit 1; }`,
+		`dep[[:space:]]+golang\.org/x/net[[:space:]]+${TRIVY_XNET_VERSION}[[:space:]]`,
+	} {
+		if !strings.Contains(stage, want) {
+			t.Errorf("the toolchain stage does not check %q", want)
+		}
+	}
+}
+
 // TestToolchainDoesNotStampVCSIntoTheReadOnlyModuleCache: builds do not write a stat cache into the read-only GOMODCACHE.
 func TestToolchainDoesNotStampVCSIntoTheReadOnlyModuleCache(t *testing.T) {
 	dockerfile, err := os.ReadFile(filepath.Join(repoRoot(t), "build/docker/devcontainer/Dockerfile")) // #nosec G304 -- the repository's own Dockerfile

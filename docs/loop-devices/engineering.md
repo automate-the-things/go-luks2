@@ -1,6 +1,6 @@
 # Loop devices — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against base/331 (a9c840c)
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -36,8 +36,8 @@ var (
 
 | Name | Contract |
 |---|---|
-| `Attach` | Attaches `file`, read-write and whole, to a free loop device and waits for its node to appear. The `Device` records the file's device and inode from the descriptor handed to `LOOP_SET_FD`. |
-| `Find` | Returns the loop device whose backing file has the same device and inode as `file`, whatever path either was named by. With several, the first in `/sys/block` directory order. |
+| `Attach` | Attaches `file`, read-write and whole, to a free loop device and waits for its node to appear. It does not check that `file` is a regular file. The `Device` records the file's device and inode from the descriptor handed to `LOOP_SET_FD`. |
+| `Find` | Returns the loop device whose backing file has the same device and inode as `file`, whatever path either was named by. With several, the first in filename order (`loop10` before `loop2`). |
 | `Lookup` | Returns a `Device` for a `/dev/loopN` node, attached or not. It records what the device is attached to now, or nothing; that is what `Detach` later holds it to. |
 | `Device.Path` | The node, such as `/dev/loop0`, as `Attach` built it or the caller passed it. |
 | `Device.BackingFile` | The absolute path of the backing file when the `Device` was obtained, or `""` for a `Device` from `Lookup` on an idle device. It is recorded once and not re-read. |
@@ -56,9 +56,11 @@ var (
   is touched. The check and the clear are two ioctls, so a reassignment between
   them remains possible.
 - **No success without an authoritative observation.** `Detach` returns
-  `Released` only after sysfs shows the association gone: the backing file
-  changed from the one recorded before the clear, or, if that first reading
-  failed, the device shows nothing attached. An unreadable state is retried and
+  `Released` only on what sysfs showed. If the state read before the clear
+  showed nothing attached, that is `Released` at once, with no wait. If it showed
+  a backing file, `Released` needs a later reading that shows a different one, or
+  none. If that first read failed, only a reading that shows nothing attached
+  will do. An unreadable state is retried and
   never concluded from. A device whose `/sys/block` entry is missing (a udev
   symlink, a partition) is unreadable, not unattached.
 - **Our descriptor is closed before the wait**, because the release cannot
@@ -66,9 +68,10 @@ var (
   joined to whatever the wait concludes.
 - **Deferred is decided at the bound, not on first sight.** Seeing the
   autoclear flag does not end the wait: a holder is usually momentary, and
-  waiting turns most deferred cases into `Released`. Only a device still held
-  with autoclear set when the bound expires returns `Deferred`, with the
-  device still attached and released by the kernel when the last user goes.
+  waiting turns most deferred cases into `Released`. If no release has been
+  observed when the bound expires and the flag was seen on any reading, not only
+  the last, `Detach` returns `Deferred`: the kernel releases the device when the
+  last user goes.
 - **`Find` never answers "not attached" when it could not tell.** If no device
   matches and any candidate's state or identity could not be read, it fails
   with an `ErrIO` error naming how many, not `ErrNotFound`.
@@ -90,21 +93,25 @@ Bounds, on the package's clock:
 | Node to appear after `LOOP_CTL_GET_FREE` | 2 s | 500 µs |
 | Release to be observed after `LOOP_CLR_FD` | 2 s | 500 µs |
 
+Each of the 16 attach attempts waits for its own node, with its own bound. Only
+"not there yet" is waited out: any other failure to stat the node ends the
+wait at once with an `ErrIO` error.
+
 ## Error semantics
 
 Match with `errors.Is` on the sentinel. Errors are `*loop.Error` with `Op`
 (`Attach`, `Find`, `Lookup`, `Device.Detach`) and `Path` set, except that a
-failure to list `/sys/block` in `Find`, or a `Lookup` whose read of the
-device's `backing_file` fails for a reason other than "unattached", comes back
-as the bare `os` error.
+failure to list `/sys/block` in `Find` comes back as the bare `os` error. A
+`Lookup` whose read of the device's `backing_file` fails for a reason other
+than "unattached" is an `ErrIO` error.
 
 | Error | From | When |
 |---|---|---|
 | `ErrNotFound` | `Find` | No device is backed by the file, and every candidate was readable |
 | `ErrNodeAbsent` | `Attach` | The kernel allocated a number and no `/dev/loopN` appeared within the bound. The allocation succeeded; this is not "no loop devices available". Check that devtmpfs or udev creates nodes in this mount namespace. |
-| `ErrDetachIncomplete` | `Detach` | The clear was accepted and the release was not observed by the bound, with no autoclear flag seen. The detail says which: "something else still holds the device open" (a holder to find) or "the device's state was unreadable for N of M checks" (a host to fix), by whichever dominated the wait. |
+| `ErrDetachIncomplete` | `Detach` | The clear was accepted and the release was not observed by the bound, with no autoclear flag seen. The detail says which: "something else still holds the device open" (a holder to find) or "the device's state was unreadable for N of M checks" (a host to fix), by whichever dominated the wait, or "still attached", and its state before the detach could not be read. |
 | `ErrDeviceReassigned` | `Detach` | The device is backed by a different file than when the `Device` was obtained, or by a file where it had none. Nothing was done. |
-| `ErrIO` (`luks2.ErrIO`) | all | Opening the file, `/dev/loop-control` or the node failed; `LOOP_CTL_GET_FREE`, `LOOP_SET_FD` or `LOOP_CLR_FD` failed; the backing identity could not be read; `Detach` found nothing attached; `Find` could not inspect a candidate |
+| `ErrIO` (`luks2.ErrIO`) | all | Opening the file, `/dev/loop-control` or the node failed; `LOOP_CTL_GET_FREE`, `LOOP_SET_FD` or `LOOP_CLR_FD` failed; the backing identity could not be read; `Lookup` could not read the device's sysfs state; `Detach` found nothing attached; `Find` could not inspect a candidate. The system error is wrapped: match it with `errors.Is`, for example `unix.EBUSY` |
 | `ErrInvalidArgument` (`luks2.ErrInvalidArgument`) | `Lookup` | The path is not `/dev/loopN` |
 | `context.Canceled`, `context.DeadlineExceeded` | all | The context ended |
 | `ErrPermissionDenied` | none | Declared for the shared vocabulary. A refused open is an `ErrIO` error wrapping the `os` error (which matches `fs.ErrPermission`), not this sentinel. |
@@ -149,10 +156,13 @@ any other failure means the state could not be read.
   unit-tested in `internal/cli` against a fake `looper`. The CLI integration
   suite drives `create` on a loop device the harness attached, not the
   file-volume path that attaches one itself.
-- **Coverage.** `pkg/loop`'s ioctl paths need a real device, so it gates on the
-  combined unit+integration tier, as the other root-only packages do.
-- **Isolation.** Loop devices are not namespaced. The test harness records
-  every device it attaches in a host-side ledger and detaches only those.
+- **Coverage.** `pkg/loop`'s ioctl paths need a real device. `coverage-floors.txt`
+  sets a low `unit` floor and a `combined` (unit+integration) floor, as for
+  the other root-only packages.
+- **Isolation.** Loop devices are not namespaced. The test harness
+  (`test/internal/harness`) records the backing files and run roots it
+  creates in a host-side ledger, and detaches only loop devices still backed
+  by a recorded file, after re-checking their identity.
 
 ## Observability
 

@@ -21,7 +21,7 @@ type MakeParams struct {
 	// Label for the filesystem.
 	Label string
 
-	// BlockSize for ext4/xfs (0 = default).
+	// BlockSize for ext4 only (0 = default).
 	BlockSize int
 
 	// Force formatting even if an existing filesystem is detected.

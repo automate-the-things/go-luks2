@@ -42,6 +42,10 @@ func TestRunHelp(t *testing.T) {
 // (docs/volumes/cli.md): --version, -v and version all print "luks2
 // version <X>", not just "luks2 <X>".
 func TestRunVersionFlags(t *testing.T) {
+	saved := Version
+	Version = "1.2.3-test"
+	t.Cleanup(func() { Version = saved })
+	const want = "luks2 version 1.2.3-test\n"
 	for _, arg := range []string{"--version", "-v", "version"} {
 		t.Run(arg, func(t *testing.T) {
 			stdout := &bytes.Buffer{}
@@ -49,8 +53,8 @@ func TestRunVersionFlags(t *testing.T) {
 			if code != 0 {
 				t.Errorf("code = %d, want 0", code)
 			}
-			if !strings.Contains(stdout.String(), "luks2 version") {
-				t.Errorf("stdout = %q, want %q", stdout.String(), "luks2 version")
+			if stdout.String() != want {
+				t.Errorf("stdout = %q, want %q", stdout.String(), want)
 			}
 		})
 	}

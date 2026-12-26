@@ -9,7 +9,7 @@ import (
 )
 
 // TestReleasabilityRunsTheGateOverTheCheckout pins `make releasability`, the
-// target the public-releasability page names as the gate's entry point: it
+// entry point of the releasability gate: it
 // runs test/tools/releasability-gate over the checkout root and fails
 // whenever the gate does. A stand-in go records its arguments and exits with
 // the gate's code, so the test needs no index of its own.

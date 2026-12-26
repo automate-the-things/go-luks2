@@ -7,6 +7,7 @@
 package luks2_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -123,6 +124,117 @@ func TestUnsupportedRequirementIsReadableFromLuks2Error(t *testing.T) {
 
 	err = v.RemoveKeyslot(context.Background(), spare.ID)
 	assertRequirementInError(t, "RemoveKeyslot", err, requirement)
+}
+
+// TestUnsupportedRequirementRefusesEveryOperationAndLeavesTheImage: every
+// Volume operation that reads or writes the header refuses a header with an
+// unsupported mandatory requirement, naming it, and leaves every byte of the
+// image as it was.
+func TestUnsupportedRequirementRefusesEveryOperationAndLeavesTheImage(t *testing.T) {
+	const requirement = "inline-hw-tags"
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "requirement-table.img")
+	if err := createSeamImage(path); err != nil {
+		t.Fatal(err)
+	}
+	v, err := luks2.Open(ctx, path, luks2.WithTestSysForTest())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	t.Cleanup(func() { _ = v.Close() })
+	if err := v.Format(ctx, seamSecret(t, seamPassphrase), luks2.FormatParams{KDF: seamKDF()}); err != nil {
+		t.Fatalf("Format failed: %v", err)
+	}
+	// Everything each operation needs exists before the stamp, so no
+	// operation can fail for want of a key, a keyslot or a token.
+	key := seamUnlock(t, v, seamPassphrase)
+	spare, err := v.AddKeyslot(ctx, key, seamSecret(t, "seam-passphrase-spare"), luks2.KeyslotParams{KDF: seamKDF()})
+	if err != nil {
+		t.Fatalf("AddKeyslot before the requirement failed: %v", err)
+	}
+	tokenID, err := v.AddToken(ctx, luks2.Token{Type: "x-test", Keyslots: []int{0}})
+	if err != nil {
+		t.Fatalf("AddToken before the requirement failed: %v", err)
+	}
+	rk, err := luks2.NewRecoveryKey()
+	if err != nil {
+		t.Fatalf("NewRecoveryKey failed: %v", err)
+	}
+	t.Cleanup(rk.Destroy)
+
+	stampMandatoryRequirement(t, path, requirement)
+	stamped, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	volumeKey := seamSecret(t, strings.Repeat("\x01", 64))
+	provider := consumerProvider{credential: seamPassphrase, token: luks2.Token{Type: "consumer-tpm2", Keyslots: []int{0}}}
+	enrolled := consumerProvider{credential: "seam-passphrase-enrolled", token: luks2.Token{Type: "consumer-tpm2"}}
+	kp := luks2.KeyslotParams{KDF: seamKDF()}
+
+	ops := []struct {
+		name string
+		run  func() error
+	}{
+		{"Unlock", func() error { _, err := v.Unlock(ctx, seamSecret(t, seamPassphrase)); return err }},
+		{"UnlockKeyslot", func() error { _, err := v.UnlockKeyslot(ctx, 0, seamSecret(t, seamPassphrase)); return err }},
+		{"UnlockWithProvider", func() error { _, err := v.UnlockWithProvider(ctx, provider); return err }},
+		{"UnlockWithVolumeKey", func() error { _, err := v.UnlockWithVolumeKey(ctx, volumeKey); return err }},
+		{"AddKeyslot", func() error { _, err := v.AddKeyslot(ctx, key, seamSecret(t, "seam-passphrase-two"), kp); return err }},
+		{"ChangeKeyslot", func() error {
+			_, err := v.ChangeKeyslot(ctx, key, seamSecret(t, "seam-passphrase-three"), kp)
+			return err
+		}},
+		{"RemoveKeyslot", func() error { return v.RemoveKeyslot(ctx, spare.ID) }},
+		{"AddToken", func() error { _, err := v.AddToken(ctx, luks2.Token{Type: "x-other", Keyslots: []int{0}}); return err }},
+		{"SetToken", func() error { return v.SetToken(ctx, tokenID, luks2.Token{Type: "x-set", Keyslots: []int{0}}) }},
+		{"RemoveToken", func() error { return v.RemoveToken(ctx, tokenID) }},
+		{"Enroll", func() error { _, err := v.Enroll(ctx, key, enrolled, kp); return err }},
+		{"AddRecoveryKey", func() error { _, err := v.AddRecoveryKey(ctx, key, rk, kp); return err }},
+		{"ReplacePrimaryHeader", func() error { return v.ReplacePrimaryHeader(ctx) }},
+	}
+	for _, op := range ops {
+		t.Run(op.name, func(t *testing.T) {
+			assertRequirementInError(t, op.name, op.run(), requirement)
+			assertImageUnchanged(t, op.name, path, stamped)
+		})
+	}
+
+	// RestorePrimaryHeader refuses an intact primary on its own grounds, so
+	// it meets the requirement on an image whose primary is damaged.
+	t.Run("RestorePrimaryHeader", func(t *testing.T) {
+		damagedPath := filepath.Join(t.TempDir(), "requirement-damaged.img")
+		damaged := append([]byte(nil), stamped...)
+		clear(damaged[:4096])
+		if err := os.WriteFile(damagedPath, damaged, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dv, err := luks2.Open(ctx, damagedPath, luks2.WithTestSysForTest())
+		if err != nil {
+			t.Fatalf("Open of the damaged image failed: %v", err)
+		}
+		t.Cleanup(func() { _ = dv.Close() })
+		assertRequirementInError(t, "RestorePrimaryHeader", dv.RestorePrimaryHeader(ctx), requirement)
+		assertImageUnchanged(t, "RestorePrimaryHeader", damagedPath, damaged)
+	})
+}
+
+// assertImageUnchanged fails unless the image at path holds want byte for
+// byte.
+func assertImageUnchanged(t *testing.T, op, path string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatalf("%s: reading the image failed: %v", op, err)
+	}
+	if !bytes.Equal(got, want) {
+		at := 0
+		for at < len(got) && at < len(want) && got[at] == want[at] {
+			at++
+		}
+		t.Errorf("%s changed the image (first difference at byte %d)", op, at)
+	}
 }
 
 // stampRequirementLeavingSecondaryStale declares requirement in the

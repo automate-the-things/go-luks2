@@ -1,5 +1,7 @@
 alias	Error	errors.go
 alias	LockTimeoutError	errors.go
+aliasof	Error = github.com/jeremyhahn/go-luks2/internal/errs.Error	errors.go
+aliasof	LockTimeoutError = github.com/jeremyhahn/go-luks2/internal/device.LockTimeoutError	errors.go
 const	DoD3Pass	standard.go
 const	DoD7Pass	standard.go
 const	NIST	standard.go
@@ -10,12 +12,51 @@ const	VerifyAlways	params.go
 const	VerifyDefault	params.go
 const	VerifyNever	params.go
 const	Zeros	pattern.go
+constval	DoD3Pass Standard = 1	standard.go
+constval	DoD7Pass Standard = 2	standard.go
+constval	NIST Standard = 3	standard.go
+constval	NoStandard Standard = 0	standard.go
+constval	Ones Pattern = 1	pattern.go
+constval	Random Pattern = 2	pattern.go
+constval	VerifyAlways VerifyMode = 1	params.go
+constval	VerifyDefault VerifyMode = 0	params.go
+constval	VerifyNever VerifyMode = 2	params.go
+constval	Zeros Pattern = 0	pattern.go
+field	Error.Detail string	errors.go
+field	Error.Err error	errors.go
+field	Error.Kind error	errors.go
+field	Error.Op string	errors.go
+field	Error.Path string	errors.go
+field	LockTimeoutError.Attempts int	errors.go
+field	LockTimeoutError.Err error	errors.go
+field	LockTimeoutError.Path string	errors.go
+field	LockTimeoutError.Waited time.Duration	errors.go
+field	Params.Discard bool	params.go
+field	Params.Patterns []Pattern	params.go
+field	Params.Progress func(Progress)	params.go
+field	Params.Standard Standard	params.go
+field	Params.Verify VerifyMode	params.go
+field	Progress.Pass int	params.go
+field	Progress.Passes int	params.go
+field	Progress.Pattern Pattern	params.go
+field	Progress.Total int64	params.go
+field	Progress.Verifying bool	params.go
+field	Progress.Written int64	params.go
 fields	Params{Standard,Patterns,Verify,Discard,Progress}	params.go
 fields	Progress{Pass,Passes,Written,Total,Pattern,Verifying}	params.go
 func	Sanitize	sanitize.go
 method	Pattern.String	pattern.go
 method	Standard.Patterns	standard.go
 method	Standard.String	standard.go
+opaque	Error	errors.go
+sig	(*Error).Error func() string	errors.go
+sig	(*Error).Unwrap func() []error	errors.go
+sig	(*LockTimeoutError).Error func() string	errors.go
+sig	(*LockTimeoutError).Unwrap func() []error	errors.go
+sig	Pattern.String func() string	pattern.go
+sig	Sanitize func(context.Context, string, Params) error	sanitize.go
+sig	Standard.Patterns func() []Pattern	standard.go
+sig	Standard.String func() string	standard.go
 type	Error	errors.go
 type	LockTimeoutError	errors.go
 type	Params	params.go
@@ -23,8 +64,16 @@ type	Pattern	pattern.go
 type	Progress	params.go
 type	Standard	standard.go
 type	VerifyMode	params.go
+underlying	Pattern uint8	pattern.go
+underlying	Standard uint8	standard.go
+underlying	VerifyMode uint8	params.go
 var	ErrDeviceChanged	errors.go
 var	ErrDeviceInUse	errors.go
 var	ErrLockContended	errors.go
 var	ErrPermissionDenied	errors.go
 var	ErrVerification	errors.go
+vartype	ErrDeviceChanged error	errors.go
+vartype	ErrDeviceInUse error	errors.go
+vartype	ErrLockContended error	errors.go
+vartype	ErrPermissionDenied error	errors.go
+vartype	ErrVerification error	errors.go

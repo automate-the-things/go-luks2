@@ -1,6 +1,6 @@
 # Volumes — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-08 against main (bd23163)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Prerequisites
@@ -11,14 +11,28 @@
 - Inside a container, the keyring syscalls (`add_key`, `keyctl`,
   `request_key`) must be allowed by seccomp; Docker's default profile denies
   them.
-- `go install github.com/jeremyhahn/go-luks2/cmd/luks2@latest`, or build from
-  a checkout with `make build`.
+- The `luks2` binary in a directory `sudo` searches: see
+  [Install](../../README.md#install), or build `build/luks2` from a checkout
+  with `make build` and copy it to `/usr/local/bin`.
+- Kernel support for dm-crypt, for loop devices (file volumes) and for
+  dm-integrity (`--integrity` volumes). `luks2` loads no kernel module itself.
+- `RLIMIT_MEMLOCK` for each concurrent operation: about 1 MiB, whoever wrote
+  the header. A volume this library created without `--integrity` needs about
+  512 KiB; keyslots with a volume key over 128 bytes are refused before
+  anything is derived.
+- No configuration file and no environment variable of its own: the CLI is
+  configured by its arguments and flags only. The `cli.md` pages list the
+  flags and their defaults; start with [this one](cli.md). The Go runtime's
+  `GODEBUG=fips140=on` or `only` selects [FIPS mode](../fips/user.md). `create` has no data-cipher,
+  key-size or sector-size option; the library's `FormatParams` sets the data
+  cipher, key size and sector size.
 
 ## First run: encrypt a file as a volume
 
 ```bash
 sudo luks2 create /srv/secret.luks 1G
-# prompts for a passphrase (twice), formats, attaches a loop device,
+# prompts for a passphrase (twice) and an optional label, formats,
+# attaches a loop device,
 # opens it as luks-auto, and runs mkfs.ext4
 sudo luks2 mount luks-auto /mnt/secret
 ```
@@ -28,7 +42,7 @@ Write to `/mnt/secret`, then tear down in reverse order:
 ```bash
 sudo luks2 unmount /mnt/secret
 sudo luks2 close luks-auto
-sudo losetup -d /dev/loop0   # the loop device create attached
+sudo losetup -d "$(sudo losetup -n -O NAME -j /srv/secret.luks)"   # the loop device create attached
 ```
 
 ## Common tasks
@@ -36,8 +50,8 @@ sudo losetup -d /dev/loop0   # the loop device create attached
 ### Reopen an existing volume
 
 ```bash
-sudo losetup -f --show /srv/secret.luks   # prints e.g. /dev/loop0
-sudo luks2 open /dev/loop0 secret
+dev=$(sudo losetup -f --show /srv/secret.luks)   # the device attach chose
+sudo luks2 open "$dev" secret
 sudo luks2 mount secret /mnt/secret
 ```
 
@@ -47,6 +61,7 @@ sudo luks2 mount secret /mnt/secret
 sudo luks2 create /dev/sdb1
 sudo luks2 open /dev/sdb1 backup
 sudo mkfs.ext4 /dev/mapper/backup
+sudo luks2 mount backup /mnt/backup
 ```
 
 ### Run unattended, from a script or systemd unit
@@ -59,7 +74,7 @@ set -eu
 KEY=/etc/luks/backup.key   # mode 0400, root-owned
 
 luks2 open --key-file "$KEY" /dev/sdb1 backup
-trap 'luks2 unmount /mnt/backup; luks2 close backup' EXIT
+trap 'luks2 unmount /mnt/backup || :; luks2 close backup' EXIT
 luks2 mount backup /mnt/backup
 rsync -a --delete /srv/ /mnt/backup/srv/
 ```
@@ -76,6 +91,52 @@ sudo luks2 testkey --key-file /etc/luks/backup.key /dev/sdb1
 
 Detail: [keyslots/cli.md](../keyslots/cli.md#testkey).
 
+### Run the CLI image
+
+`make docker-run ARGS="version"` builds the image `go-luks2-cli` from
+`build/docker/cli` and runs it with the seccomp profile and device rules the
+integration suite uses.
+[The integration container](engineering.md#the-integration-container) lists
+each privilege and why it is needed. The host must have device-mapper loaded.
+
+That command gives the container none of your files or disks. To pass some in,
+run the launcher from the checkout, with Docker's own options before `--`:
+
+```bash
+make docker-build-cli docker-run-bin
+IMAGE=go-luks2-cli build/docker-run --rm -v /srv:/srv:ro -- header show /srv/data.luks
+```
+
+Root in the container cannot override file permissions, so the file must be
+one that root owns or that others can read. The image build installs
+`cryptsetup-bin`, `util-linux` and `kmod`, and no `mkfs` package: `create` on a
+file, which makes a filesystem, belongs on a host that has `mkfs.<type>`.
+
+### Clean up after a crash
+
+If `luks2` was killed, a mapping, a loop device or a keyring entry may remain:
+
+- Mapping: `sudo luks2 close <name>`.
+- Loop device: `sudo losetup -j <file>` names it; `sudo losetup -d <device>`
+  detaches it.
+- Keyring entry: when `luks2` reports that a key may still be present, run the
+  `keyctl unlink` command the error prints.
+- Damaged primary header: [restore it from the secondary](../header/user.md#recover-from-a-damaged-primary-header).
+- Interrupted key rotation: `sudo cryptsetup reencrypt --resume-only <device>`.
+
+### Upgrade
+
+Releases are prereleases (`-alpha` or `-rc.N`), and any of them may change the
+API or the CLI. Read the entries
+marked BREAKING in [CHANGELOG.md](../../CHANGELOG.md) and the
+[versioning policy](../README.md#versioning-policy). The changes in an alpha
+published since the last CHANGELOG section are in
+[changelog.d](../../changelog.d/) at its tag. Then
+[back the header up](../header/user.md#back-up-and-restore-the-whole-header),
+install the new binary and run `sudo luks2 testkey <device>` on each volume.
+Open volumes can stay open: the mapping is in the kernel, and no `luks2`
+process stays running.
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Next step |
@@ -86,6 +147,7 @@ Detail: [keyslots/cli.md](../keyslots/cli.md#testkey).
 | `mount` refuses with "carries no signature blkid recognizes" or "carries more than one filesystem signature" | `blkid` could not pick one filesystem type | With no signature, make a filesystem first; otherwise pass `--type`/`-t` explicitly |
 | A key file "does not work" though the text looks right | The trailing newline from `echo` is part of the passphrase | Use `printf %s` instead of `echo` when writing the key file, or know that `create` wrote the passphrase with the newline it was given — see [cli.md](cli.md#the-trailing-newline) |
 | `create` on a block device refuses, naming a filesystem or LUKS signature | The device already holds data | Confirm it is the right device, then `--force` |
+| `open` refuses, naming the mandatory requirement `online-reencrypt…` | A key rotation was interrupted | Finish it with `cryptsetup reencrypt --resume-only <device>`, or `(*luks2.Volume).ResumeReencrypt` from Go; the CLI has no reencrypt command |
 
 For a failure not in this table, [cli.md](cli.md#failures) under `open` lists
 every message `luks2 open` can print and what it means.

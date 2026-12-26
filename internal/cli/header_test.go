@@ -27,6 +27,70 @@ func TestRunHeaderRestoreRefusesAnIntactPrimary(t *testing.T) {
 	}
 }
 
+// TestRunHeaderRestoreRepairsAZeroedPrimary: with the primary's binary
+// header zeroed, a restore without --force rewrites it from the secondary,
+// the volume unlocks, and both copies agree.
+func TestRunHeaderRestoreRepairsAZeroedPrimary(t *testing.T) {
+	path := newTestVolumeImage(t, "restore-zeroed.img")
+	f, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- path is under t.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt(make([]byte, 4096), 0); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	e, _, _, stdout, _ := newTestEnv(bytes.NewBufferString("YES\n"))
+	if err := runHeaderRestore(context.Background(), e, []string{path}); err != nil {
+		t.Fatalf("runHeaderRestore: %v", err)
+	}
+	if got := stdout.String(); !strings.Contains(got, "was restored") {
+		t.Errorf("stdout = %q, want it to report success", got)
+	}
+
+	ctx := context.Background()
+	v, err := luks2.Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = v.Close() }()
+	pass := newTestPassphraseEnclave(t)
+	defer pass.Destroy()
+	key, err := v.Unlock(ctx, pass)
+	if err != nil {
+		t.Fatalf("Unlock after the restore: %v", err)
+	}
+	key.Destroy()
+
+	primary, err := v.Header(ctx)
+	if err != nil {
+		t.Fatalf("Header: %v", err)
+	}
+	secondary, err := v.SecondaryHeader(ctx)
+	if err != nil {
+		t.Fatalf("SecondaryHeader: %v", err)
+	}
+	if primary.Offset() != 0 {
+		t.Errorf("the primary copy reads at offset %d, want 0", primary.Offset())
+	}
+	if primary.UUID() != secondary.UUID() || primary.SequenceID() != secondary.SequenceID() || primary.Size() != secondary.Size() {
+		t.Fatalf("copies disagree: primary %s seq %d size %d, secondary %s seq %d size %d",
+			primary.UUID(), primary.SequenceID(), primary.Size(), secondary.UUID(), secondary.SequenceID(), secondary.Size())
+	}
+	image, err := os.ReadFile(path) // #nosec G304 -- path is under t.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := primary.Size()
+	if !bytes.Equal(image[4096:size], image[size+4096:2*size]) {
+		t.Error("the primary and secondary JSON areas differ after the restore")
+	}
+}
+
 func TestRunHeaderRestoreForceSucceeds(t *testing.T) {
 	path := newTestVolumeImage(t, "restore-force.img")
 	e, _, _, stdout, _ := newTestEnv(bytes.NewBufferString("YES\n"))

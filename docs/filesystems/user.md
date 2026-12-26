@@ -1,6 +1,6 @@
 # Filesystems — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
 > Conflicts with this document are defects. Fix them here first.
 
 How to put a filesystem on an unlocked volume, mount it and take it down again.
@@ -11,7 +11,8 @@ The commands are in [cli.md](cli.md).
 - Root.
 - The tools for the filesystem you use, installed in a standard system
   directory (`/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`, `/usr/local/sbin` or
-  `/usr/local/bin`) and not writable by anyone but root:
+  `/usr/local/bin`), owned by root and writable by nobody else, along with
+  every directory above it:
 
 | For | Install |
 |---|---|
@@ -31,6 +32,7 @@ sudo luks2 create /srv/data.luks 1G          # LUKS2 volume with ext4, opened an
 sudo luks2 mount luks-auto /mnt/data
 sudo luks2 unmount /mnt/data
 sudo luks2 close luks-auto
+sudo losetup -d "$(sudo losetup -n -O NAME -j /srv/data.luks)"   # the loop device create attached
 ```
 
 `create` on a file picks `ext4`, `xfs` or `vfat`; `zfs` is not offered. On a
@@ -57,4 +59,6 @@ block device it formats LUKS2 only; open it and run `mkfs.<type>` on
 | `was not found in any of ...`, or `... so it could have been replaced` (owned by another user, or writable by group or others) | A tool is missing, or in a place or with permissions the library does not trust | Install the package; fix ownership and mode so only root can write the tool and its directories |
 | `mount point ... does not exist` from the library | Target directory missing (the CLI creates it for you) | Create it |
 | `Not mounted: <mountpoint>` on unmount | Nothing is mounted there | Check the path with `findmnt` |
+| `<mountpoint> is already mounted` on mount | Something is mounted there | Unmount it, or pick another mountpoint |
+| `volume is still mounted; unmount it first` on close | A filesystem on the mapping is mounted, at any path | `luks2 unmount` it, then close |
 | Unmount fails as busy | A process holds the filesystem | Find it with `fuser -mv <mountpoint>`; `umount -l` is the last resort |

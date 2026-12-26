@@ -1,0 +1,17 @@
+LUKS2 Volume Manager
+Pure Go LUKS2 Implementation
+Volume Information: <device>
+===========================================================
+
+UUID:           16299a49-81f4-416c-9f0a-3f580302e34b
+Label:          release-image
+Version:        LUKS2
+Cipher:         aes-xts-plain64
+Sector Size:    512 bytes
+Active Keyslots: [0 1]
+
+Keyslot Details:
+  Slot 0: pbkdf2 (key size: 32 bytes)
+  Slot 1: pbkdf2 (key size: 32 bytes)
+
+Volume is valid and accessible

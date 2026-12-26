@@ -146,12 +146,26 @@ func TestRunWipeFullBatchModeSkipsConfirmation(t *testing.T) {
 	}
 }
 
+// TestRunWipeFullWithStandard wipes a fresh image with each accepted --standard value. Every sequence ends in a
+// random pass, so an image still all zeros means the value was mapped to no standard. The test cannot tell the three
+// sequences apart; pkg/wipe/standard_test.go holds them.
 func TestRunWipeFullWithStandard(t *testing.T) {
-	path := newPlainImage(t, "wipe-nist.img")
-	e, _, _, _, _ := newTestEnv(bytes.NewBufferString("YES\n"))
+	for _, standard := range []string{"nist", "dod3", "dod7"} {
+		t.Run(standard, func(t *testing.T) {
+			path := newPlainImage(t, "wipe-"+standard+".img")
+			e, _, _, _, _ := newTestEnv(bytes.NewBufferString("YES\n"))
 
-	if err := runWipe(context.Background(), e, []string{"--full", "--standard", "nist", path}); err != nil {
-		t.Fatalf("runWipe --standard nist: %v", err)
+			if err := runWipe(context.Background(), e, []string{"--full", "--standard", standard, path}); err != nil {
+				t.Fatalf("runWipe --standard %s: %v", standard, err)
+			}
+			data, err := os.ReadFile(path) // #nosec G304 -- path is under t.TempDir()
+			if err != nil {
+				t.Fatalf("read image: %v", err)
+			}
+			if bytes.Count(data, []byte{0}) == len(data) {
+				t.Errorf("--standard %s left the image all zeros; the value was mapped to no standard", standard)
+			}
+		})
 	}
 }
 

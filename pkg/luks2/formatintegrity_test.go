@@ -32,6 +32,7 @@ func TestFormatParamsIntegrityValidation(t *testing.T) {
 	off := func() fips.Mode { return false }
 	forced := forceFIPSPolicy(t)
 
+	const serpent = "serpent-xts-plain64" // no supported area cipher
 	tests := []struct {
 		name      string
 		p         FormatParams
@@ -49,6 +50,8 @@ func TestFormatParamsIntegrityValidation(t *testing.T) {
 		{"cbc cipher", FormatParams{Cipher: "aes-cbc-essiv:sha256", Integrity: "hmac(sha256)", KeySize: 256}, ErrUnsupported, ErrUnsupported},
 		{"bad key size", FormatParams{Integrity: "hmac(sha256)", KeySize: 384}, ErrInvalidArgument, ErrInvalidArgument},
 		{"label still checked", FormatParams{Integrity: "hmac(sha256)", Label: strings.Repeat("x", 100)}, ErrInvalidArgument, ErrInvalidArgument},
+		{"keyslot cipher still checked", FormatParams{Integrity: "hmac(sha256)", KeyslotCipher: serpent}, ErrUnsupported, ErrUnsupported},
+		{"keyslot cbc refused in fips", FormatParams{Integrity: "hmac(sha256)", KeyslotCipher: "aes-cbc-essiv:sha256"}, nil, ErrUnsupported},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

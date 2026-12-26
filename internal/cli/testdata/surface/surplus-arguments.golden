@@ -1,0 +1,30 @@
+addkey	ignored	refused
+changekey	ignored	refused
+close	ignored	ignored
+create	ignored	refused
+global help	ignored	ignored
+global version	ignored	ignored
+header restore	ignored	refused
+header secondary	ignored	ignored
+header show	ignored	ignored
+info	ignored	ignored
+isluks	ignored	refused
+keyslots	ignored	ignored
+killslot	ignored	refused
+mount	refused	refused
+open	ignored	refused
+recovery add	ignored	refused
+recovery generate	ignored	refused
+recovery verify	ignored	refused
+removekey	ignored	refused
+testkey	ignored	refused
+token count	ignored	ignored
+token exists	ignored	ignored
+token export	ignored	refused
+token free	ignored	ignored
+token import	ignored	refused
+token list	ignored	ignored
+token remove	ignored	ignored
+token show	ignored	ignored
+unmount	ignored	ignored
+wipe	refused	refused

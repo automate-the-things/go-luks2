@@ -2,9 +2,9 @@
 # The devcontainer image, the one image every CI stage runs in: base, tools (build-only), toolchain (build, test, lint, security, deps-check; the VS Code devcontainer) and integration (base plus source, no dev tools).
 # Tool versions come from tool-pins.env, which the Makefile includes too.
 
-# golang:1.27.4, by digest: a tag can be re-pointed, a digest cannot. Raise the
+# golang:1.27.5, by digest: a tag can be re-pointed, a digest cannot. Raise the
 # version and the digest together, with go.mod's go directive.
-ARG GO_IMAGE=golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d
+ARG GO_IMAGE=golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
 
 # ---- base ----
 FROM ${GO_IMAGE} AS base
@@ -62,8 +62,8 @@ RUN --mount=type=secret,id=aptproxy,required=false \
     rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/99aptproxy
 
-# Every version is the pin file's; gosec gets its version through -X and builds in a throwaway module against XTOOLS_VERSION; trivy comes from make trivy-install.
-COPY Makefile go.mod /src/
+# Every version is the pin file's; gosec gets its version through -X and builds in a throwaway module against XTOOLS_VERSION; trivy builds the same way from its module-proxy source, go.sum-verified, against TRIVY_XNET_VERSION.
+COPY go.mod /src/
 COPY build/docker/devcontainer/tool-pins.env /src/build/docker/devcontainer/
 RUN --mount=type=secret,id=goproxy \
     set -eu; \
@@ -80,8 +80,11 @@ RUN --mount=type=secret,id=goproxy \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
     go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"; \
     go install "golang.org/x/tools/gopls@${GOPLS_VERSION}"; \
-    make --no-print-directory trivy-install TOOLS_DIR=/opt/tools/trivy; \
-    install -m 0755 "/opt/tools/trivy/trivy-${TRIVY_VERSION}/trivy" /opt/tools/bin/trivy
+    ( d="$(mktemp -d)"; cd "$d"; \
+      go mod init trivy-build; \
+      go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}" "golang.org/x/net@${TRIVY_XNET_VERSION}"; \
+      CGO_ENABLED=0 go install -ldflags "-X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" github.com/aquasecurity/trivy/cmd/trivy; \
+      cd /; rm -rf "$d" )
 
 # ---- toolchain ----
 FROM base AS toolchain
@@ -180,7 +183,9 @@ RUN --mount=type=bind,source=build/docker/devcontainer/tool-pins.env,target=/tmp
     printf '%s\n' "$built" | grep -Eq "^[[:space:]]+dep[[:space:]]+golang\.org/x/net[[:space:]]+${GOSEC_XNET_VERSION}[[:space:]]" || { echo "gosec is not built against golang.org/x/net ${GOSEC_XNET_VERSION}" >&2; exit 1; }; \
     built="$(go version -m "$(command -v trivy)")"; \
     printf '%s\n' "$built" | grep -Eq "^[[:space:]]+mod[[:space:]]+github\.com/aquasecurity/trivy[[:space:]]+${TRIVY_VERSION}[[:space:]]" || { echo "trivy is not ${TRIVY_VERSION}" >&2; exit 1; }; \
-    echo "gosec: built by $gover against golang.org/x/tools ${XTOOLS_VERSION}, x/net ${GOSEC_XNET_VERSION}; trivy ${TRIVY_VERSION}"
+    printf '%s\n' "$built" | head -n 1 | grep -qx ".*: $gover" || { echo "trivy was not built by $gover" >&2; exit 1; }; \
+    printf '%s\n' "$built" | grep -Eq "^[[:space:]]+dep[[:space:]]+golang\.org/x/net[[:space:]]+${TRIVY_XNET_VERSION}[[:space:]]" || { echo "trivy is not built against golang.org/x/net ${TRIVY_XNET_VERSION}" >&2; exit 1; }; \
+    echo "gosec: built by $gover against golang.org/x/tools ${XTOOLS_VERSION}, x/net ${GOSEC_XNET_VERSION}; trivy ${TRIVY_VERSION} built by $gover against x/net ${TRIVY_XNET_VERSION}"
 USER $USERNAME
 
 # ---- integration ----

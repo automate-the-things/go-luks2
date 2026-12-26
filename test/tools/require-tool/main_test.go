@@ -134,7 +134,7 @@ type fakeHost struct {
 // fakeModuleDir is the throwaway module directory fakeHost hands out.
 const fakeModuleDir = "/tmp/gosec-build-x"
 
-const pinsWithXTools = "# x/tools for gosec\nGOSEC_VERSION=v2.29.0\nXTOOLS_VERSION=v0.52.0\n"
+const pinsWithXTools = "# x/tools for gosec\nGOSEC_VERSION=v2.29.0\nXTOOLS_VERSION=v0.52.0\nGOSEC_XNET_VERSION=v0.64.0\n"
 
 func (h *fakeHost) host() host {
 	return host{
@@ -280,11 +280,11 @@ func TestRequire_OnGitHubAMissingToolIsInstalledThenVerified(t *testing.T) {
 	if err != nil {
 		t.Fatalf("require: %v", err)
 	}
-	// The devcontainer image's recipe: a throwaway module with x/tools at the
-	// pin file's XTOOLS_VERSION, never a bare `go install gosec@pin`.
+	// The devcontainer image's recipe: a throwaway module with x/tools and x/net
+	// at the pin file's versions, never a bare `go install gosec@pin`.
 	want := []string{
 		"go -C " + fakeModuleDir + " mod init gosec-build",
-		"go -C " + fakeModuleDir + " get github.com/securego/gosec/v2/cmd/gosec@v2.29.0 golang.org/x/tools@v0.52.0",
+		"go -C " + fakeModuleDir + " get github.com/securego/gosec/v2/cmd/gosec@v2.29.0 golang.org/x/tools@v0.52.0 golang.org/x/net@v0.64.0",
 		"go -C " + fakeModuleDir + " install -ldflags -X main.Version=v2.29.0 github.com/securego/gosec/v2/cmd/gosec",
 	}
 	if len(h.ran) < len(want) || !slices.Equal(h.ran[:len(want)], want) {
@@ -312,23 +312,25 @@ func TestRequire_OnGitHubOtherToolsInstallAtThePin(t *testing.T) {
 	}
 }
 
-// gosec without its x/tools pin is not installed at all.
-func TestRequire_OnGitHubGosecWithoutTheXToolsPinFails(t *testing.T) {
-	for name, pins := range map[string]string{
-		"unreadable pin file":  "",
-		"no XTOOLS_VERSION":    "GOSEC_VERSION=v2.29.0\n",
-		"empty XTOOLS_VERSION": "XTOOLS_VERSION=\n",
+// gosec without its x/tools and x/net pins is not installed at all.
+func TestRequire_OnGitHubGosecWithoutItsDependencyPinsFails(t *testing.T) {
+	for name, tc := range map[string]struct{ pins, key string }{
+		"unreadable pin file":      {"", "XTOOLS_VERSION"},
+		"no XTOOLS_VERSION":        {"GOSEC_XNET_VERSION=v0.64.0\n", "XTOOLS_VERSION"},
+		"empty XTOOLS_VERSION":     {"XTOOLS_VERSION=\nGOSEC_XNET_VERSION=v0.64.0\n", "XTOOLS_VERSION"},
+		"no GOSEC_XNET_VERSION":    {"XTOOLS_VERSION=v0.52.0\n", "GOSEC_XNET_VERSION"},
+		"empty GOSEC_XNET_VERSION": {"XTOOLS_VERSION=v0.52.0\nGOSEC_XNET_VERSION=\n", "GOSEC_XNET_VERSION"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := &fakeHost{
 				onPath: map[string]bool{},
 				env:    map[string]string{"GITHUB_SERVER_URL": "https://github.com"},
-				pins:   pins,
+				pins:   tc.pins,
 			}
 			err := require(&bytes.Buffer{}, h.host(), request{bin: "gosec", pin: "v2.29.0", module: "github.com/securego/gosec/v2/cmd/gosec"})
 			var pin *PinError
-			if !errors.As(err, &pin) || pin.Key != "XTOOLS_VERSION" {
-				t.Fatalf("err = %v, want *PinError for XTOOLS_VERSION", err)
+			if !errors.As(err, &pin) || pin.Key != tc.key {
+				t.Fatalf("err = %v, want *PinError for %s", err, tc.key)
 			}
 			if len(h.ran) != 0 {
 				t.Errorf("ran %q before the pin was known", h.ran)
@@ -340,7 +342,7 @@ func TestRequire_OnGitHubGosecWithoutTheXToolsPinFails(t *testing.T) {
 // A failing step of the gosec build stops it, says what go said, and still
 // removes the throwaway module.
 func TestRequire_OnGitHubAFailedGosecBuildIsReported(t *testing.T) {
-	get := "go -C " + fakeModuleDir + " get github.com/securego/gosec/v2/cmd/gosec@v2.29.0 golang.org/x/tools@v0.52.0"
+	get := "go -C " + fakeModuleDir + " get github.com/securego/gosec/v2/cmd/gosec@v2.29.0 golang.org/x/tools@v0.52.0 golang.org/x/net@v0.64.0"
 	h := &fakeHost{
 		onPath:   map[string]bool{},
 		env:      map[string]string{"GITHUB_SERVER_URL": "https://github.com"},
@@ -535,18 +537,20 @@ func TestSystemHost_TouchesTheRealSystem(t *testing.T) {
 	}
 }
 
-// The pin the gosec build reads is the one the devcontainer image builds with.
+// The pins the gosec build reads are the ones the devcontainer image builds with.
 func TestPinned_ReadsTheRepositoryPinFile(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", pinFile))
 	if err != nil {
 		t.Fatalf("reading the pin file: %v", err)
 	}
 	h := (&fakeHost{pins: string(data)}).host()
-	got, err := pinned(h, "XTOOLS_VERSION")
-	if err != nil {
-		t.Fatalf("pinned: %v", err)
-	}
-	if !strings.HasPrefix(got, "v0.") {
-		t.Errorf("XTOOLS_VERSION = %q, want a v0.x x/tools version", got)
+	for _, key := range []string{"XTOOLS_VERSION", "GOSEC_XNET_VERSION"} {
+		got, err := pinned(h, key)
+		if err != nil {
+			t.Fatalf("pinned: %v", err)
+		}
+		if !strings.HasPrefix(got, "v0.") {
+			t.Errorf("%s = %q, want a v0.x version", key, got)
+		}
 	}
 }

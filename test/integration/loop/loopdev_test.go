@@ -9,9 +9,11 @@ package loop_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -449,4 +451,164 @@ func TestDetachLoopDeviceStateReportsAnImmediateRelease(t *testing.T) {
 	if found, err := loop.Find(context.Background(), tmpfile); err == nil {
 		t.Errorf("device %s is still attached after Detach returned released", found.Path())
 	}
+}
+
+// newBackingFile creates a 4 MiB file named name in dir and, when the test
+// ends, detaches every loop device still backed by it.
+func newBackingFile(t *testing.T, dir, name string) string {
+	t.Helper()
+	file := filepath.Join(dir, name)
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatalf("Failed to create %s: %v", file, err)
+	}
+	if err := os.Truncate(file, 4*1024*1024); err != nil {
+		t.Fatalf("Failed to size %s: %v", file, err)
+	}
+	t.Cleanup(func() { detachAllBackedBy(t, file) })
+	return file
+}
+
+// detachAllBackedBy detaches devices until none is backed by file. It looks
+// the devices up by file, so it never touches one that has been reassigned.
+func detachAllBackedBy(t *testing.T, file string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		dev, err := loop.Find(context.Background(), file)
+		if errors.Is(err, loop.ErrNotFound) {
+			return
+		}
+		if err == nil {
+			_, err = dev.Detach(context.Background())
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("Cleanup could not release every loop device backed by %s; last error: %v", file, err)
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestConcurrentAttachesGetDistinctDevices: callers racing for the number
+// LOOP_CTL_GET_FREE names all succeed, each on a device of its own.
+func TestConcurrentAttachesGetDistinctDevices(t *testing.T) {
+	const attaches = 8
+	dir := t.TempDir()
+
+	files := make([]string, attaches)
+	for i := range files {
+		files[i] = newBackingFile(t, dir, fmt.Sprintf("contend-%d.img", i))
+	}
+
+	devices := make([]*loop.Device, attaches)
+	attachErrs := make([]error, attaches)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range files {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			devices[i], attachErrs[i] = loop.Attach(context.Background(), files[i])
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range attachErrs {
+		if err != nil {
+			t.Errorf("Attach(%s) failed under contention: %v", files[i], err)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	owner := make(map[string]string, attaches)
+	for i, dev := range devices {
+		if other, taken := owner[dev.Path()]; taken {
+			t.Errorf("%s was returned for both %s and %s", dev.Path(), other, files[i])
+		}
+		owner[dev.Path()] = files[i]
+
+		found, err := loop.Find(context.Background(), files[i])
+		if err != nil {
+			t.Errorf("Find(%s) failed: %v", files[i], err)
+			continue
+		}
+		if found.Path() != dev.Path() {
+			t.Errorf("%s is backed by %s, but Attach returned %s", found.Path(), files[i], dev.Path())
+		}
+	}
+
+	for i, dev := range devices {
+		state, err := dev.Detach(context.Background())
+		if err != nil || state != loop.Released {
+			t.Errorf("Detach of %s (%s) = %v, %v; want Released, nil", dev.Path(), files[i], state, err)
+		}
+	}
+	for _, file := range files {
+		if found, err := loop.Find(context.Background(), file); !errors.Is(err, loop.ErrNotFound) {
+			t.Errorf("Find(%s) after detach = %v, %v; want ErrNotFound", file, found, err)
+		}
+	}
+}
+
+// TestDetachRefusesADeviceReassignedToAnotherFile: a Device whose number was
+// released and attached to another file is refused, and that file stays
+// attached.
+func TestDetachRefusesADeviceReassignedToAnotherFile(t *testing.T) {
+	dir := t.TempDir()
+	fileA := newBackingFile(t, dir, "first.img")
+	fileB := newBackingFile(t, dir, "second.img")
+
+	stale := attachBothToOneNumber(t, fileA, fileB)
+
+	if _, err := stale.Detach(context.Background()); !errors.Is(err, loop.ErrDeviceReassigned) {
+		t.Errorf("Detach of the reassigned %s = %v, want ErrDeviceReassigned", stale.Path(), err)
+	}
+
+	found, err := loop.Find(context.Background(), fileB)
+	if err != nil {
+		t.Fatalf("%s is no longer attached after the refused detach: %v", fileB, err)
+	}
+	if found.Path() != stale.Path() {
+		t.Errorf("%s is attached to %s after the refused detach, want %s", fileB, found.Path(), stale.Path())
+	}
+}
+
+// attachBothToOneNumber attaches fileA, releases it through a second handle
+// and attaches fileB to the same number. It returns the now stale handle for
+// fileA. Another process can take the number in between, so it tries again
+// from the start when fileB lands elsewhere.
+func attachBothToOneNumber(t *testing.T, fileA, fileB string) *loop.Device {
+	t.Helper()
+	const attempts = 10
+	for range attempts {
+		stale, err := loop.Attach(context.Background(), fileA)
+		if err != nil {
+			t.Fatalf("Attach(%s) failed: %v", fileA, err)
+		}
+		other, err := loop.Lookup(context.Background(), stale.Path())
+		if err != nil {
+			t.Fatalf("Lookup(%s) failed: %v", stale.Path(), err)
+		}
+		if _, err := other.Detach(context.Background()); err != nil {
+			t.Fatalf("Releasing %s through a second handle failed: %v", stale.Path(), err)
+		}
+
+		current, err := loop.Attach(context.Background(), fileB)
+		if err != nil {
+			t.Fatalf("Attach(%s) failed: %v", fileB, err)
+		}
+		if current.Path() == stale.Path() {
+			return stale
+		}
+		t.Logf("%s went to %s, not the released %s; trying again", fileB, current.Path(), stale.Path())
+		detachAllBackedBy(t, fileB)
+		detachAllBackedBy(t, fileA)
+	}
+	t.Fatalf("%s never got the number %s had just released, in %d attempts: other processes kept taking it",
+		fileB, fileA, attempts)
+	return nil
 }

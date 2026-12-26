@@ -1,20 +1,28 @@
 # changelog.d
 
-One fragment per pull request, `changelog.d/<issue>-<slug>.md`, holding only
-that change's entry. A shared `## [Unreleased]` section makes every open pull
-request conflict on one file; fragments do not.
+One file per feature, `changelog.d/<feature>.md`, named as in the
+[feature list](../docs/SPEC.md#features). It holds what changed for a user or a
+caller since the last release. A pull request that changes a feature adds to
+or edits that feature's file; `CHANGELOG.md` is not edited by hand.
 
 ## Format
 
-A fragment starts with the Keep a Changelog heading it belongs under, so
+A file starts with the Keep a Changelog heading its entries belong under, so
 assembly is concatenation:
 
 ```markdown
 ### Fixed
 
-- **What changed, in one sentence (#123).** Why it mattered, and what a reader
-  must do about it.
+- **<feature>**: <outcome>. ([#N](../../issues/N))
 ```
+
+- At most two sentences: the outcome for the reader and what to do about it,
+  not how it was built.
+- If the file already has an entry for the same change, edit that entry.
+- A change to CI, lint, tests or tooling alone gets no entry.
+- Dependency updates are one entry in `maintenance.md`, kept current: the
+  versions since the last release, a new minimum Go version and any fixed
+  vulnerability.
 
 Headings: `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`.
 Mark a breaking change in the heading:
@@ -30,8 +38,8 @@ make changelog-assemble VERSION=vX.Y.Z-rc.N
 ```
 
 (`vX.Y.Z-alpha` or `vX.Y.Z` for the other kinds.) This inserts a
-`## [X.Y.Z-rc.N] - <date>` section built from the fragments
-into `CHANGELOG.md`, below `## [Unreleased]`, and deletes the fragments
+`## [X.Y.Z-rc.N] - <date>` section built from the feature files
+into `CHANGELOG.md`, below `## [Unreleased]`, and deletes them
 (`README.md` stays). Commit both before tagging: `release.yml` takes the release
 notes from that section of the committed `CHANGELOG.md`. It publishes only if
 the tagged commit is on main and CI's gate passed for that commit; it waits for
@@ -55,6 +63,6 @@ there is no alpha tag to count from or when an rc or a final release already
 sits at or above the result. `release-candidate` and `release` always need
 `VERSION`.
 
-The `## [Unreleased]` section that predates fragments is not touched by
+The `## [Unreleased]` section that predates these files is not touched by
 assembly. Move any entries still in it into the new section by hand before
 tagging. New entries go here.

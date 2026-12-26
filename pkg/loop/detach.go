@@ -97,7 +97,7 @@ func detachDevice(ctx context.Context, path string, want backingIdentity, s sys,
 	closeErr := loopFile.Close()
 
 	if clearErr != nil {
-		return Released, &errs.Error{Kind: errs.ErrIO, Detail: fmt.Sprintf("LOOP_CLR_FD failed: %v", clearErr)}
+		return Released, &errs.Error{Kind: errs.ErrIO, Detail: "LOOP_CLR_FD failed", Err: clearErr}
 	}
 
 	// A failed close still waits; it is reported with the wait's result.

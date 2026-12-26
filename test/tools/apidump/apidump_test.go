@@ -14,20 +14,38 @@ import (
 )
 
 const fixtureDump = `alias	Alias	fixture.go
+aliasof	Alias = Named	fixture.go
 const	Const	fixture.go
+constval	Const untyped int = 1	fixture.go
+field	Struct.A int	fixture.go
+field	Struct.B int	fixture.go
 fields	Struct{A,B}	fixture.go
 func	Func	fixture.go
 iface	Iface	fixture.go
 ifacemethods	Iface{M,N}	fixture.go
+ifacesig	Iface.M func()	fixture.go
+ifacesig	Iface.N func()	fixture.go
 method	Generic.Get	fixture.go
 method	Named.Value	fixture.go
 method	Struct.Method	fixture.go
+opaque	Empty	fixture.go
+opaque	Generic	fixture.go
+opaque	Struct	fixture.go
+sig	(*Generic[T]).Get func() T	fixture.go
+sig	(*Struct).Method func()	fixture.go
+sig	Alias.Value func()	fixture.go
+sig	Func func()	fixture.go
+sig	Named.Value func()	fixture.go
 type	Alias	fixture.go
 type	Empty	fixture.go
 type	Generic	fixture.go
 type	Named	fixture.go
 type	Struct	fixture.go
+typeparams	Generic[T any]	fixture.go
+underlying	Alias string	fixture.go
+underlying	Named string	fixture.go
 var	Var	fixture.go
+vartype	Var int	fixture.go
 `
 
 func writeFile(t *testing.T, dir, name, content string) string {

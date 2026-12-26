@@ -112,12 +112,23 @@ type recoveryFileMeta struct {
 }
 
 // saveRecoveryKey writes rk to path with a comment preamble, created exclusively at mode 0400.
-func saveRecoveryKey(path string, rk *luks2.RecoveryKey, meta recoveryFileMeta) error {
+// A write, sync or close that fails after the file was created removes it,
+// so no partial key file is left to block the next try; the first error is
+// returned. A path that already exists is refused and never touched.
+func saveRecoveryKey(path string, rk *luks2.RecoveryKey, meta recoveryFileMeta) (err error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o400) // #nosec G304 -- the operator's own --output argument
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
+	defer func() {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			// This call created the file (O_EXCL), so it is ours to remove.
+			_ = os.Remove(path)
+		}
+	}()
 
 	var preamble strings.Builder
 	preamble.WriteString("# LUKS2 recovery key\n")

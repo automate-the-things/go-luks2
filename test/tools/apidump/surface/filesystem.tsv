@@ -1,4 +1,5 @@
 alias	Error	errors.go
+aliasof	Error = github.com/jeremyhahn/go-luks2/internal/errs.Error	errors.go
 const	Detach	mount.go
 const	Expire	mount.go
 const	Ext4	type.go
@@ -6,6 +7,70 @@ const	FAT32	type.go
 const	Force	mount.go
 const	XFS	type.go
 const	ZFS	type.go
+constval	Detach UnmountFlags = 2	mount.go
+constval	Expire UnmountFlags = 4	mount.go
+constval	Ext4 Type = "ext4"	type.go
+constval	FAT32 Type = "vfat"	type.go
+constval	Force UnmountFlags = 1	mount.go
+constval	XFS Type = "xfs"	type.go
+constval	ZFS Type = "zfs"	type.go
+field	CheckResult.RebootRequired bool	check.go
+field	CheckResult.Repaired bool	check.go
+field	CommandError.Command string	errors.go
+field	CommandError.Err error	errors.go
+field	CommandError.ExitCode int	errors.go
+field	CommandError.Output string	errors.go
+field	Error.Detail string	errors.go
+field	Error.Err error	errors.go
+field	Error.Kind error	errors.go
+field	Error.Op string	errors.go
+field	Error.Path string	errors.go
+field	Ext4Params.DisableMetadataChecksums bool	make.go
+field	Ext4Params.Enable64bit bool	make.go
+field	Ext4Params.EnableLargeDir bool	make.go
+field	Ext4Params.InodeSize int	make.go
+field	Ext4Params.InodesPerGroup int	make.go
+field	Ext4Params.JournalSize int	make.go
+field	Ext4Params.ReservedBlocksPercent float64	make.go
+field	Ext4Params.StrideSize int	make.go
+field	Ext4Params.StripeWidth int	make.go
+field	Info.BlockSize int	inspect.go
+field	Info.FreeSize uint64	inspect.go
+field	Info.Label string	inspect.go
+field	Info.MountPoint string	inspect.go
+field	Info.TotalSize uint64	inspect.go
+field	Info.Type Type	inspect.go
+field	Info.UUID string	inspect.go
+field	Info.UsedSize uint64	inspect.go
+field	MakeParams.BlockSize int	make.go
+field	MakeParams.Ext4 *Ext4Params	make.go
+field	MakeParams.Force bool	make.go
+field	MakeParams.Label string	make.go
+field	MakeParams.XFS *XFSParams	make.go
+field	MakeParams.ZFS *ZFSParams	make.go
+field	MountParams.Data string	mount.go
+field	MountParams.Flags uintptr	mount.go
+field	MountParams.Source string	mount.go
+field	MountParams.Target string	mount.go
+field	MountParams.Type Type	mount.go
+field	XFSParams.AgCount int	make.go
+field	XFSParams.BigTime bool	make.go
+field	XFSParams.BlockSize int	make.go
+field	XFSParams.InodeSize int	make.go
+field	XFSParams.LogSize int	make.go
+field	XFSParams.NoAlign bool	make.go
+field	XFSParams.RealTime bool	make.go
+field	XFSParams.RefLink bool	make.go
+field	XFSParams.SectorSize int	make.go
+field	ZFSParams.Ashift int	make.go
+field	ZFSParams.Compression string	make.go
+field	ZFSParams.DatasetName string	make.go
+field	ZFSParams.EnableDedup bool	make.go
+field	ZFSParams.Features []string	make.go
+field	ZFSParams.MountPoint string	make.go
+field	ZFSParams.PoolName string	make.go
+field	ZFSParams.Properties map[string]string	make.go
+field	ZFSParams.RecordSize string	make.go
 fields	CheckResult{Repaired,RebootRequired}	check.go
 fields	CommandError{Command,ExitCode,Output,Err}	errors.go
 fields	Ext4Params{JournalSize,InodeSize,InodesPerGroup,ReservedBlocksPercent,StrideSize,StripeWidth,DisableMetadataChecksums,EnableLargeDir,Enable64bit}	make.go
@@ -26,6 +91,21 @@ func	Supported	type.go
 func	Unmount	mount.go
 method	CommandError.Error	errors.go
 method	CommandError.Unwrap	errors.go
+opaque	Error	errors.go
+sig	(*CommandError).Error func() string	errors.go
+sig	(*CommandError).Unwrap func() error	errors.go
+sig	(*Error).Error func() string	errors.go
+sig	(*Error).Unwrap func() []error	errors.go
+sig	Check func(context.Context, string, Type) (CheckResult, error)	check.go
+sig	Detect func(context.Context, string) (Type, error)	detect.go
+sig	DeviceMounted func(context.Context, uint32, uint32) (bool, error)	mount.go
+sig	Inspect func(context.Context, string) (*Info, error)	inspect.go
+sig	IsMounted func(context.Context, string) (bool, error)	mount.go
+sig	Make func(context.Context, string, Type, MakeParams) error	make.go
+sig	Mount func(context.Context, MountParams) error	mount.go
+sig	Repair func(context.Context, string, Type) (CheckResult, error)	check.go
+sig	Supported func() []Type	type.go
+sig	Unmount func(context.Context, string, UnmountFlags) error	mount.go
 type	CheckResult	check.go
 type	CommandError	errors.go
 type	Error	errors.go
@@ -37,8 +117,15 @@ type	Type	type.go
 type	UnmountFlags	mount.go
 type	XFSParams	make.go
 type	ZFSParams	make.go
+underlying	Type string	type.go
+underlying	UnmountFlags int	mount.go
 var	ErrInvalidArgument	errors.go
 var	ErrNotDetected	errors.go
 var	ErrNotMounted	errors.go
 var	ErrTool	errors.go
 var	ErrUnsupported	errors.go
+vartype	ErrInvalidArgument error	errors.go
+vartype	ErrNotDetected error	errors.go
+vartype	ErrNotMounted error	errors.go
+vartype	ErrTool error	errors.go
+vartype	ErrUnsupported error	errors.go

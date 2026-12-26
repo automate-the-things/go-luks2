@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -215,6 +216,60 @@ func volumeMethodCalls(t *testing.T) []struct {
 			_, err := v.Target(ctx, nil)
 			return err
 		}},
+		{"Reencrypt", true, func(ctx context.Context, v *Volume) error {
+			_, err := v.Reencrypt(ctx, nil, ReencryptParams{})
+			return err
+		}},
+		{"ResumeReencrypt", true, func(ctx context.Context, v *Volume) error {
+			// ResumeReencrypt refuses set parameters before it checks the
+			// handle, so only zero parameters reach ErrClosed and ErrReadOnly.
+			_, err := v.ResumeReencrypt(ctx, pass, ReencryptParams{})
+			return err
+		}},
+	}
+}
+
+// TestVolumeMethodTablesCoverEveryMethod fails when an exported *Volume
+// method other than Path and Close is missing from volumeMethodCalls or from
+// volumeErrorShapeCalls, or when either names a method Volume lacks.
+func TestVolumeMethodTablesCoverEveryMethod(t *testing.T) {
+	// Path and Close are what the tables call the other methods around.
+	excluded := map[string]bool{"Path": true, "Close": true}
+
+	methods := map[string]bool{}
+	typ := reflect.TypeOf((*Volume)(nil))
+	for i := range typ.NumMethod() {
+		if name := typ.Method(i).Name; !excluded[name] {
+			methods[name] = true
+		}
+	}
+
+	sentinels := map[string]bool{}
+	for _, c := range volumeMethodCalls(t) {
+		sentinels[c.name] = true
+	}
+	shapes := map[string]bool{}
+	for name := range volumeErrorShapeCalls() {
+		shapes[name] = true
+	}
+
+	for _, table := range []struct {
+		name  string
+		names map[string]bool
+	}{
+		{"volumeMethodCalls", sentinels},
+		{"volumeErrorShapeCalls", shapes},
+	} {
+		for m := range methods {
+			if !table.names[m] {
+				t.Errorf("%s has no row for Volume.%s", table.name, m)
+			}
+		}
+		for n := range table.names {
+			if !methods[n] {
+				t.Errorf("%s has a row for %s, which is not an exported *Volume method", table.name, n)
+			}
+		}
 	}
 }
 

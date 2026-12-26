@@ -1,6 +1,6 @@
 # FIPS 140-3 — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against a9c840c
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -42,7 +42,8 @@ thing: it returns the package's internal combined spelling (`pbkdf2-sha512` or
 `argon2id`), not a string form of the public type. `ChangeKeyslot` with a zero
 `KDF` does not apply the default; it keeps the slot's existing KDF.
 `(KDFParams).Validate()` is the pre-flight check, including FIPS approval →
-`ErrFIPSNotApproved`; it accepts only the three public types. It judges by
+`ErrFIPSNotApproved`; it accepts an empty `Type` or one of the three public
+types, and refuses any other with `ErrUnsupported`. It judges by
 the process's mode; the `Volume` methods that take a `KDFParams` run the same
 check against the volume's policy ([architecture.md](architecture.md#component-boundaries)).
 `MigratedDigests`/`RemovedKeyslots`/`RetainedNonApproved` are `[]int`
@@ -57,7 +58,8 @@ the pre-flight check is `(KDFParams).Validate()`.
 
 ## Invariants
 
-- `fipsMode` (target: `fips.Probe()`) is consulted before any derivation
+- The FIPS mode (the volume's `volumeSys.fipsMode`, or `fips.Probe()` where no
+  volume policy applies) is consulted before any derivation
   that could run Argon2 or SHA-1, not only at the public entry point, so a
   foreign header cannot make a FIPS process run either
   ([architecture.md](architecture.md#the-problem-and-the-shape-chosen)).
@@ -79,7 +81,7 @@ the pre-flight check is `(KDFParams).Validate()`.
 | `KDFParams.Type` and `Hash` | FIPS-approved | Notes |
 |---|---|---|
 | `KDFPBKDF2` with `SHA256`, `SHA384` or `SHA512` | true | SHA-256 when `Hash` is zero; SHA-512 when the type was defaulted in FIPS mode |
-| `KDFPBKDF2` with SHA-1 | false | Never written; `Validate` refuses it in FIPS mode with `ErrFIPSNotApproved`; read from old headers outside FIPS mode only |
+| `KDFPBKDF2` with SHA-1 | false | Never written; `Validate` refuses it, with `ErrFIPSNotApproved` in FIPS mode and `ErrInvalidArgument` outside it; read from old headers outside FIPS mode only |
 | `KDFArgon2i`, `KDFArgon2id` | false | Refused in FIPS mode; `KDFArgon2id` is the default otherwise |
 
 The combined `pbkdf2-sha*` spellings are internal aliases, not public types.
@@ -87,19 +89,20 @@ The combined `pbkdf2-sha*` spellings are internal aliases, not public types.
 `DefaultKDFType()` applies when `Format`, `AddKeyslot` or `AddRecoveryKey` is
 given no KDF type; `ChangeKeyslot` with a zero `KDF` keeps the slot's existing
 KDF instead. The FIPS default is calibrated to
-`PBKDFIterTime` (2000 ms by default) and never below the SHA-512 floor for
-that budget (210,000 at 2000 ms). A caller that names no type but sets an
+`KDFParams.IterTime` (2000 ms by default) and, for a caller's passphrase, never
+below 210,000 iterations whatever the budget; a generated recovery key's floor
+is 1,000 iterations (`kdf.MinPBKDF2Iterations`), since the key is 256 random bits. A caller that names no type but sets an
 Argon2 cost gets `argon2id`, which FIPS mode refuses.
 
 ## Error semantics
 
 | Error | Meaning |
 |---|---|
-| `ErrFIPSNotApproved` | A derivation would use Argon2 or SHA-1 in FIPS mode; `KDFParams.Validate` or a write path was given Argon2 or a SHA-1 PBKDF2 in FIPS mode |
+| `ErrFIPSNotApproved` | A derivation would use Argon2 or SHA-1 in FIPS mode; `KDFParams.Validate` or a write path was given Argon2 or a SHA-1 PBKDF2 in FIPS mode; a new keyslot area names AES-CBC or a key that is not 256 or 512 bits; or `aead` integrity is asked for in FIPS mode |
 | `*FIPSImportRequiredError` / `ErrFIPSImportRequired` | Every keyslot that could not be tried was refused only for non-approval; the volume is intact and `MigrateToFIPS` would open it. `FIPSImportRequiredError.Unwrap` reports both `ErrFIPSImportRequired` and `ErrFIPSNotApproved` |
-| `*FIPSMigrationError` | A migration stage failed; names the stage and the state left behind. Calling `MigrateToFIPS` from a FIPS process, or with a passphrase whose key matches no digest binding every data segment, is reported this way, at the precondition and verify stages. `FIPSMigrationError.Unwrap` reports `ErrFIPSMigration` for every stage, and the stage's own cause |
+| `*FIPSMigrationError` | A migration stage failed; names the stage and the state left behind. Calling `MigrateToFIPS` from a FIPS process, or with a passphrase whose key matches no digest binding every data segment, is reported this way, at `Stage` `precondition` and `Stage` `unlock` respectively. `FIPSMigrationError.Unwrap` reports `ErrFIPSMigration` for every stage, and the stage's own cause |
 | `ErrDeviceCacheStale` | The page-cache and `O_DIRECT` reads of the header disagree at the start of a run |
-| `ErrUnsupported` | The device stack cannot be read with `O_DIRECT` and is not tmpfs/ramfs |
+| `ErrUnsupported` | The device stack cannot be read with `O_DIRECT` and is not tmpfs/ramfs; a device-mapper, md or partition stack sits on a buffered loop device (`pkg/luks2/medium.go`); or `MigrateParams.KDF.Hash` is not an approved SHA-2 hash |
 | `ErrKeyslotAreaOverlap` | A keyslot area is not confined to the keyslots area, clear of the data segment |
 
 When every keyslot that could not be tried was refused only because its KDF,
@@ -160,25 +163,29 @@ silently replaced. Anything else -- `crc32c`, `crc32`, `xxhash64`, `poly1305`,
 
 Both refusals happen at unlock, before the KDF runs and before any
 device-mapper call: `Volume.Unlock` selects the segment through
-`integrity.FromSegment` under the process's FIPS mode, and the error keeps
+`integrity.FromSegment` under the volume's FIPS mode, and the error keeps
 its kind (`fips.ErrNotApproved` or `ErrUnsupported`). The volume key size the
 bound keyslot records must equal the combination's, and `Volume.Target`
 checks the derived key again before it fills `Target.Integrity`. Keyslot
 screening admits the integrity volume key sizes (32, 64, 96, 128) beside the
-AES data-cipher sizes; any other size is still refused.
+AES data-cipher sizes only when every segment the keyslot is bound to has
+integrity; any other size is still refused.
 
 Format applies the same selection to `FormatParams.Integrity`:
 `FormatParams.Validate` runs `integrity.Select` with the cipher, the cipher
 key size and the FIPS mode, so an unknown combination is `ErrUnsupported` and
 `aead` in FIPS mode is `fips.ErrNotApproved`, both before the device is
-opened. The keyslot area key of an authenticated volume is 512 bits (AES-256
-XTS), as cryptsetup writes it, whatever the combined volume key size.
+opened. By default the keyslot area key of an authenticated volume is 512 bits
+(AES-256 XTS), as cryptsetup writes it, whatever the combined volume key
+size; an explicit `KeyslotKeySize`, or a CBC `KeyslotCipher` (256 bits by
+default, refused in FIPS mode), decides it instead.
 
 ## Test strategy
 
 CI's `FIPS` job (`.github/workflows/ci.yml`, full tier: every push to `main`,
-every `workflow_dispatch` and every pull request labelled `ci:full`; gated by
-`CI Gate`) sets `GOFIPS140=latest` and
+every merge-queue run, a `workflow_dispatch` on `main` or `ci/deps-bump` and a pull request
+labelled `ci:full`; a docs-only change skips it; gated by `CI Gate`) runs
+`make test-fips-mode`. That target sets `GOFIPS140=latest` and
 `GODEBUG=fips140=only`, builds `./...`, runs the cross-process import tests
 below, and runs `go test ./...`. `fips140=only` is used because `on` still
 lets non-approved algorithms run.
@@ -189,7 +196,10 @@ lets non-approved algorithms run.
 `TestFIPSImportOfACryptsetupArgon2idVolume`,
 `TestFIPSImportOfACryptsetupVolumeWithShortSalts` and
 `TestFIPSImportOfACryptsetupVolumeWithAnUnboundKey` migrate a cryptsetup
-volume in a `fips140=off` child and open it in a `fips140=only` child. On the
+volume in a `fips140=off` child and open it in a `fips140=only` child;
+`TestFIPSImportOfSHA1AFVolumes` (`pkg/luks2/sha1af_test.go`) migrates SHA-1
+anti-forensic volumes and checks that cryptsetup and a `fips140=only` process
+both open the result. On the
 kernel, `TestFIPSImportOfADefaultCryptsetupVolumeMapsTheSameData` checks that
 the migrated mapping reads the same plaintext as cryptsetup's — part of
 [cryptsetup-interop/engineering.md](../cryptsetup-interop/engineering.md).

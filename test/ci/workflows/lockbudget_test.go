@@ -213,8 +213,8 @@ func lockCaller(t *testing.T, need string) string {
 			calls = append(calls, i)
 		}
 	}
-	if len(calls) != 2 {
-		t.Fatalf("code-review.yml calls lock_wait %d times, want 2 (the refresh and review paths)", len(calls))
+	if len(calls) != 3 {
+		t.Fatalf("code-review.yml calls lock_wait %d times, want 3 (the refresh and review paths, and the daily Codex budget lock)", len(calls))
 	}
 	want := "wait_s=$(lock_wait " + need + ")"
 	at := -1

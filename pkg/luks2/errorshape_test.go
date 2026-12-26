@@ -106,17 +106,19 @@ func requireKindAndOp(t *testing.T, what string, err error, kind error, op, want
 }
 
 // TestVolumeMethodErrorsAreClassified checks every Volume method's refusal on a closed, read-only or canceled volume is one classified *errs.Error.
-func TestVolumeMethodErrorsAreClassified(t *testing.T) {
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
+// errorShapeCall is one row of volumeErrorShapeCalls.
+type errorShapeCall struct {
+	run func(v *Volume, ctx context.Context) error
+	// What a read-only volume and a canceled context report. A nil
+	// readOnly is ErrReadOnly: the method writes.
+	readOnly, canceled error
+}
 
-	type call struct {
-		run func(v *Volume, ctx context.Context) error
-		// What a read-only volume and a canceled context report. A nil
-		// readOnly is ErrReadOnly: the method writes.
-		readOnly, canceled error
-	}
-	calls := map[string]call{
+// volumeErrorShapeCalls is every *Volume method but Path and Close, keyed by
+// name; TestVolumeMethodTablesCoverEveryMethod holds it to that.
+func volumeErrorShapeCalls() map[string]errorShapeCall {
+	type call = errorShapeCall
+	return map[string]call{
 		"Header":              {func(v *Volume, ctx context.Context) error { _, err := v.Header(ctx); return err }, ErrInvalidHeader, context.Canceled},
 		"SecondaryHeader":     {func(v *Volume, ctx context.Context) error { _, err := v.SecondaryHeader(ctx); return err }, ErrInvalidHeader, context.Canceled},
 		"Unlock":              {func(v *Volume, ctx context.Context) error { _, err := v.Unlock(ctx, nil); return err }, ErrInvalidHeader, context.Canceled},
@@ -152,7 +154,22 @@ func TestVolumeMethodErrorsAreClassified(t *testing.T) {
 		"RemoveToken":          {func(v *Volume, ctx context.Context) error { return v.RemoveToken(ctx, 0) }, nil, context.Canceled},
 		"RestorePrimaryHeader": {func(v *Volume, ctx context.Context) error { return v.RestorePrimaryHeader(ctx) }, nil, context.Canceled},
 		"ReplacePrimaryHeader": {func(v *Volume, ctx context.Context) error { return v.ReplacePrimaryHeader(ctx) }, nil, context.Canceled},
+		// Both refuse a missing argument before they look at the context.
+		"Reencrypt": {func(v *Volume, ctx context.Context) error {
+			_, err := v.Reencrypt(ctx, &Key{}, ReencryptParams{})
+			return err
+		}, nil, ErrInvalidArgument},
+		"ResumeReencrypt": {func(v *Volume, ctx context.Context) error {
+			_, err := v.ResumeReencrypt(ctx, nil, ReencryptParams{})
+			return err
+		}, nil, ErrInvalidArgument},
 	}
+}
+
+func TestVolumeMethodErrorsAreClassified(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := volumeErrorShapeCalls()
 
 	t.Run("closed", func(t *testing.T) {
 		path := scratchDevice(t)

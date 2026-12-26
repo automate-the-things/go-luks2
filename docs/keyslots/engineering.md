@@ -1,6 +1,6 @@
 # Keyslots — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against base/331 (a9c840c)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -9,7 +9,7 @@
 
 ```go
 const MaxKeyslots = 32
-type KeyslotParams struct { Slot *int; Priority Priority; KDF KDFParams }
+type KeyslotParams struct { Slot *int; Priority Priority; KDF KDFParams; KeyslotCipher string; KeyslotKeySize int }
 func (v *Volume) AddKeyslot(ctx context.Context, key *Key, pass enclave.ByteAccess, p KeyslotParams) (KeyslotInfo, error)
 func (v *Volume) ChangeKeyslot(ctx context.Context, key *Key, pass enclave.ByteAccess, p KeyslotParams) (KeyslotInfo, error)
 func (v *Volume) RemoveKeyslot(ctx context.Context, slot int) error
@@ -35,9 +35,12 @@ separate read-only probe method: checking that a passphrase opens a volume is
 - A volume always keeps at least one keyslot that can open it
   (`ErrLastKeyslot`); only a keyslot bound to every data segment counts
   toward that guard.
-- A keyslot's `area` never overlaps another keyslot's area or a data segment
-  (`ErrKeyslotAreaOverlap`), checked before any write that could create an
-  overlap.
+- A removal or change never destroys another keyslot: when the target's area
+  overlaps another keyslot that still holds a key, or a data segment, or lies
+  outside the keyslots area, `RemoveKeyslot` and `ChangeKeyslot` refuse with
+  `ErrKeyslotAreaOverlap`. The wipe
+  writes only inside the keyslots area (`wipeKeyslotArea`,
+  `pkg/luks2/keyslot.go`).
 - `AddKeyslot`/`ChangeKeyslot` read the new keyslot back from the written header and
   require it to open to the volume key; one that does not is rolled back and
   the call fails with `ErrWrongKey`. Every keyslot operation
@@ -49,8 +52,9 @@ separate read-only probe method: checking that a passphrase opens a volume is
 ## Cost inheritance
 
 When the caller sets no Argon2 cost, `AddKeyslot` takes it from the
-volume's first Argon2 keyslot. `ChangeKeyslot` with a zero `KDFParams`
-keeps the cost of the slot it rewrites. Either may be below the create
+volume's lowest-numbered Argon2 keyslot that records a complete cost, whatever
+its priority or binding (`containerArgon2Cost`, `pkg/luks2/keyslot.go`). `ChangeKeyslot` with a zero `KDFParams`
+keeps the slot's KDF type and Argon2 cost, even below the create floor; a PBKDF2 count below 600,000 (SHA-256) or 210,000 (SHA-384, SHA-512) is raised to it. An inherited Argon2 cost may be below the create
 floor: a volume formatted small to stay openable on small hardware stays
 that way. `ChangeKeyslot` with a non-zero `KDFParams` re-costs the slot
 exactly as `AddKeyslot` would, as cryptsetup's luksChangeKey does.
@@ -59,7 +63,7 @@ exactly as `AddKeyslot` would, as cryptsetup's luksChangeKey does.
 
 | Bound | Value | Applies to |
 |---|---|---|
-| Create floor | `MinArgon2MemoryKB` = 65536 | Costs a caller passes to `Format` or `AddKeyslot` |
+| Create floor | `MinArgon2MemoryKB` = 65536 | Costs a caller passes to `Format`, `AddKeyslot` or `ChangeKeyslot` |
 | Create ceiling | memory 4 GiB, time 10000, 255 threads | Every keyslot written, so it always reopens |
 | Accept floor | 8 KiB | Reading, inheriting, removing |
 
@@ -79,21 +83,32 @@ volume key.
 |---|---|
 | `KDFArgon2id` (`argon2id`) | Default outside FIPS mode. Time 4, memory 1048576 KiB (1 GiB), 4 threads unless set. |
 | `KDFArgon2i` (`argon2i`) | Same parameters. |
-| `KDFPBKDF2` (`pbkdf2`) | The PRF is `KDFParams.Hash`: SHA-256 when it is zero, or SHA-512 when the type was left empty and FIPS mode defaulted it to PBKDF2. SHA-1 is never written: refused with `ErrInvalidArgument`. Existing SHA-1 keyslots (`pbkdf2` with hash `sha1` on disk) are read outside FIPS mode. |
+| `KDFPBKDF2` (`pbkdf2`) | The PRF is `KDFParams.Hash`: SHA-256 when it is zero, or SHA-512 when the type was left empty and FIPS mode defaulted it to PBKDF2. SHA-1 is never written: refused with `ErrInvalidArgument` (`ErrFIPSNotApproved` in FIPS mode). Existing SHA-1 keyslots (`pbkdf2` with hash `sha1` on disk) are read outside FIPS mode. |
 
 Public validation (`KDFParams.Validate`) accepts exactly these three types, plus
 the empty type, which means `DefaultKDFType()`; anything else is
-`ErrUnsupported`. The hash is never part of the public type. The combined
+`ErrUnsupported`. `KDFType` never carries the hash; `KDFParams.Hash` names it. The combined
 spellings `pbkdf2-sha256`, `pbkdf2-sha384`, `pbkdf2-sha512` and `pbkdf2-sha1`
 are internal aliases the package's own on-disk and test code uses, and
 `DefaultKDFSpec()` returns one of them (`pbkdf2-sha512` in FIPS mode,
 `argon2id` otherwise) for callers that need that internal spelling; use
 `DefaultKDFType()` plus `Hash` in new code.
 
+`Validate` also refuses a negative `Iterations`, SHA-1, an Argon2 cost out of
+bounds and, for PBKDF2, a hash other than SHA-256, SHA-384 or SHA-512, a count
+outside 1000 to 100,000,000 and, with no count, an `IterTime` that is negative
+or over 600 s. `FormatParams.Validate`, `Format`, `AddKeyslot`, `ChangeKeyslot`,
+`Enroll` and `AddRecoveryKey` make the same judgment before they derive
+anything, and `Enroll` before it asks its provider. The one difference is the
+per-hash floor (600,000 for SHA-256, 210,000 for SHA-384 and SHA-512): it
+applies to a caller's credential but not to a generated recovery key, and a
+`KDFParams` does not say which it is for. `Validate` therefore accepts a count
+from 1000 up to the floor, and every call but `AddRecoveryKey` refuses it.
+
 `DefaultKDFType()` returns the default for the current mode (`KDFPBKDF2` in
 FIPS mode, `KDFArgon2id` otherwise). A caller that names no type but sets an
 Argon2 cost gets `argon2id`. `ChangeKeyslot` with a zero `KDF` does not select
-the default: it keeps the slot's existing KDF type and cost (a PBKDF2-SHA1 slot
+the default: it keeps the slot's KDF type and Argon2 cost, even below the create floor; a PBKDF2 count below 600,000 (SHA-256) or 210,000 (SHA-384, SHA-512) is raised to it (a PBKDF2-SHA1 slot
 is rewritten as PBKDF2-SHA256), and a non-zero `KDF` re-costs the slot exactly
 as `AddKeyslot` would write it. Salts are 32 random bytes. FIPS rules:
 [fips/architecture.md](../fips/architecture.md). The examples below assume a
@@ -136,9 +151,9 @@ err := v.Format(ctx, pass, argon)
 ### PBKDF2 calibration
 
 With no `KDFParams.Iterations`, the count is measured on the formatting machine to
-fill `KDFParams.IterTime` (default 2 s). A probe starts at
+fill `KDFParams.IterTime` (default 2 s; a positive target under 1 ms is 1 ms). A probe starts at
 1000 iterations and doubles until one run takes at least 50 ms, then the count
-is extrapolated from that run. Calibration costs about 100 ms.
+is extrapolated from that run. Calibration costs about 100 to 200 ms.
 
 The result is clamped:
 
@@ -152,13 +167,14 @@ The result is clamped:
 - The ceiling is 100,000,000, the same bound the header reader enforces, so a
   calibrated keyslot always reopens.
 
-If calibration cannot run, `Format` and `AddKeyslot` fail with a
+If calibration cannot run, `Format`, `AddKeyslot`, and a `ChangeKeyslot` that
+asks for a calibrated count or rewrites a PBKDF2-SHA1 keyslot, fail with a
 `*KDFCalibrationError` (`ErrKDFCalibration`). There is no fallback constant.
 
 ### Fixed iteration counts
 
 `KDFParams.Iterations` writes that exact count, so two machines provisioned
-from one spec get the same header. For `Format` and `AddKeyslot` it does not
+from one spec get the same count. For `Format`, `AddKeyslot` and `ChangeKeyslot` it does not
 bypass the floor: below 600,000 (SHA-256) or 210,000 (SHA-384, SHA-512), or above
 100,000,000, fails with `ErrInvalidArgument` as a `*KDFCostError{Param,
 Value, Min, Max}` carrying the permitted range.
@@ -177,10 +193,12 @@ adds no real security; the keyslot KDF is what defends the passphrase.
 
 | Error | Meaning |
 |---|---|
-| `ErrWrongKey` | A keyslot was tried and the key did not match the digest: a wrong passphrase, or the right one over damaged key material |
+| `ErrWrongKey` | A recovered key was compared against the digests and matched none: a wrong passphrase, or the right one over damaged key material |
 | `ErrKeyslotNotFound`, `ErrInvalidHeader` | No such keyslot, or a malformed keyslot or header; the passphrase may be correct |
 | `ErrLastKeyslot` | Removal would leave nothing that opens the volume |
-| `ErrKeyslotAreaOverlap` | A keyslot area would overlap another keyslot or a data segment |
+| `ErrKeyslotAreaOverlap` | `RemoveKeyslot` or `ChangeKeyslot` refused: the slot's area overlaps another keyslot that still holds a key, or a data segment, or lies outside the keyslots area |
+| `ErrUnsupported` | An area cipher or KDF this package does not implement; in FIPS mode also a non-XTS area cipher or an area key other than 256 or 512 bits (also `Is ErrFIPSNotApproved`; `resolveKeyslotArea`, `pkg/luks2/keyslotparams.go`) |
+| `ErrNoSpace` | No free keyslot number, or no room in the keyslots area for another keyslot or for the copy `ChangeKeyslot` writes before it wipes the old one |
 | `*KDFCalibrationError` / `ErrKDFCalibration` | PBKDF2 calibration could not run |
 | `*KDFCostError` (`Is ErrInvalidArgument`) | A fixed PBKDF2 iteration count, or an Argon2 cost, is outside the permitted range; `Param`, `Value`, `Min` and `Max` name it (`pkg/luks2/errors.go`) |
 | `ErrInvalidHeader` | Includes a header that asks one unlock for more key derivation than any cryptsetup header can |
@@ -188,9 +206,14 @@ adds no real security; the keyslot KDF is what defends the passphrase.
 
 ## Configuration
 
-`KeyslotParams{Slot, Priority, KDF KDFParams}` ([engineering.md](#exported-surface)
-above). A zero `KDFParams` resolves to the library default, or to an inherited
-Argon2 cost (see "Cost inheritance").
+`KeyslotParams{Slot, Priority, KDF, KeyslotCipher, KeyslotKeySize}`
+([exported surface](#exported-surface) above). A zero `KDFParams` resolves to
+the library default, or to an inherited Argon2 cost (see "Cost inheritance").
+A zero `KeyslotCipher` is `aes-xts-plain64`; a zero `KeyslotKeySize` is the
+volume key's size when it keys AES-XTS (else 512 bits, and 512 in FIPS mode
+for a 384-bit volume key), or 256 bits for an AES-CBC area. `ChangeKeyslot`
+ignores both: the rewritten slot keeps an AES-XTS area cipher, and any other area
+is rewritten as `aes-xts-plain64`.
 
 `Priority`'s zero value is `PriorityDefault`, "not asked for": `AddKeyslot`,
 `Enroll` and `AddRecoveryKey` create a normal keyslot, and `ChangeKeyslot`
@@ -219,10 +242,13 @@ random and zeroes would show which slots were used.
 Unit tests cover the cost floors/ceilings, inheritance, unlock-order and
 removal-guard logic against real temp-file volumes at minimum legal KDF cost
 (`kdf_test.go`, `kdfcost_test.go`, `kdfcalibration_test.go`,
-`kdfbudget_test.go`, `keyslotcostpolicy_test.go`, `kdfiterations_test.go` and
-`kdfcancellation_test.go`, and `internal/kdf`'s `kdf_test.go`, `cost_test.go`,
+`kdfbudget_test.go`, `keyslotcostpolicy_test.go`, `kdfiterations_test.go`,
+`kdfcancellation_test.go`, `scanorder_test.go`, `keyslot_test.go` and
+`keyslotsafety_test.go`, and `internal/kdf`'s `kdf_test.go`, `cost_test.go`,
 `calibration_test.go` and `budget_test.go`). Integration coverage
-is the cryptsetup two-way matrix's add, change and remove keyslot rows: [cryptsetup-interop/engineering.md](../cryptsetup-interop/engineering.md).
+is the cryptsetup two-way matrix's add, change and remove keyslot rows: [cryptsetup-interop/engineering.md](../cryptsetup-interop/engineering.md),
+plus `test/integration/kdf/kdfiterations_test.go` and
+`test/integration/luks2/keyslotsafety_test.go`.
 `internal/kdf` carries its own suite with a 90% floor
 (`coverage-floors.txt`), separate from `pkg/luks2`'s unit floor.
 

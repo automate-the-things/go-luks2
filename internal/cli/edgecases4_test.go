@@ -7,6 +7,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -79,6 +82,91 @@ func TestRunRecoveryAddOutputSaveFailure(t *testing.T) {
 	if stderr.Len() == 0 {
 		t.Error("stderr should warn that the key was not saved")
 	}
+}
+
+// existingKeyFile writes a file that --output must refuse to overwrite and
+// returns its path and bytes.
+func existingKeyFile(t *testing.T) (string, []byte) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "key.txt")
+	want := []byte("an operator's earlier recovery key file\n")
+	if err := os.WriteFile(path, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, want
+}
+
+func assertFileBytes(t *testing.T, path string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("%s was changed: got %q, want %q", path, got, want)
+	}
+}
+
+func TestRunRecoveryGenerateOutputRefusesExistingFile(t *testing.T) {
+	outputPath, before := existingKeyFile(t)
+	e, _, _, _, stderr := newTestEnv(bytes.NewBufferString(""))
+	if err := runRecoveryGenerate(context.Background(), e, []string{"--output", outputPath}); err == nil {
+		t.Fatal("runRecoveryGenerate: want an error when --output already exists")
+	}
+	assertFileBytes(t, outputPath, before)
+	if !strings.Contains(stderr.String(), "NOT saved") {
+		t.Errorf("stderr = %q, want it to say the key was not saved", stderr.String())
+	}
+}
+
+func TestRunRecoveryAddOutputRefusesExistingFile(t *testing.T) {
+	path := newTestVolumeImage(t, "recovery-add-exists.img")
+	outputPath, before := existingKeyFile(t)
+	e, _, _, _, stderr := newTestEnv(bytes.NewBufferString(testPassphrase + "\n"))
+	args := append(append([]string{}, fastKDFArgs...), "--output", outputPath, path)
+	if err := runRecoveryAdd(context.Background(), e, args); err == nil {
+		t.Fatal("runRecoveryAdd: want an error when --output already exists")
+	}
+	assertFileBytes(t, outputPath, before)
+	if !strings.Contains(stderr.String(), "NOT saved") {
+		t.Errorf("stderr = %q, want it to say the key was not saved", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "is live in keyslot") {
+		t.Errorf("stderr = %q, want it to say the key is live in its keyslot", stderr.String())
+	}
+}
+
+// TestSaveRecoveryKeyRemovesAPartialFile: the comment lines are written
+// before the key, so a destroyed key fails the save after the file exists;
+// the file must not be left behind to block the next try.
+func TestSaveRecoveryKeyRemovesAPartialFile(t *testing.T) {
+	rk, err := luks2.NewRecoveryKey()
+	if err != nil {
+		t.Fatalf("NewRecoveryKey: %v", err)
+	}
+	rk.Destroy()
+	outputPath := filepath.Join(t.TempDir(), "key.txt")
+	if err := saveRecoveryKey(outputPath, rk, recoveryFileMeta{}); err == nil {
+		t.Fatal("saveRecoveryKey: want an error for a destroyed key")
+	}
+	if _, err := os.Lstat(outputPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Lstat(%s) = %v, want the partial file removed", outputPath, err)
+	}
+}
+
+// TestSaveRecoveryKeyLeavesAnExistingFile: a path this call did not create
+// is refused and kept.
+func TestSaveRecoveryKeyLeavesAnExistingFile(t *testing.T) {
+	rk, err := luks2.NewRecoveryKey()
+	if err != nil {
+		t.Fatalf("NewRecoveryKey: %v", err)
+	}
+	t.Cleanup(rk.Destroy)
+	outputPath, before := existingKeyFile(t)
+	if err := saveRecoveryKey(outputPath, rk, recoveryFileMeta{}); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("saveRecoveryKey = %v, want fs.ErrExist", err)
+	}
+	assertFileBytes(t, outputPath, before)
 }
 
 func TestRunTokenCountOnNonLUKSDevice(t *testing.T) {

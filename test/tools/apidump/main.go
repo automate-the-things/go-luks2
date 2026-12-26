@@ -12,8 +12,10 @@
 //	apidump surface <listing-dir> <pkg-root>             fail unless every package under pkg-root matches its listing exactly
 //
 // surface/ holds the current exported API of every pkg/ package, one listing
-// per package (luks2.tsv, wipe.tsv, ...). The surface check fails on a removed
-// export (an incompatible change) and on an unrecorded addition; make
+// per package (luks2.tsv, wipe.tsv, ...): every exported name, its signature,
+// type or value, and the members of a module type an exported alias names.
+// The surface check fails on a removed or changed
+// line (an incompatible change) and on an unrecorded addition; make
 // api-baseline rewrites the listings after a deliberate change. It also runs
 // as a unit test of this package.
 //

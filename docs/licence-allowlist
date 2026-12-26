@@ -1,0 +1,19 @@
+# Licence allowlist for the resolved dependencies of this module.
+#
+# Every module in `go list -m all` must carry a licence listed here, or be
+# named in the Exceptions section below. A licence off the list fails the PR.
+# One SPDX licence identifier per line; `#` starts a comment.
+
+MIT
+BSD-2-Clause
+BSD-3-Clause
+Apache-2.0
+ISC
+# MPL-2.0 is file-level copyleft: modified MPL files stay under MPL-2.0.
+MPL-2.0
+
+# Exceptions
+#
+# Owner-approved exceptions, one per line:
+#   <module> <SPDX id> <where linked> <reason>
+# None.

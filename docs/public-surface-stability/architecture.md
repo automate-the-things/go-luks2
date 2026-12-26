@@ -1,7 +1,13 @@
 # Public-surface stability — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-10 against 69c3e0c
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against 0d996bb
 > Conflicts with this document are defects. Fix them here first.
+>
+> **This folder is not complete.** It holds this page only: the surfaces, the
+> stability rule and the guards in place today. An engineering page comes with
+> the row's remaining work, when the rule for changes after the platform's
+> version 1 freeze takes effect. The verbs, flags and Go API are documented in
+> the feature folders linked below, not here.
 
 What go-luks2 promises to keep, the version each promise is made under, and
 the guards that fail the build when a change breaks one. This is the SPEC row
@@ -27,24 +33,60 @@ cryptsetup and the reverse, and breaking that is a defect, not a version bump
 
 | Import path | What it is | Feature folder | Listing |
 |---|---|---|---|
-| `github.com/jeremyhahn/go-luks2/pkg/luks2` | The library: format, open, unlock, keyslots, tokens, recovery keys, headers, activation | [volumes](../volumes/), [keyslots](../keyslots/), [tokens](../tokens/), [recovery-keys](../recovery-keys/), [header](../header/) | `test/tools/apidump/surface/luks2.tsv` |
-| `github.com/jeremyhahn/go-luks2/pkg/dmcrypt` | The dm-crypt mapping: table, activation, teardown | [dm-crypt-activation](../dm-crypt-activation/) | `test/tools/apidump/surface/dmcrypt.tsv` |
+| `github.com/jeremyhahn/go-luks2/pkg/luks2` | The library: format, open, unlock, keyslots, tokens, recovery keys, headers, the dm-crypt target a mapping is built from, crypto-erase (`Volume.Erase`, `erase.go`) | [volumes](../volumes/), [keyslots](../keyslots/), [tokens](../tokens/), [recovery-keys](../recovery-keys/), [header](../header/), [fips](../fips/), [integrity](../integrity/), [keyslot-parameters](../keyslot-parameters/) | `test/tools/apidump/surface/luks2.tsv` |
+| `github.com/jeremyhahn/go-luks2/pkg/dmcrypt` | The dm-crypt mapping: table, activation (`activate.go`), teardown | [dm-crypt-activation](../dm-crypt-activation/), [kernel-keyring](../kernel-keyring/), [integrity](../integrity/) | `test/tools/apidump/surface/dmcrypt.tsv` |
 | `github.com/jeremyhahn/go-luks2/pkg/keyprovider` | Key providers whose credential comes from outside the process: a helper command, FIDO2 through the libfido2 helpers | [tokens](../tokens/) | `test/tools/apidump/surface/keyprovider.tsv` |
 | `github.com/jeremyhahn/go-luks2/pkg/loop` | Loop devices: attach a file as a block device, detach | [loop-devices](../loop-devices/) | `test/tools/apidump/surface/loop.tsv` |
 | `github.com/jeremyhahn/go-luks2/pkg/filesystem` | Make, check, repair, detect, mount and unmount filesystems | [filesystems](../filesystems/) | `test/tools/apidump/surface/filesystem.tsv` |
-| `github.com/jeremyhahn/go-luks2/pkg/wipe` | Crypto-erase and full-device sanitization | [wipe](../wipe/) | `test/tools/apidump/surface/wipe.tsv` |
+| `github.com/jeremyhahn/go-luks2/pkg/wipe` | Full-device sanitization: pattern passes and their verification (crypto-erase is `pkg/luks2`'s) | [wipe](../wipe/) | `test/tools/apidump/surface/wipe.tsv` |
 
-Each listing is the package's exported API, one declaration per line, in the
-format `apidump dump` writes: kind, name, declaring file. Struct fields and
-interface methods are recorded with their type (`fields Params{...}`), so a
-removed field or method is a removed line. Nothing under `internal/` or
-`cmd/` is a Go surface.
+Each listing is the package's exported API in the format `apidump dump`
+writes: one fact per line, as kind, name, declaring file. A line of kind
+`func`, `method`, `type`, `iface`, `var` or `const` names an exported
+identifier. The other kinds describe what an identifier stands for, one line
+each, so a failing check names what changed:
+
+- `sig`: a function or method signature, with its type parameters, the
+  parameter and result types, `...` for a variadic parameter and the
+  receiver's pointer (`sig (*Volume).Close func() error`). Parameter names
+  are not part of the API and are not recorded.
+- `field`: an exported struct field with its type and quoted tag; `embed`: an
+  embedded field or interface, or the type terms of a constraint; `opaque`: a
+  struct that has unexported fields. Those are not listed one by one, but
+  adding the first one breaks an unkeyed literal.
+- `ifacesig`: an interface method's signature; `underlying`: the type a
+  defined non-struct type stands for (`underlying KDFType string`);
+  `typeparams`: a generic type's type parameters.
+- `vartype`: a variable's type; `constval`: a constant's type and exact value,
+  with `iota` resolved (`constval DefaultKeySize untyped int = 512`).
+- `fields KDFParams{Type,Hash,...}` and `ifacemethods KeyProvider{...}` list a
+  struct's field names and an interface's method names on one line, as
+  before.
+
+A type from another package is written with its import path (`time.Duration`,
+`github.com/jeremyhahn/go-enclave.ByteAccess`), so renaming an import changes
+no line, and moving a declaration between files changes only the file
+column, which the check ignores. A declaration present under any build
+constraint is listed, and a name declared differently under two constraints
+has both descriptions. An exported declaration `apidump` cannot describe
+fails the dump; it is never left out.
+
+Nothing under `internal/` or `cmd/` is a Go surface by itself, but several
+exported types are aliases of internal ones (`Key`, `Error`,
+`LockTimeoutError`, `NotLockedMemoryError`, `KDFCalibrationError`,
+`DroppedEntry` and `LegacyToken` in `pkg/luks2`; `Error` in every other
+`pkg/` package; `LockTimeoutError` in `pkg/wipe`). For an alias, the listing records the target (`aliasof Key
+= github.com/jeremyhahn/go-luks2/internal/volkey.Key`) and, when the target is
+a type of this module, the target's exported fields, its methods and the
+fields and methods promoted from the types it embeds, under the alias's name.
+A change to an aliased type's fields or methods therefore fails the
+exported-API gate like a change to a type declared in `pkg/`.
 
 ## The `luks2` command
 
-Every verb the command registers (`internal/cli.RegisteredVerbs`), with the
-feature page that holds its flags and output. The flags and output are
-documented there, once, not copied here.
+Every verb the command registers (`internal/cli.RegisteredVerbs`), plus the
+global `help` and `version` forms, with the feature page that holds its flags
+and output. The flags and output are documented there, once, not copied here.
 
 | Verb | Flags and output |
 |---|---|
@@ -63,8 +105,17 @@ the verbs is in [fips/cli.md](../fips/cli.md).
 The checked listing of this surface is
 `internal/cli/testdata/surface/luks2-cli.tsv`: one line per verb, per flag
 (verb, name, kind, default) and per error of the exit-status table, plus the
-global `help` and `version` forms. The machine-readable output scripts read
-is pinned beside it in `internal/cli/testdata/surface/*.golden`.
+global `help` and `version` forms. The global forms are found by running each
+candidate through the dispatcher, so a form dropped from it drops out of the
+listing. The machine-readable output scripts read is pinned beside it in
+`internal/cli/testdata/surface/*.golden`, and `surplus-arguments.golden` holds
+what each verb, and the global forms, do with a surplus positional argument
+and a surplus option: ignored or refused. The text people read is recorded
+there too: `text-info-*.golden`, `text-keyslots-*.golden`,
+`text-token-list-*.golden` and `text-header-show-*.golden` hold all that
+`info`, `keyslots`, `token list` and `header show` print for a PBKDF2 volume
+(`*-pbkdf2`, two keyslots and a token) and an Argon2id volume (`*-argon2id`,
+no token). A change to this text is noticed and has to be recorded.
 
 ## Token types written into a header
 
@@ -97,7 +148,8 @@ aliases, no upgrade path. The cleanest API wins.
 What counts as incompatible is the list in the [versioning
 policy](../README.md#versioning-policy): a removed or renamed export, a
 changed signature, a changed error a caller is documented to match, a refused
-input that used to be accepted.
+input that used to be accepted, a change to what is written to a LUKS2
+header.
 
 ## Guards
 
@@ -106,7 +158,9 @@ Each guard fails the build on an incompatible change.
 - **The exported-API gate.** `make api-diff` (part of `make ci`, and the
   "API-diff gate" step of CI) runs `apidump surface test/tools/apidump/surface ./pkg`:
   every package under `pkg/` must match its listing exactly. A listed line
-  gone from the API fails as `removed (incompatible)`; an API line not listed
+  gone from the API fails as `removed (incompatible)`, naming the line: a
+  changed parameter, result, field type or tag, constant value, or member of
+  an aliased type removes its old description line; an API line not listed
   fails as `added (record it: make api-baseline)`; a package without a listing,
   or a listing without a package, fails too. The unit test
   `TestSurfaceBaselinesMatchTheTree` runs the same check, so `go test ./...`
@@ -131,7 +185,19 @@ Each guard fails the build on an incompatible change.
   byte for byte, the bare numbers of `token free` and `token count`, the
   indented JSON of `token show` and `token export` for a `systemd-recovery`
   token, and the exit statuses of `token exists` (present, absent) and
-  `isluks` (LUKS2, not LUKS2).
+  `isluks` (LUKS2, not LUKS2). `TestCLISurfaceTextOutput` holds, byte for
+  byte, the text of `info`, `keyslots`, `token list` and `header show` for two
+  volumes of an earlier release (`pkg/luks2/testdata/releases`), with the
+  volume's temporary path written as `<device>`. The version line is compared
+  whole with the version the command was built with.
+  `TestCLISurfaceSurplusArguments` appends a
+  surplus word, then a surplus option, to a valid call of every registered
+  verb and compares the result, ignored or refused, with
+  `surplus-arguments.golden`; a verb with no case fails it.
+- **The exit-status order.** `TestExitCodeFirstMatchingRowWins`
+  (`internal/cli/exit_test.go`) joins an error of every two exit-status rows,
+  in both orders, and wants the lower status, so a reordered `exitTable`
+  fails.
 - **The token goldens.** `TestTokenGoldenSystemdRecovery`
   (`pkg/luks2/testdata/tokens/systemd-recovery.json`) and
   `TestTokenGoldenSystemdFIDO2`
@@ -150,33 +216,69 @@ Each guard fails the build on an incompatible change.
   [cryptsetup-interop](../cryptsetup-interop/architecture.md)). It runs in the
   integration container.
 - **Golden volumes from earlier releases.** `pkg/luks2/testdata/releases/`
-  holds, per release, `<tag>.img.gz.b64` (the volume, gzip then base64, so
-  the tree carries no binary) and `<tag>.json` (the binary-header fields and
-  the JSON metadata exactly as that release wrote them, and the commit it was
-  written from). The release's own code wrote each one:
-  `test/tools/releaseimage/main.go` formats a 17 MiB file volume (PBKDF2-SHA256,
-  aes-xts-plain64, so it opens in FIPS mode) with two passphrase keyslots and
-  a `systemd-recovery` token, and zeroes the unused keyslots area so the
-  image compresses. `TestReleaseImageOpens` opens each image, compares the
-  header with the sidecar (identity, sequence id, keyslots, digests,
-  segments, token types and the whole JSON metadata) and unlocks both
-  keyslots, which verifies the recovered volume key against the digest.
-  Covered: `v1.0.3-rc.1` and `v1.0.3-alpha`.
-- **The upgrade from the previous release.** `TestUpgradeFromPreviousRelease`
-  takes the newest image (the first entry of `releaseImages`), rewrites it
-  with the current code (`AddKeyslot`, then `SetToken`), reopens it and
-  requires both header copies to agree, the sequence id to have moved on,
-  every JSON member the release wrote to keep its value (only the digest's
-  keyslot list may grow) and the old keyslots to still unlock. Both tests run
-  in `go test ./...` and in `make api-diff`, with no root and no device.
+  holds, per volume, `<name>.img.gz.b64` (the volume, gzip then base64, so
+  the tree carries no binary) and `<name>.json` (the binary-header fields and
+  the JSON metadata exactly as that release wrote them, the commit it was
+  written from and, from `v1.0.19-alpha` on, that commit's `VERSION`). The
+  release's own code wrote each one: `test/tools/releaseimage/main.go` formats
+  a 17 MiB file volume (aes-xts-plain64) and zeroes the unused keyslots area
+  so the image compresses. A release has up to two volumes:
 
-  To add the next release, run `make release-images TAG=<tag>` (add
-  `REV=<commit>` when the tag is not in the clone). The target checks the tag
-  out in a temporary worktree, copies the generator in and runs it there
-  offline; when the release's `go.mod` names a module version the cache
-  lacks, it requires this tree's direct-dependency versions inside the
-  worktree only. Then put the tag first in `releaseImages`
-  (`pkg/luks2/releaseimage_test.go`) and commit the two files. A release whose
-  image cannot be written keeps its entry with `skip` set to the reason.
-  The current two images were written from their release preparation commits
-  (`source_rev` in each sidecar), as the tags were not in the clone.
+  - `<tag>`: PBKDF2-SHA256, so it opens in FIPS mode, with two passphrase
+    keyslots and a `systemd-recovery` token;
+  - `<tag>-argon2id`: Argon2id, the default outside FIPS mode, at the lowest
+    memory cost the package writes (64 MiB), with one passphrase keyslot and
+    no token.
+
+  `TestReleaseImageOpens` opens each image, compares the header with the
+  sidecar (identity, sequence id, keyslots, digests, segments, token types and
+  the whole JSON metadata) and unlocks every keyslot the sidecar lists, which
+  verifies the recovered volume key against the digest. Covered:
+  `v1.0.19-alpha` (the baseline, both volumes), and `v1.0.8-alpha`,
+  `v1.0.3-rc.1` and `v1.0.3-alpha` (PBKDF2 only). The alphas in between are
+  not covered. `TestReleaseImageBaselineIsListedInFull` fails when the
+  baseline lacks a volume, when a listed file is missing and when a file
+  belongs to no entry; no entry can be skipped.
+- **The upgrade from the previous release.** `TestUpgradeFromPreviousRelease`
+  takes both volumes of the baseline (the first entry of `releaseImages`),
+  rewrites each with the current code (`AddKeyslot` with the volume's own KDF,
+  then `SetToken`), reopens it and requires both header copies to agree, the
+  sequence id to have moved on, every JSON member the release wrote to keep
+  its value (only the digest's keyslot list may grow) and the old and new
+  keyslots to unlock.
+- **The baseline rule.** The baseline moves when what this library writes
+  changes, not on every tag. A change to the written header is recorded in the
+  pull request that makes it. Before the next release cut by hand, the
+  baseline moves to a released tag that contains the recorded changes, and the
+  record is emptied.
+
+  `TestReleaseImageBaselineWriter` checks it. It formats a fresh volume per
+  KDF with the generator's calls and compares the header with the baseline's
+  sidecar in both directions, leaving out only what differs per volume (the
+  UUID, the salts, and the digest's value and calibrated iteration count).
+  The record is `writtenSinceBaseline` in `pkg/luks2/releaseimage_test.go`: a
+  KDF and a JSON path, with a one-line reason. The test fails on a difference
+  that is not recorded, on a record that no longer differs, and on any record
+  once `VERSION` is not the baseline's. `VERSION` changes only in a release
+  cut by hand, so an ordinary merge stays green and such a release cannot
+  leave a record behind.
+
+  These tests run in `go test ./...`, in the FIPS job and in `make api-diff`,
+  with no root and no device.
+
+  To move the baseline:
+
+  1. Run `make release-images TAG=<tag>` (add `REV=<commit>` when the tag is
+     not in the clone). The target checks the tag out in a temporary worktree,
+     copies the generator in and runs it there offline; when the release's
+     `go.mod` names a module version the cache lacks, it requires this tree's
+     direct-dependency versions inside the worktree only. It writes both
+     volumes and moves them into place once both are complete.
+  2. Put the tag first in `releaseImages`, with `argon2id: true`.
+  3. Empty `writtenSinceBaseline`.
+  4. Commit the four files with the test change. The older images stay.
+
+  The two `v1.0.3` images were written from their release preparation
+  commits, as the tags were not in the clone; the `v1.0.8-alpha` and
+  `v1.0.19-alpha` images were written from the commits their tags point at
+  (`source_rev` in each sidecar).

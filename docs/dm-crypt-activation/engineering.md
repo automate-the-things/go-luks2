@@ -1,6 +1,6 @@
 # dm-crypt activation — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Design and boundaries: [architecture.md](architecture.md).
@@ -51,15 +51,18 @@ cause it can act on and fall back to either umbrella.
 - `Activate` re-verifies the key against the header as it is now, every time.
   It does not trust a key that was verified at unlock.
 - Once `Activate`'s create succeeds, the outcome is one of: a verified mapping
-  is returned, or the target this call created is removed. The rollback never
-  removes a target it did not create (matching dm UUID and device number).
+  is returned; the target this call created is removed, or the name no longer
+  names it; or the error matches `ErrStillLive`, because the removal could not
+  be confirmed. The rollback never removes a target it did not create (matching
+  dm UUID and device number).
 - The rollback is not cancellable. A cancelled caller still gets it.
 - The keyring entry is released before the key borrow closes, on every path
   including a panic. A failed release fails the activation, even when the load
   and resume succeeded, and the mapping is rolled back.
 - `Deactivate` identifies the target before removing it and re-checks the
   identity before every attempt. If the name was removed or replaced during the
-  wait, it returns nil without removing the replacement.
+  wait, it returns nil without removing the replacement, and without removing
+  `<name>_dif`.
 - `Deactivate` on a name with no target is `ErrNotActive`, not success.
   Removal itself is not idempotent.
 - Two concurrent `Activate` calls for one name: the kernel's refusal of the
@@ -74,7 +77,7 @@ cause it can act on and fall back to either umbrella.
   `<name>_dif` must itself pass `ValidateName`, so such a name has four
   bytes less room. The dm-integrity superblock is read and checked (magic,
   version, tag and block size against the header, data size within the
-  segment) before any device-mapper call.
+  segment) before any device-mapper device is created.
 - A failure at either layer rolls back both: the crypt rollback above, then
   the `<name>_dif` this call created. `Deactivate` removes `<name>` first,
   then `<name>_dif` only when its UUID names the same volume; a `_dif` that
@@ -111,10 +114,10 @@ out.
 | `ErrActive` | `Activate` found the name in use, or lost the create race | Pick another name, or `Lookup` and reuse |
 | `ErrNotActive` | `Deactivate` or `Lookup` found no target under the name | Treat as already closed |
 | `ErrBusy` | `Deactivate` could not remove a target something holds open, after the retry budget | Find and release the holder; `dmsetup remove --deferred` |
-| `ErrStillLive` | `Activate` failed after its create and could not confirm the removal | Close the name with `Deactivate`; a plaintext mapping may exist |
+| `ErrStillLive` | `Activate` failed after its create and could not confirm the removal, or `Deactivate` could not remove `<name>_dif` | Close the name the message gives: `Deactivate(<name>)`, or `dmsetup remove <name>_dif` for a leftover integrity device; a plaintext mapping may exist |
 | `ErrNodeUnverified` | No `/dev` node could be made or confirmed to name the new target | Treat as a failed activation (it was rolled back) |
-| `ErrDeviceChanged` | The target was replaced or removed between create and load/resume | Retry the whole activation |
-| `ErrPermissionDenied` | The process lacks the privilege for device-mapper or keyring access | Run as root |
+| `ErrDeviceChanged` | The target was replaced between create and load/resume, or an authenticated volume's path no longer names its device; a removed target is `luks2.ErrIO` | Retry the whole activation |
+| `ErrPermissionDenied` | The process lacks the privilege for device-mapper; a refused keyring is `ErrKeyringBlocked` (CLI exit 1) | Run as root |
 | `ErrIntegerOverflow` | A negative size or offset reached a narrowing conversion | Treat as a corrupt descriptor |
 | `ErrKeyring` | Root of every keyring failure | Branch only if no finer cause applies |
 | `ErrKeyringUnavailable` | Umbrella: the keyring cannot hold the key | Call `Remedy()` on the `*KeyringError` |
@@ -129,17 +132,25 @@ out.
 verify the key, and the `pkg/luks2` errors from reading the header and
 describing the target. They pass through unchanged.
 
-When a rollback also fails, the returned error joins the cause with the
-rollback's, so `errors.Is` matches both (for instance `ErrKeyringFailed` and
-`ErrStillLive`).
+`Activate` also uses three shared kinds of `pkg/luks2`:
+`luks2.ErrInvalidArgument` for a nil volume or key and a zero or negative
+sector size, `luks2.ErrInvalidHeader` for a dm-integrity superblock that does
+not match the header, and `luks2.ErrIO` for a device-mapper or device failure
+with no finer kind. `Deactivate` and `Lookup` use `luks2.ErrIO` the same way.
+
+Once `Activate` has created a target, a failure returns a join, not a bare
+`*Error`: the cause, plus the rollback's error if the rollback also fails.
+`errors.Is` then matches both (for instance `ErrKeyringFailed` and
+`ErrStillLive`). An `*Error` inside the join carries no `Op`, except the one
+for a failed create of `<name>` over an authenticated volume.
 
 Fail-closed paths: an unavailable keyring, a failed keyring release, an
 unverifiable node, an inspection error during rollback (reported as
 `ErrStillLive`, not as success), and an identity the caller cannot establish
 before a `Deactivate` removal.
 
-`ErrDeviceInUse`, `ErrDeviceCacheStale` and the other shared device kinds are
-not raised by this package.
+`luks2.ErrDeviceInUse`, `luks2.ErrDeviceCacheStale` and the other shared
+device kinds are not raised by this package.
 
 ## Configuration
 
@@ -149,8 +160,10 @@ for a transient device-mapper hold is a constant of `internal/dm` (3 seconds,
 
 ## Persistence
 
-None. The mapping lives in the kernel; the keyring entry lives from table load
-to resume.
+None for activation: the mapping lives in the kernel; the keyring entry lives
+from table load to resume. `pkg/dmcrypt/formatintegrity.go` does write the
+medium: `Volume.Format` of an authenticated segment has it write the
+dm-integrity superblock and zero the data area.
 
 ## Test strategy
 
@@ -165,11 +178,15 @@ to resume.
   back through this package what cryptsetup wrote and the reverse, and
   compares both `dmsetup table` lines with cryptsetup's own open.
 - `errorshape_test.go` pins that `Error` is the module error shape and that
-  the sentinels carry the package prefix.
-- `activate_integration_test.go` runs against the real kernel and needs root;
-  `make integration-test` runs it in the devcontainer.
-  `make integration-test-dmcrypt` runs the `test/integration/dmcrypt` suite
-  there, and `make integration-test-cli` drives `luks2 open` and `luks2 close` end to
+  the sentinels carry a `dmcrypt: ` prefix, or `luks2: ` for the shared ones.
+- The real-kernel tests need root and live in `test/integration/dmcrypt`.
+  `TestTheActiveTableNamesTheKeyByItsLogonReference` reads the live table
+  and requires the key field to be the `:64:logon:` keyring reference, with
+  no key bytes. `TestAFailedTableLoadRollsBackTheMappingAndTheKey` holds the
+  backing device open exclusively so the table load fails after the create,
+  and requires the mapping, its `/dev/mapper` node and the keyring entry to
+  be gone;
+  `make integration-test-dmcrypt` runs that suite in the devcontainer, and `make integration-test-cli` drives `luks2 open` and `luks2 close` end to
   end. A container needs the keyring seccomp profile.
 - Fault injection never relies on permission bits (CI runs as root).
 

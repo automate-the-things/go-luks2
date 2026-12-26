@@ -1,6 +1,6 @@
 # dm-crypt activation — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Activation turns an unlocked volume key into a plaintext block device,
@@ -37,10 +37,10 @@ Rejected alternatives:
 
 | Package | Role |
 |---|---|
-| `pkg/dmcrypt` | The public surface: `Activate`, `Deactivate`, `Lookup`, `CheckKeyring`, `ValidateName`, `Mapping`, the error sentinels and `KeyringError` |
+| `pkg/dmcrypt` | The public surface: `Activate`, `Deactivate`, `Lookup`, `CheckKeyring`, `ValidateName`, `MaxNameLength`, `Mapping`, the error sentinels, `Error` and `KeyringError` |
 | `pkg/luks2` | Supplies `*Volume` and `*Key`; `(*Volume).Target` re-reads the header and re-verifies the key |
 | `internal/keyring` | The kernel-keyring calls (`add_key`, revoke, unlink, verify gone) and their error classification; `pkg/luks2` cannot import it |
-| `internal/dm` | The device-mapper ioctl layer: create, load, resume, remove, info, with the retry budget for a transient hold |
+| `internal/dm` | The device-mapper ioctl layer: create and dm-integrity load, the retry budget for a transient hold, node placement; crypt load, resume, remove and info use the devmapper library |
 | `internal/secret`, `internal/volkey` | Protected-memory custody of the key; `volkey.Borrow` is the one window at which raw bytes are visible to this package |
 
 `pkg/dmcrypt` imports `pkg/luks2`, never the reverse. Its error sentinels for
@@ -56,7 +56,8 @@ library consumer makes. See [cli.md](cli.md).
 
 `Activate(ctx, v, key, name)`:
 
-1. Refuse a cancelled context and an invalid name (`ValidateName`).
+1. Refuse a cancelled context, an invalid name (`ValidateName`) and a nil
+   volume or key (`luks2.ErrInvalidArgument`).
 2. Look the name up in device-mapper. If it is in use, fail with
    `ErrActive` before any key material is touched. This check is a cheap early
    refusal, not the guard: the check and the create are not atomic, and the
@@ -85,7 +86,8 @@ never leaves a plaintext device behind. The rollback removes only a target
 whose dm UUID and device number match the ones this call created; anything
 else under that name belongs to someone else and is left alone. If the
 rollback cannot confirm the removal, the error is `ErrStillLive` and names the
-`Deactivate` call that closes it.
+`Deactivate` call that closes it or, if inspection failed, the `dmsetup info`
+command that checks for it.
 
 `Deactivate(ctx, name)` establishes the target's identity from device-mapper
 first, then removes it, re-confirming the identity before every attempt. It
@@ -96,7 +98,10 @@ is already gone by the time a mapping exists.
 `Lookup(ctx, name)` reads device-mapper and returns a `Mapping` or
 `ErrNotActive`.
 
-Nothing is persisted by this package. The mapping lives in the kernel until
+Activation persists nothing. The package's one write to the medium is the data
+area pass `Volume.Format` runs through it for an authenticated segment: it
+writes the dm-integrity superblock and zeroes the data area
+([integrity](../integrity/architecture.md)). The mapping lives in the kernel until
 `Deactivate` or a reboot; the key entry lives in the kernel keyring only for
 the duration of the load and resume.
 
@@ -130,18 +135,24 @@ two devices, the stack cryptsetup builds for the same header:
    [allow_discards] [fix_padding] [fix_hmac]`, the form of cryptsetup's
    `get_dm_integrity_params` in `lib/libdevmapper.c`. The length is the
    `provided_data_sectors` of the dm-integrity superblock at the segment
-   offset, read through the pinned device; a superblock with a bad magic, a
-   size past the segment, or a tag or block size other than the header's is
-   refused before any device-mapper call.
+   offset, read by reopening the volume's path and checking that it is still
+   the same device number (`ErrDeviceChanged` if not); a superblock with a bad
+   magic or version, a zero or wrong tag size, a block size other than the header's
+   sector size, or a data size of zero or past the segment is refused with
+   `luks2.ErrInvalidHeader` before any device-mapper device is created.
 2. `<name>`, a crypt target over `<name>_dif` at offset 0, with the
-   authenticated cipher (`capi:authenc(hmac(sha256),xts(aes))-plain64`) and
-   the `integrity:<tag>:aead` argument. The whole volume key, cipher key
-   then integrity key, goes through the keyring handoff below.
+   authenticated cipher (`capi:authenc(hmac(sha256),xts(aes))-plain64` or
+   `capi:authenc(hmac(sha512),xts(aes))-plain64`, or `capi:gcm(aes)-random` for
+   `aead`) and the `integrity:<tag>:aead` argument. The whole volume key goes
+   through the keyring handoff below: the cipher key then the integrity key for
+   the HMAC types, the cipher key alone for `aead` (GCM authenticates by itself).
 
 `<name>_dif` carries the UUID `CRYPT-SUBDEV-<uuid>-<name>_dif`. A failure at
-either layer removes both. `Deactivate` removes the crypt mapping first, then
-`<name>_dif` when its UUID names the same volume; a `_dif` device of another
-volume is left alone.
+either layer removes both, or reports `ErrStillLive`. `Deactivate` removes the
+crypt mapping first, then `<name>_dif` when its UUID names the same volume; a
+`_dif` device of another volume is left alone. If `<name>` was removed or
+replaced by someone else during the wait, `Deactivate` returns nil and does
+not remove `<name>_dif`.
 
 ### What an authenticated segment detects
 
@@ -166,10 +177,12 @@ for example a counter or a hash of the device held in a TPM or by a remote
 party. Without an `integrity` member a segment detects neither: a modified
 sector decrypts to different data and the read succeeds.
 
-The integration suite pins both columns: a flipped byte reads back as `EIO`
-(`TestCompatOurIntegrityVolumeOpensInCryptsetup`), and a device written back
-to an earlier copy opens and reads that copy with no error
-(`TestCompatIntegrityReplayIsNotDetected`).
+The integration suite covers both columns in part. For all three types a
+flipped byte reads back as `EIO`
+(`TestCompatOurIntegrityVolumeOpensInCryptsetup`). For the two HMAC types a
+device written back to an earlier copy opens and reads that copy with no error
+(`TestCompatIntegrityReplayIsNotDetected`). The replay of an `aead` volume and
+a sector moved to another position are not covered by those tests.
 
 ## Trust boundary: the kernel-keyring handoff
 

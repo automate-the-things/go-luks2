@@ -1,8 +1,34 @@
 alias	Error	errors.go
+aliasof	Error = github.com/jeremyhahn/go-luks2/internal/errs.Error	errors.go
 const	DefaultRelyingParty	fido2.go
 const	SaltLength	fido2.go
 const	SecretLength	fido2.go
 const	TokenTypeFIDO2	fido2.go
+constval	DefaultRelyingParty untyped string = "io.systemd.cryptsetup"	fido2.go
+constval	SaltLength untyped int = 32	fido2.go
+constval	SecretLength untyped int = 32	fido2.go
+constval	TokenTypeFIDO2 untyped string = "systemd-fido2"	fido2.go
+field	Error.Detail string	errors.go
+field	Error.Err error	errors.go
+field	Error.Kind error	errors.go
+field	Error.Op string	errors.go
+field	Error.Path string	errors.go
+field	FIDO2CredentialParams.RelyingParty string	fido2.go
+field	FIDO2CredentialParams.Resident bool	fido2.go
+field	FIDO2CredentialParams.UserID []byte	fido2.go
+field	FIDO2CredentialParams.UserName string	fido2.go
+field	FIDO2CredentialParams.UserVerification bool	fido2.go
+field	FIDO2Params.ClientPIN bool	fido2.go
+field	FIDO2Params.CredentialID []byte	fido2.go
+field	FIDO2Params.RelyingParty string	fido2.go
+field	FIDO2Params.Salt []byte	fido2.go
+field	FIDO2Params.UserPresence bool	fido2.go
+field	FIDO2Params.UserVerification bool	fido2.go
+field	HelperError.Err error	errors.go
+field	HelperError.ExitCode int	errors.go
+field	HelperError.Kind error	errors.go
+field	HelperError.Path string	errors.go
+field	HelperError.Stderr string	errors.go
 fields	FIDO2CredentialParams{RelyingParty,UserName,UserID,Resident,UserVerification}	fido2.go
 fields	FIDO2Params{RelyingParty,CredentialID,Salt,UserPresence,UserVerification,ClientPIN}	fido2.go
 fields	HelperError{Path,ExitCode,Stderr,Kind,Err}	errors.go
@@ -24,6 +50,29 @@ method	FIDO2.Passphrase	fido2.go
 method	FIDO2.Token	fido2.go
 method	HelperError.Error	errors.go
 method	HelperError.Unwrap	errors.go
+opaque	Command	command.go
+opaque	Error	errors.go
+opaque	FIDO2	fido2.go
+sig	(*Command).Passphrase func(context.Context) (github.com/jeremyhahn/go-enclave.ByteAccess, error)	command.go
+sig	(*Command).Token func() github.com/jeremyhahn/go-luks2/pkg/luks2.Token	command.go
+sig	(*Error).Error func() string	errors.go
+sig	(*Error).Unwrap func() []error	errors.go
+sig	(*FIDO2).Passphrase func(context.Context) (github.com/jeremyhahn/go-enclave.ByteAccess, error)	fido2.go
+sig	(*FIDO2).Token func() github.com/jeremyhahn/go-luks2/pkg/luks2.Token	fido2.go
+sig	(*HelperError).Error func() string	errors.go
+sig	(*HelperError).Unwrap func() []error	errors.go
+sig	FromToken func(github.com/jeremyhahn/go-luks2/pkg/luks2.Token, ...FIDO2Option) (github.com/jeremyhahn/go-luks2/pkg/luks2.KeyProvider, error)	fido2.go
+sig	NewCommand func(string, ...CommandOption) (*Command, error)	command.go
+sig	NewFIDO2 func(FIDO2Params, ...FIDO2Option) (*FIDO2, error)	fido2.go
+sig	NewFIDO2Credential func(context.Context, FIDO2CredentialParams, ...FIDO2Option) ([]byte, error)	fido2.go
+sig	NewFIDO2Salt func() ([]byte, error)	fido2.go
+sig	WithArgs func(...string) CommandOption	command.go
+sig	WithDevice func(string) FIDO2Option	fido2.go
+sig	WithEnv func(...string) CommandOption	command.go
+sig	WithFIDO2Tools func(string, string) FIDO2Option	fido2.go
+sig	WithLine func(int) CommandOption	command.go
+sig	WithStdin func([]byte) CommandOption	command.go
+sig	WithToken func(github.com/jeremyhahn/go-luks2/pkg/luks2.Token) CommandOption	command.go
 type	Command	command.go
 type	CommandOption	command.go
 type	Error	errors.go
@@ -32,9 +81,17 @@ type	FIDO2CredentialParams	fido2.go
 type	FIDO2Option	fido2.go
 type	FIDO2Params	fido2.go
 type	HelperError	errors.go
+underlying	CommandOption func(*Command)	command.go
+underlying	FIDO2Option func(*fido2Options)	fido2.go
 var	ErrHelperFailed	errors.go
 var	ErrHelperOutput	errors.go
 var	ErrInvalidArgument	errors.go
 var	ErrInvalidBinding	errors.go
 var	ErrNoDevice	errors.go
 var	ErrUnsupportedToken	errors.go
+vartype	ErrHelperFailed error	errors.go
+vartype	ErrHelperOutput error	errors.go
+vartype	ErrInvalidArgument error	errors.go
+vartype	ErrInvalidBinding error	errors.go
+vartype	ErrNoDevice error	errors.go
+vartype	ErrUnsupportedToken error	errors.go

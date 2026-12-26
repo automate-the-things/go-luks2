@@ -6,14 +6,22 @@
 // by that release's own code, and it uses only API every covered release
 // exports: Open, (*Volume).Format, Unlock, AddKeyslot and SetToken.
 //
-// The volume is a small regular file formatted with PBKDF2-SHA256 and
-// aes-xts-plain64 (a 256-bit key), so it opens in FIPS mode too, and the
-// unused part of its keyslots area is zeroed so the image compresses:
+// With -kdf pbkdf2 (the default) the volume is a small regular file
+// formatted with PBKDF2-SHA256 and aes-xts-plain64 (a 256-bit key), so it
+// opens in FIPS mode too, and the unused part of its keyslots area is zeroed
+// so the image compresses:
 //
 //   - keyslot 0: the passphrase "release-image keyslot 0";
 //   - keyslot 1: the passphrase "release-image keyslot 1", named by a
 //     systemd-recovery token in token slot 0;
 //   - label "release-image", subsystem "golden".
+//
+// With -kdf argon2id the volume has keyslot 0 only, derived with Argon2id at
+// Time 1, MemoryKiB 65536, Parallel 1 (the lowest memory the package
+// writes), and no token; label, subsystem and cipher are the same.
+//
+// The sidecar records the trimmed VERSION file of the working directory,
+// which is the release's worktree.
 //
 // The public API takes no caller UUID and exposes no data-segment I/O, so the
 // UUID is whatever the release generated (recorded in the sidecar) and the
@@ -45,6 +53,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -58,12 +67,17 @@ const (
 	label      = "release-image"
 	subsystem  = "golden"
 	iterations = 600000 // the PBKDF2-SHA256 floor
+
+	argon2Time      = 1
+	argon2MemoryKiB = 65536 // the lowest memory the package writes
+	argon2Parallel  = 1
 )
 
 var (
 	tagName     = flag.String("tag", "", "release tag the image is written by (sidecar only)")
 	sourceRev   = flag.String("rev", "", "commit the release's code was checked out at (sidecar only)")
 	sidecarPath = flag.String("sidecar", "", "write the expected header facts to this JSON file")
+	kdfName     = flag.String("kdf", "pbkdf2", "keyslot KDF: pbkdf2 (two keyslots and a token) or argon2id (one keyslot)")
 )
 
 // Sidecar is the <tag>.json next to an image: the binary-header fields and
@@ -71,6 +85,7 @@ var (
 type Sidecar struct {
 	Tag        string          `json:"tag"`
 	SourceRev  string          `json:"source_rev"`
+	Version    string          `json:"version"`
 	UUID       string          `json:"uuid"`
 	Label      string          `json:"label"`
 	Subsystem  string          `json:"subsystem"`
@@ -105,7 +120,15 @@ func run() error {
 		return err
 	}
 
-	kdf := luks2.KDFParams{Type: luks2.KDFPBKDF2, Hash: crypto.SHA256, Iterations: iterations, IterTime: time.Millisecond}
+	var kdf luks2.KDFParams
+	switch *kdfName {
+	case "pbkdf2":
+		kdf = luks2.KDFParams{Type: luks2.KDFPBKDF2, Hash: crypto.SHA256, Iterations: iterations, IterTime: time.Millisecond}
+	case "argon2id":
+		kdf = luks2.KDFParams{Type: luks2.KDFArgon2id, Time: argon2Time, MemoryKiB: argon2MemoryKiB, Parallel: argon2Parallel}
+	default:
+		return fmt.Errorf("-kdf %q: want pbkdf2 or argon2id", *kdfName)
+	}
 	v, err := luks2.Open(ctx, path)
 	if err != nil {
 		return err
@@ -124,19 +147,21 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	p1, err := enclave.NewMemoryCopy([]byte(pass1))
-	if err != nil {
-		return err
-	}
-	slot := 1
-	if _, err := v.AddKeyslot(ctx, key, p1, luks2.KeyslotParams{Slot: &slot, KDF: kdf}); err != nil {
-		return err
-	}
-	if err := v.SetToken(ctx, 0, luks2.Token{
-		Type: "systemd-recovery", Keyslots: []int{1},
-		Members: map[string]json.RawMessage{},
-	}); err != nil {
-		return err
+	if *kdfName == "pbkdf2" {
+		p1, err := enclave.NewMemoryCopy([]byte(pass1))
+		if err != nil {
+			return err
+		}
+		slot := 1
+		if _, err := v.AddKeyslot(ctx, key, p1, luks2.KeyslotParams{Slot: &slot, KDF: kdf}); err != nil {
+			return err
+		}
+		if err := v.SetToken(ctx, 0, luks2.Token{
+			Type: "systemd-recovery", Keyslots: []int{1},
+			Members: map[string]json.RawMessage{},
+		}); err != nil {
+			return err
+		}
 	}
 	if err := v.Close(); err != nil {
 		return err
@@ -275,9 +300,14 @@ func writeSidecar(path string, raw []byte) error {
 	if err := json.Compact(&compact, metadata); err != nil {
 		return err
 	}
+	version, err := os.ReadFile("VERSION")
+	if err != nil {
+		return fmt.Errorf("read the release's VERSION: %w", err)
+	}
 	sc := Sidecar{
 		Tag:        *tagName,
 		SourceRev:  *sourceRev,
+		Version:    strings.TrimSpace(string(version)),
 		UUID:       field(168, 40),
 		Label:      field(24, 48),
 		Subsystem:  field(208, 48),

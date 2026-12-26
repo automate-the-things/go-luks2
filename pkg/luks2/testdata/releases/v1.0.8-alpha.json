@@ -1,0 +1,107 @@
+{
+  "tag": "v1.0.8-alpha",
+  "source_rev": "798bbf676b3bac56d9175f1dfb8a71d02d08b1ab",
+  "uuid": "d266e078-d4c6-49e2-8db7-750d09c817db",
+  "label": "release-image",
+  "subsystem": "golden",
+  "seqid": 3,
+  "keyslots": [
+    "0",
+    "1"
+  ],
+  "digests": [
+    "0"
+  ],
+  "segments": [
+    "0"
+  ],
+  "token_types": [
+    "systemd-recovery"
+  ],
+  "metadata": {
+    "keyslots": {
+      "0": {
+        "type": "luks2",
+        "key_size": 32,
+        "af": {
+          "type": "luks1",
+          "stripes": 4000,
+          "hash": "sha256"
+        },
+        "area": {
+          "type": "raw",
+          "offset": "32768",
+          "size": "131072",
+          "encryption": "aes-xts-plain64",
+          "key_size": 32
+        },
+        "kdf": {
+          "type": "pbkdf2",
+          "hash": "sha256",
+          "iterations": 600000,
+          "salt": "YqLhhjJZmdbdbtPl3nsnK8Cx5V78YC89BgEgOjKeZnE="
+        }
+      },
+      "1": {
+        "type": "luks2",
+        "key_size": 32,
+        "af": {
+          "type": "luks1",
+          "stripes": 4000,
+          "hash": "sha256"
+        },
+        "area": {
+          "type": "raw",
+          "offset": "163840",
+          "size": "131072",
+          "encryption": "aes-xts-plain64",
+          "key_size": 32
+        },
+        "kdf": {
+          "type": "pbkdf2",
+          "hash": "sha256",
+          "iterations": 600000,
+          "salt": "Wgb8nadjm6SBcIY9P7ohAgPS2iyvLO0C3NKBTxgeTZo="
+        }
+      }
+    },
+    "tokens": {
+      "0": {
+        "type": "systemd-recovery",
+        "keyslots": [
+          "1"
+        ]
+      }
+    },
+    "segments": {
+      "0": {
+        "type": "crypt",
+        "offset": "16777216",
+        "size": "dynamic",
+        "iv_tweak": "0",
+        "encryption": "aes-xts-plain64",
+        "sector_size": 512
+      }
+    },
+    "digests": {
+      "0": {
+        "type": "pbkdf2",
+        "keyslots": [
+          "0",
+          "1"
+        ],
+        "segments": [
+          "0"
+        ],
+        "hash": "sha256",
+        "iterations": 63735,
+        "salt": "sXloDJfv30kl28f447Pkm66KWaNW5RelrDEkd5rQatY=",
+        "digest": "G1iA/tAfXjm5fLF/nxu9QS8xhywsUYSQ/lRHGK5zrXc="
+      }
+    },
+    "config": {
+      "json_size": "12288",
+      "keyslots_size": "16744448"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # Volumes — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against 7ee49b8
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against ffd751c
 > Conflicts with this document are defects. Fix them here first.
 
 The volume lifecycle: creating a LUKS2 container, unlocking it to a
@@ -80,22 +80,23 @@ flowchart TB
 
 | Path | Role |
 |---|---|
-| `pkg/luks2` | The container + volume API: `*Volume` (`Open`, `Format`, `Unlock*`, keyslots, tokens, recovery keys, FIPS migration, header reads). No root, no exec. |
-| `pkg/dmcrypt` | Activation: kernel keyring + device-mapper (root). `Activate` calls `(*Volume).Target`. |
+| `pkg/luks2` | The container + volume API: `*Volume` (`Open`, `Format`, `Unlock*`, keyslots, tokens, recovery keys, offline key rotation (`Reencrypt`, `ResumeReencrypt`), FIPS migration, header reads, `Erase`). No root, no exec. |
+| `pkg/dmcrypt` | Activation: kernel keyring + device-mapper (root). `Activate` calls `(*Volume).Target`; an authenticated segment is mapped as dm-crypt over dm-integrity. It also registers the data-area pass `Format` runs for an authenticated segment (`pkg/dmcrypt/formatintegrity.go`). |
 | `pkg/keyprovider` | `KeyProvider` implementations that exec helpers (`Command`, FIDO2). |
 | `pkg/loop` | Loop devices (root). |
 | `pkg/filesystem` | mkfs / fsck / blkid (exec) and mount(2) / umount(2) (root). |
 | `pkg/wipe` | Whole-device sanitization. |
 | `cmd/luks2` | `main.go` only: a signal context in, `internal/cli.Run`, `os.Exit`. |
 | `internal/cli` | The CLI ([cli.md](cli.md)). Built on the `Volume` API, `pkg/dmcrypt`, `pkg/loop`, `pkg/filesystem` and `pkg/wipe`. Root-only boundaries (activation, loop devices, mounting) sit behind small unexported interfaces so unit tests run without root. It holds no LUKS2 logic of its own. |
-| `internal/errs`, `internal/clock`, `internal/secret`, `internal/fips`, `internal/af`, `internal/areacipher`, `internal/kdf`, `internal/header`, `internal/recoverykey`, `internal/volkey`, `internal/command`, `internal/device`, `internal/dm`, `internal/keyring` | Leaf packages below the public API. |
+| `internal/errs`, `internal/clock`, `internal/secret`, `internal/fips`, `internal/af`, `internal/areacipher`, `internal/integrity`, `internal/kdf`, `internal/header`, `internal/recoverykey`, `internal/volkey`, `internal/command`, `internal/device`, `internal/dm`, `internal/keyring` | Leaf packages below the public API. |
 
 Runtime dependencies: `github.com/jeremyhahn/go-enclave` (locked memory),
 `github.com/anatol/devmapper.go` (device-mapper ioctls), `golang.org/x/crypto`
 (Argon2, XTS), `golang.org/x/sys`, `golang.org/x/term`, `github.com/google/uuid`.
 
 `depguard` enforces this layout mechanically: `.golangci.yml`'s `depguard` settings carry one rule per
-package, each listing the in-module packages it may import.
+package except `internal/integrity`, which has none, each listing the in-module
+packages it may import.
 `pkg/luks2`'s allow list names none of `github.com/anatol/devmapper.go`,
 `pkg/dmcrypt`, `pkg/loop`, `pkg/filesystem`, `pkg/wipe`, `pkg/keyprovider`,
 `internal/dm`, `internal/keyring` or `internal/command`, and it additionally
@@ -109,7 +110,11 @@ disposition row says: a `KEEP` row (`ErrDeviceChanged`, for one) is still
 exported under its name, and a `RENAME`, `MOVE`, `UNEXPORT` or `DELETE` row
 is gone under its old one (`ErrIntegerOverflow` became
 `ErrInvalidArgument`). Exports added since, such as `DefaultKDFSpec` and
-`LegacyToken`, are not in the baseline, and the check does not see them.
+`LegacyToken`, are not in the baseline, and the honor check does not see them; they are held by the
+second comparison `make api-diff` runs, of every `pkg/` package's exported
+API with its listing in `test/tools/apidump/surface/` (`apidump surface`),
+which fails on any export added, removed or changed without a
+`make api-baseline`.
 
 ## Portability
 
@@ -141,18 +146,29 @@ cryptsetup-compatible locks are `flock(2)` (`internal/device/lock.go`,
 
 Draw the master key into an enclave, create the keyslot KDF, derive the
 passphrase key, create the PBKDF2 digest, AF-split the master key (4000
-stripes), encrypt the stripes with AES-XTS, wipe any old header copies, write
-the keyslot material, fill the rest of the keyslots area with random bytes,
-sync, and write both header copies last (each synced), so no header ever
+stripes), encrypt the stripes with the keyslot cipher (`aes-xts-plain64` unless
+the caller names another, `internal/areacipher`), wipe any old header copies,
+write the keyslot material, fill the rest of the keyslots area with random
+bytes, sync, and write both header copies last (each synced), so no header ever
 names a keyslot that is not yet on the device. Cipher and AF detail:
 [keyslots](../keyslots/architecture.md).
+
+`FormatParams.Integrity` (`hmac(sha256)`, `hmac(sha512)` or `aead`) selects an
+authenticated segment. The volume key then holds the cipher key followed by
+the integrity key, and `Format` also formats the data area: it writes a fresh
+dm-integrity superblock and zeroes the whole device through a temporary
+dm-integrity and dm-crypt pair, so every sector carries a valid tag. That pass
+needs root and lives in `pkg/dmcrypt`; without `pkg/dmcrypt` imported, `Format`
+of an authenticated segment fails with `ErrUnsupported`.
 
 ### Unlock
 
 `(*Volume).Unlock` takes cryptsetup's read lock (`LOCK_SH` on the device, then
 on `/run/cryptsetup/L_<maj>:<min>`), so a writer holding it exclusively is
 waited for; reads the header, size and keyslots through the pinned descriptor;
-refuses an unimplemented mandatory requirement or more than one segment; tries
+refuses an unimplemented mandatory requirement (a volume in the middle of a
+reencryption declares `online-reencrypt-v2`), more than one segment, or an
+authenticated segment outside the supported set (`internal/integrity`); tries
 only keyslots bound to the crypt segment (`prefer` before `normal`, each in
 ascending number, never `ignore`; see
 [keyslots](../keyslots/architecture.md#data-flow-unlock-order)); derives, decrypts, AF-merges and verifies against that segment's digest;
@@ -169,6 +185,35 @@ If any step after this call's own create fails, the target is removed if it
 still carries the dm UUID and the device number that create returned. A create
 refused because the name is taken rolls nothing back (`dmcrypt.ErrActive`). If
 the rollback cannot complete, the error matches `dmcrypt.ErrStillLive`.
+
+### Key rotation
+
+`(*Volume).Reencrypt(ctx, key, ReencryptParams)` rotates the volume key of an
+inactive volume in place (`pkg/luks2/reencrypt_v2.go`). It takes the exclusive
+lock and claims the device with O_EXCL, so a mapped or mounted volume is
+refused with `ErrDeviceInUse`. Checked before anything is
+written: the volume has exactly one segment and is not already in
+reencryption, the new cipher is one `Format` writes (in FIPS mode only
+`aes-xts-plain64`), and `ReencryptParams.Keyslots` names every keyslot bound to
+the current key with its credential. It then re-encrypts the data segment
+under a newly generated key, rebinds those keyslots to it, and returns the new
+`*Key`.
+
+The run keeps cryptsetup's on-disk reencryption state, with `checksum`
+(default), `journal` or `none` hot-zone resilience; the `datashift` modes are
+refused, since a rotation does not move the data. An interrupted run resumes
+with `(*Volume).ResumeReencrypt` or with `cryptsetup reencrypt --resume-only`.
+Until it completes the header carries the `online-reencrypt-v2` requirement and
+the backup segments, and `Unlock` refuses it with `ErrUnsupportedRequirement`.
+
+The online-key-rotation row in [SPEC.md](../SPEC.md#features) asks for more
+than main does. Main already changes the cipher and the key size
+(`ReencryptParams.Cipher` and `KeySize`, the volume's current values by
+default) and refuses only an authenticated volume. The row still asks for the
+rotation to run on an open, mounted volume, and for the same operation to
+change the integrity mode, so retiring an algorithm is a rotation, never a new
+volume. Selection follows go-xkms's
+[cryptographic agility contract](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-agility/engineering.md).
 
 ### Volume, Target and activation
 
@@ -190,8 +235,8 @@ convention. `internal/device` implements `Pinned` (read-only),
 `Locked.Claim(ctx) *Claimed` (O_EXCL by reopening `/proc/self/fd/N`, so the
 claim targets the locked inode by construction). Every `*Volume` write method (`Format`, `AddKeyslot`,
 `ChangeKeyslot`, `RemoveKeyslot`, `AddToken`, `SetToken`, `RemoveToken`,
-`AddRecoveryKey`, `Enroll`, `MigrateToFIPS`, `RestorePrimaryHeader`,
-`ReplacePrimaryHeader`, `Erase`) takes its lock through `v.lockFor(ctx,
+`AddRecoveryKey`, `Enroll`, `MigrateToFIPS`, `Reencrypt`, `ResumeReencrypt`,
+`RestorePrimaryHeader`, `ReplacePrimaryHeader`, `Erase`) takes its lock through `v.lockFor(ctx,
 device.LockExclusive)` and, where it needs an O_EXCL write, claims the
 descriptor with `locked.Claim(ctx, ...)`; `Volume` is safe for concurrent use
 through an internal `sync.RWMutex` (`v.mu`, shared for reads, exclusive for
@@ -256,10 +301,10 @@ the library has to protect it itself.
   so it does not report a release problem either.
 
 The largest locked allocation is the AF stripe material, `key_size × 4000`
-bytes: 256,000 bytes for a 64-byte key. Keyslots with a key size other than 16,
-24, 32, 48 or 64 bytes are refused before derivation, so a foreign header cannot
-raise that. Budget about 1 MiB of `RLIMIT_MEMLOCK` per concurrent operation, which is
-what the test suite allows. Some container runtimes default to 64 KiB, which is
+bytes: 256,000 bytes for a 64-byte key, and 512,000 bytes for the 128-byte key of
+an authenticated volume. Keyslots with a key size other than 16, 24, 32, 48 or 64
+bytes (also 96 or 128 when every segment the keyslot is bound to has integrity)
+are refused before derivation, so a foreign header cannot raise that. Budget about 1 MiB of `RLIMIT_MEMLOCK` per concurrent operation. Some container runtimes default to 64 KiB, which is
 not enough.
 
 ## Kernel keyring
@@ -317,7 +362,7 @@ The keyring logic lives in `internal/keyring`, called from `pkg/dmcrypt`;
 
 | Part | Implementation |
 |---|---|
-| Device-mapper | Wraps `anatol/devmapper.go` behind a seam. The dm UUID is `CRYPT-LUKS2-<header uuid without dashes>-<name>`. Without udev the library creates `/dev/dm-N` and `/dev/mapper/<name>` with `mknod`. |
+| Device-mapper | Wraps `anatol/devmapper.go` behind a seam. The dm UUID is `CRYPT-LUKS2-<header uuid without dashes>-<name>`. Without udev the library creates `/dev/dm-N` with `mknod`, and `/dev/mapper/<name>` as a symlink to it. |
 | Mapping names | `dmcrypt.ValidateName`: `[A-Za-z0-9]`, then `[A-Za-z0-9_.+-]`, at most `dmcrypt.MaxNameLength` (127) bytes, and not `control` (the device-mapper control node). Anything else: `dmcrypt.ErrInvalidName` |
 | Close | `dmcrypt.Deactivate` records the target's UUID and device number, then retries removal on `EBUSY` for up to 3 s, re-checking them before each attempt. A mapping recreated under the same name normally gets a new device number and is left alone; a reused number in the gap between check and removal is a remaining race. Still held: `dmcrypt.ErrBusy`. |
 | Loop devices | Loop ioctls through `/dev/loop-control` |
@@ -361,8 +406,10 @@ gets `*FIPSImportRequiredError` naming `MigrateToFIPS`. Full detail:
 ## What this feature deliberately does not do
 
 No TPM, HSM or KMS code: hardware-backed keys come in through
-`Volume.UnlockWithVolumeKey` or a `KeyProvider`. No LUKS1 opening, no online
-reencryption, and no dm-integrity beyond the authenticated LUKS2 segment
+`Volume.UnlockWithVolumeKey` or a `KeyProvider`. No LUKS1 opening, no
+reencryption of an open volume and none that moves the data (encrypting a
+plain device, decrypting, or the `datashift` modes), and no dm-integrity beyond
+the authenticated LUKS2 segment
 (standalone `integritysetup` volumes, journal encryption or integrity, and
 `--integrity-no-wipe` are out). No logging; errors are typed and returned.
 

@@ -1,5 +1,19 @@
 alias	Error	errors.go
+aliasof	Error = github.com/jeremyhahn/go-luks2/internal/errs.Error	errors.go
 const	MaxNameLength	mapping.go
+constval	MaxNameLength untyped int = 127	mapping.go
+field	Error.Detail string	errors.go
+field	Error.Err error	errors.go
+field	Error.Kind error	errors.go
+field	Error.Op string	errors.go
+field	Error.Path string	errors.go
+field	KeyringError.Err error	errors.go
+field	KeyringError.Kind error	errors.go
+field	KeyringError.Op string	errors.go
+field	Mapping.Major uint32	mapping.go
+field	Mapping.Minor uint32	mapping.go
+field	Mapping.Name string	mapping.go
+field	Mapping.UUID string	mapping.go
 fields	KeyringError{Op,Kind,Err}	errors.go
 fields	Mapping{Name,UUID,Major,Minor}	mapping.go
 func	Activate	activate.go
@@ -11,6 +25,18 @@ method	KeyringError.Error	errors.go
 method	KeyringError.Remedy	errors.go
 method	KeyringError.Unwrap	errors.go
 method	Mapping.Path	mapping.go
+opaque	Error	errors.go
+sig	(*Error).Error func() string	errors.go
+sig	(*Error).Unwrap func() []error	errors.go
+sig	(*KeyringError).Error func() string	errors.go
+sig	(*KeyringError).Remedy func() string	errors.go
+sig	(*KeyringError).Unwrap func() []error	errors.go
+sig	(*Mapping).Path func() string	mapping.go
+sig	Activate func(context.Context, *github.com/jeremyhahn/go-luks2/pkg/luks2.Volume, *github.com/jeremyhahn/go-luks2/pkg/luks2.Key, string) (*Mapping, error)	activate.go
+sig	CheckKeyring func(context.Context) error	keyring.go
+sig	Deactivate func(context.Context, string) error	activate.go
+sig	Lookup func(context.Context, string) (*Mapping, error)	mapping.go
+sig	ValidateName func(string) error	mapping.go
 type	Error	errors.go
 type	KeyringError	errors.go
 type	Mapping	mapping.go
@@ -31,3 +57,20 @@ var	ErrNodeUnverified	errors.go
 var	ErrNotActive	errors.go
 var	ErrPermissionDenied	errors.go
 var	ErrStillLive	errors.go
+vartype	ErrActive error	errors.go
+vartype	ErrBusy error	errors.go
+vartype	ErrDeviceChanged error	errors.go
+vartype	ErrIntegerOverflow error	errors.go
+vartype	ErrInvalidName error	errors.go
+vartype	ErrKeyring error	errors.go
+vartype	ErrKeyringBlocked error	errors.go
+vartype	ErrKeyringEntryExists error	errors.go
+vartype	ErrKeyringFailed error	errors.go
+vartype	ErrKeyringKeyNotReleased error	errors.go
+vartype	ErrKeyringQuotaExhausted error	errors.go
+vartype	ErrKeyringUnavailable error	errors.go
+vartype	ErrKeyringUnsupported error	errors.go
+vartype	ErrNodeUnverified error	errors.go
+vartype	ErrNotActive error	errors.go
+vartype	ErrPermissionDenied error	errors.go
+vartype	ErrStillLive error	errors.go

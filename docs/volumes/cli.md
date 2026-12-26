@@ -1,6 +1,6 @@
 # Volumes — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12 against base/331 (a9c840c)
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 `luks2` creates, opens, mounts and closes LUKS2 volumes. It is a thin layer
@@ -25,7 +25,7 @@ Every `luks2` verb, by the feature folder that documents it:
 | `header show`, `header secondary`, `header restore`, `isluks` | [header/cli.md](../header/cli.md) |
 | `wipe` | [wipe/cli.md](../wipe/cli.md) |
 | `help`, `--help`, `-h` | Print usage (exit 0) |
-| `version`, `--version`, `-v` | Print the version (exit 0) |
+| `version`, `--version`, `-v` | Print the version (exit 0); `dev` when built with `go install` |
 
 Every verb above has a `CommandDefinition` in the CLI parity suite
 (`test/integration/cli/commands/`). A verb in one and not the
@@ -34,18 +34,22 @@ other is a defect in whichever is behind.
 ## Rules for every command
 
 - A relative device or file path is resolved against the working directory
-  before it reaches the library, which takes absolute paths only.
+  before it reaches the library, which takes absolute paths only. `unmount`
+  is the exception: it uses its mountpoint as written, so give it an
+  absolute path.
 - Root is needed to create a mapping, a loop device or a mount, and to
   write a block device. `info`, `keyslots`, `testkey`, the keyslot and token
   edits, and `header` work on a file you own without root.
 - New passphrases are 8 to 512 bytes; an existing one may be 1 byte to 8 MiB.
   Without a terminal, use `--key-file`; see [key input](#key-input), below.
 - Options take `--name value` or `--name=value`, before or after the
-  positional arguments. An unknown option is refused rather than read as a
-  path. `close`, `unmount`, `info`, `keyslots`, the `token` verbs that take
-  only a device and an id, and `header show` and `header secondary` take
+  positional arguments. A verb that uses the shared option parser refuses an
+  unknown option rather than read it as a path. `close`, `unmount`, `info`, `keyslots`, every `token` verb but
+  `export` and `import`, and `header show` and `header secondary` take
   positional arguments only and do no option parsing; `mount` and every other
-  verb use the shared option parser.
+  verb use the shared option parser. `mount` and `wipe` refuse a surplus
+  positional argument; every other verb ignores it, and the verbs that do no
+  option parsing also ignore an option given after their required arguments.
 - The exit status is 0 on success and, on failure, one of the codes in
   [Exit status](#exit-status).
 - The destructive commands, `wipe`, `header restore` and `create` on a block
@@ -60,7 +64,7 @@ one table; the other command documents link here.
 | Status | Meaning | Errors that give it |
 |---|---|---|
 | 0 | Success | |
-| 1 | Wrong parameters, or any failure not listed below | Usage errors (bad, missing or unknown arguments, which also print the command's usage), a canceled confirmation (`wipe`, `header restore`, block-device `create`), invalid KDF options, and every error with no row of its own |
+| 1 | Wrong parameters, or any failure not listed below | Usage errors (bad, missing or unknown arguments, printed on stderr as `usage: <command>: <detail>`; a command's usage is also printed on stdout only for a missing or wrong argument count of `create`, `open`, `close`, `info`, `mount`, `unmount` or `wipe` (a file `create` with no size prints an `Error:` line and a one-line usage there), and for a `mount` whose `--type` or `-t` is given empty or whose `--type` and `-t` name different types; every other option error, including an unknown option or an option with no value, prints no usage), a canceled confirmation (`wipe`, `header restore`, block-device `create`), invalid KDF options, and every error with no row of its own |
 | 2 | No permission, or a bad passphrase | `ErrWrongKey`, `ErrInvalidCredential`, `ErrPermissionDenied`, and a new passphrase whose confirmation did not match |
 | 3 | Out of memory | `ErrProtectedMemory`: locked memory could not be obtained |
 | 4 | Wrong device | `ErrDeviceNotFound`, `ErrNotLUKS2`, `ErrInvalidHeader` |
@@ -69,7 +73,9 @@ one table; the other command documents link here.
 An error is matched through whatever wraps it, and the first row that matches
 wins, in the order 2, 3, 4, 5. `dmcrypt.ErrStillLive` and `dmcrypt.ErrNotActive`
 have no row and exit 1. Running `luks2` with no command, or with an
-unknown command or group verb, prints the usage and exits 1. The table is
+unknown command, prints the usage and exits 1; a group such as `header`,
+`token` or `recovery` given no verb or an unknown verb prints the group's
+usage and exits 1. The table is
 `exitTable` in `internal/cli/exit.go`, and `exitCode` applies it.
 
 `SIGINT` and `SIGTERM` cancel the running command (`cmd/luks2/main.go` runs it
@@ -98,13 +104,15 @@ than the Go API and this process. See [api.md](api.md).
 
 ```
 luks2 create [--key-file <path>] [KDF options] [keyslot cipher options]
-             [--batch-mode | --yes] [--force]
+             [--batch-mode | --yes] [--force] [--integrity <type>]
              <path> [size] [filesystem]
 ```
 
 A block device is formatted in place; a path that does not exist yet is a new
-file volume. A relative path is resolved against the working directory. A path
-under `/dev/` (other than `/dev/shm/`) that is not a block device is refused.
+file volume. A relative path is resolved against the working directory. Any
+other path that exists is refused (`file already exists`), and a path under
+`/dev/` (other than `/dev/shm/`) that does not exist is refused
+(`no such block device`).
 
 ### Block device
 
@@ -137,7 +145,9 @@ sudo luks2 create /srv/data.luks 500M xfs
 
 `size` is required: a positive whole number with an optional `K`, `M`, `G` or
 `T` suffix (powers of 1024, either case); no suffix means bytes. Anything else
-(`1.5G`, `10x`, an overflowing value) is refused. `filesystem` is
+(`1.5G`, `10x`, an overflowing value) is refused. The header takes the first
+16 MiB, so a file or device of 16 MiB or less is refused, and the filesystem
+needs its own minimum on top. `filesystem` is
 `ext4` (default), `xfs` or `vfat`. `zfs` needs a pool name and is not offered.
 
 Steps, in order:
@@ -156,16 +166,20 @@ If reading the passphrase or formatting fails, the file is deleted (only if it
 is still the file this run created) and the command exits with the failure's
 status.
 
-If step 5 or 6 fails, the command prints the error on stderr, detaches the
-loop device from step 5 (after a failed step 6), keeps the formatted container
-with the commands to finish by hand, and exits with the failure's status. A failed step 6 normally
+If step 5 or 6 fails, the command prints the error on stderr, keeps the
+formatted container and exits with the failure's status. After a failed step 5
+it prints the `losetup -f --show` command that attaches the file by hand. After
+a failed step 6 it detaches the loop device from step 5, and prints a
+`losetup -d` command only when that detach fails. A failed step 6 normally
 leaves no mapping, but if the error says the mapping may still be live, close
 `luks-auto` yourself. The name is always `luks-auto`, so creating a second file
 volume while one is open stops here.
 
-If step 7 fails, the command tries to close the mapping and detach the loop
-device, keeps the container file and exits with the failure's status. If either cleanup step fails it
-says so and prints the `luks2 close` or `losetup -d` command to finish. Whatever
+If step 7 fails, the command tries to close the mapping and then detach the
+loop device, keeps the container file and exits with the failure's status. If
+the close fails, it says so, prints the `luks2 close` command and leaves the
+loop device attached: after closing, detach it yourself with `losetup -d`. If
+only the detach fails, it says so and prints the `losetup -d` command. Whatever
 mkfs wrote may be partial.
 
 ### Authenticated volumes
@@ -173,7 +187,8 @@ mkfs wrote may be partial.
 `--integrity <type>` formats an authenticated segment as cryptsetup's
 `luksFormat --integrity` does: dm-integrity under dm-crypt, with the data
 area written once with zeros so every sector carries a valid tag. `<type>` is
-`hmac-sha256` or `hmac-sha512` (cryptsetup's spelling); the cipher is
+`hmac-sha256` or `hmac-sha512` (cryptsetup's spelling; `hmac(sha256)` and
+`hmac(sha512)` are accepted too); the cipher is
 `aes-xts-plain64`. It needs a block device: a file volume with `--integrity`
 exits 1 before the file is made. The zero pass covers the whole device, so
 `create` takes as long as writing it. cryptsetup opens the result, and
@@ -210,9 +225,11 @@ option that does not apply to the chosen KDF, an empty value, a value that is
 not a whole number above zero, and `--pbkdf argon2id` or `argon2i` in FIPS mode
 (`ErrFIPSNotApproved`) all exit 1. The Argon2 cost bounds (memory under 65536,
 and the time and thread limits) are part of the same pre-prompt check
-(`KDFParams.Validate`), so they fail before the prompt too. The PBKDF2 bounds (a
-count under the hash's floor, `--iter-time` over 600000) are the library's and
-are only enforced when the keyslot is written, after the prompt.
+(`KDFParams.Validate`), so they fail before the prompt too, and so do the PBKDF2
+bounds that hold for every keyslot: a count under 1000 or over 100000000, and
+`--iter-time` over 600000. A count from 1000 up to the hash's floor is only
+refused when the keyslot is written, after the prompt, because a recovery key
+may use it.
 
 Defaults without options: AES-XTS with a 512-bit key, 512-byte sectors,
 Argon2id at time 4, 1 GiB, 4 threads. The output names the KDF used. See
@@ -238,7 +255,7 @@ Named as cryptsetup names them. Also accepted by
 | Option | Meaning |
 |---|---|
 | `--keyslot-cipher <spec>` | Cipher of the new keyslot's area: `aes-xts-plain64` (default), `aes-xts-plain`, `aes-cbc-essiv:sha256`, `aes-cbc-plain64` or `aes-cbc-plain` |
-| `--keyslot-key-size <bits>` | Key size of that area. Default: the volume key's size for XTS (512 at the default), 256 for CBC |
+| `--keyslot-key-size <bits>` | Key size of that area. Default: the volume key's size for XTS (512 at the default; with `--integrity`, 512 whatever the volume key's size, as cryptsetup's `luksFormat --integrity` writes), 256 for CBC |
 
 A spec outside the list, an empty value, or a key size that is not a whole
 number of bytes above zero exits 1 before the passphrase prompt and before any
@@ -261,7 +278,7 @@ device or a loop device; for a file, attach one first with
 `losetup -f --show <file>`. Every keyslot is tried; there is no slot option.
 
 `<name>` starts with a letter or digit, continues with letters, digits and
-`_ . + -`, and is at most 127 bytes.
+`_ . + -`, and is at most 127 bytes (123 for a volume made with `--integrity`).
 
 ```bash
 sudo luks2 open /dev/sdb1 backup
@@ -280,11 +297,11 @@ that needs a seccomp profile allowing the keyring syscalls; see
 | `master key verification failed` | A keyslot was tried and the key did not match, or the passphrase opens only an unbound keyslot. Usually a wrong passphrase, but damaged key material looks the same. |
 | `no valid keyslots` | Nothing in the header can be tried. No passphrase will help. |
 | `mandatory requirement` | The header declares a feature this tool does not implement, such as `online-reencrypt-v2` from an interrupted `cryptsetup reencrypt`. Finish it with `cryptsetup reencrypt --resume-only <device>`. |
-| `segment layout cannot be activated` | The header has more than one segment. |
-| `not a block device` | `<device>` is a file; attach a loop device first. |
+| `select the segment to activate` | The header has more than one segment, or no crypt segment. |
+| `identify the device to map` | `<device>` is a file; attach a loop device first. |
 | `invalid keyslot`, `invalid LUKS header` | The header or a keyslot is malformed. The passphrase may be correct. |
 | `mapping is already active` | `<name>` is in use; close it or pick another. |
-| `kernel keyring` | The keyring syscalls are blocked or unsupported. |
+| `could not resolve the session keyring`, `could not search the session keyring`, `could not add the volume key to the session keyring` | The keyring syscalls are blocked or unsupported, or the key quota is exhausted; the text before `could not` names which. The message ends with the remedy. |
 | `may still be live` | The open failed and its cleanup did not finish; run `luks2 close <name>`. |
 
 ## close
@@ -342,9 +359,9 @@ luks2 unmount <mountpoint>
 ```
 
 Unmounts `<mountpoint>` with no flags. It refuses a path that `/proc/mounts`
-does not list as a mount point. If the kernel says the mount is busy, find the
-holder with `fuser -mv <mountpoint>`; the command suggests `umount -l` as a
-last resort.
+does not list as a mount point (`Not mounted: <mountpoint>`, exit 1). If the
+kernel says the mount is busy, the command fails with `unmount syscall
+failed`; find the holder with `fuser -mv <mountpoint>`.
 
 ```bash
 sudo luks2 unmount /mnt/backup
@@ -357,12 +374,11 @@ sudo luks2 close backup
 luks2 info <device>
 ```
 
-Prints a summary from the primary header. Works on a block device, a loop
+Prints a summary from the current header: of the two copies, the valid one with the higher sequence id, as cryptsetup chooses. Works on a block device, a loop
 device or a container file.
 
 ```
 $ luks2 info /srv/data.luks
-
 LUKS2 Volume Manager
 Pure Go LUKS2 Implementation
 Volume Information: /srv/data.luks
@@ -382,14 +398,14 @@ Keyslot Details:
 Volume is valid and accessible
 ```
 
-"Valid" means the primary header parsed; it says nothing about whether a
+"Valid" means a header copy parsed; it says nothing about whether a
 passphrase opens the volume. Use [testkey](../keyslots/cli.md#testkey) for
 that, and [keyslots](../keyslots/cli.md#keyslots) for KDF details.
 
 If the header holds keyslot or token entries written as JSON `null`, they are
 listed on stderr: they are ignored, and the next header write removes them.
 
-If the primary header cannot be read, the exit status is the error's own (4 for
+If neither header copy can be read, the exit status is the error's own (4 for
 a missing device or one that is not LUKS2). To ask only "is this LUKS", use
 [isluks](../header/cli.md#isluks).
 
@@ -440,8 +456,8 @@ Every other byte is content, spaces and NUL included.
 A credential that opens an existing keyslot may be 1 byte to 8 MiB, as with
 cryptsetup, so a 4 KiB key file or a short legacy passphrase works. A new
 passphrase (`create`, and the new credential of `addkey` and `changekey`) must
-be 8 to 512 bytes. A key file over 8 MiB is refused while it is read, with
-`key file is too large`.
+be 8 to 512 bytes. A key file, or a piped line, over 8 MiB is refused while it
+is read, with `key material is too large`.
 
 ### Confirmation
 
@@ -459,7 +475,7 @@ set -eu
 KEY=/etc/luks/backup.key   # mode 0400, root-owned
 
 luks2 open --key-file "$KEY" /dev/sdb1 backup
-trap 'luks2 unmount /mnt/backup; luks2 close backup' EXIT
+trap 'luks2 unmount /mnt/backup || :; luks2 close backup' EXIT
 luks2 mount backup /mnt/backup
 rsync -a --delete /srv/ /mnt/backup/srv/
 ```
@@ -474,10 +490,10 @@ sudo luks2 create /srv/secret.luks 1G          # opens as luks-auto, runs mkfs.e
 sudo luks2 mount luks-auto /mnt/secret
 sudo luks2 unmount /mnt/secret
 sudo luks2 close luks-auto
-sudo losetup -d /dev/loop0                      # the loop device create attached
+sudo losetup -d "$(sudo losetup -n -O NAME -j /srv/secret.luks)"   # the loop device create attached
 
 # Later
-sudo losetup -f --show /srv/secret.luks         # prints e.g. /dev/loop0
-sudo luks2 open /dev/loop0 secret
+dev=$(sudo losetup -f --show /srv/secret.luks)  # the device attach chose
+sudo luks2 open "$dev" secret
 sudo luks2 mount secret /mnt/secret
 ```

@@ -10,11 +10,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jeremyhahn/go-luks2/internal/dm"
+	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/pkg/filesystem"
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
@@ -93,20 +96,40 @@ func TestMountUnmount(t *testing.T) {
 func TestMountErrors(t *testing.T) {
 	requireRoot(t)
 
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "target")
+	if err := os.Mkdir(existing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
 	tests := []struct {
-		name string
-		opts harness.MountOptions
+		name  string
+		p     filesystem.MountParams
+		kind  error
+		cause error
 	}{
-		{"nonexistent-device", harness.MountOptions{Device: "nonexistent", MountPoint: "/tmp/test", FSType: "ext4"}},
-		{"invalid-mountpoint", harness.MountOptions{Device: "test", MountPoint: "/nonexistent/path/that/does/not/exist", FSType: "ext4"}},
+		// mount(2) itself refuses a source that does not exist.
+		{"missing-source", filesystem.MountParams{Source: filepath.Join(dir, "no-such-device"), Target: existing, Type: filesystem.Ext4}, errs.ErrIO, syscall.ENOENT},
+		// Mount refuses a missing mount point before it calls mount(2).
+		{"missing-target", filesystem.MountParams{Source: filepath.Join(dir, "no-such-device"), Target: filepath.Join(dir, "no-such-target"), Type: filesystem.Ext4}, filesystem.ErrInvalidArgument, os.ErrNotExist},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := harness.Mount(tt.opts)
+			err := filesystem.Mount(t.Context(), tt.p)
 			if err == nil {
-				harness.Unmount(tt.opts.MountPoint, 0)
-				t.Fatal("Expected error, got nil")
+				_ = filesystem.Unmount(t.Context(), tt.p.Target, 0)
+				t.Fatal("Mount succeeded, want an error")
+			}
+			var e *filesystem.Error
+			if !errors.As(err, &e) {
+				t.Fatalf("Mount = %v (%T), want a *filesystem.Error", err, err)
+			}
+			if e.Kind != tt.kind {
+				t.Errorf("Mount error kind = %v, want %v (error: %v)", e.Kind, tt.kind, err)
+			}
+			if !errors.Is(err, tt.cause) {
+				t.Errorf("Mount = %v, want its cause to be %v", err, tt.cause)
 			}
 		})
 	}
@@ -203,6 +226,84 @@ func mountedType(t *testing.T, mountPoint string) string {
 		}
 	}
 	return ""
+}
+
+// mountOptions returns the per-mount options of mountPoint: field 6 of its /proc/self/mountinfo line.
+func mountOptions(t *testing.T, mountPoint string) []string {
+	t.Helper()
+	data, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 6 && unescapeMountField(fields[4]) == mountPoint {
+			return strings.Split(fields[5], ",")
+		}
+	}
+	t.Fatalf("%s is not in /proc/self/mountinfo", mountPoint)
+	return nil
+}
+
+// TestMountReadOnly: MS_RDONLY reaches the kernel, which then refuses a write.
+func TestMountReadOnly(t *testing.T) {
+	requireRoot(t)
+
+	volumePath := filepath.Join(t.TempDir(), "readonly.img")
+	if err := os.WriteFile(volumePath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(volumePath, 64<<20); err != nil {
+		t.Fatal(err)
+	}
+	passphrase := []byte("mount-read-only")
+	if err := formatForTest(volumePath, passphrase); err != nil {
+		t.Fatalf("Format: %v", err)
+	}
+	loopDev, err := harness.SetupLoopDevice(volumePath)
+	if err != nil {
+		t.Fatalf("SetupLoopDevice: %v", err)
+	}
+	defer func() {
+		if err := harness.DetachLoopDevice(loopDev); err != nil {
+			t.Errorf("DetachLoopDevice: %v", err)
+		}
+	}()
+
+	volumeName := runVolume(t, "mount-readonly")
+	defer releaseVolume(t, volumeName)
+	if err := Unlock(loopDev, passphrase, volumeName); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	if err := harness.MakeFilesystem(volumeName, "ext4", ""); err != nil {
+		t.Fatalf("MakeFilesystem: %v", err)
+	}
+	source, err := GetMappedDevicePath(volumeName)
+	if err != nil {
+		t.Fatalf("GetMappedDevicePath: %v", err)
+	}
+
+	mountPoint := t.TempDir()
+	if err := filesystem.Mount(t.Context(), filesystem.MountParams{
+		Source: source,
+		Target: mountPoint,
+		Type:   filesystem.Ext4,
+		Flags:  syscall.MS_RDONLY,
+	}); err != nil {
+		t.Fatalf("Mount: %v", err)
+	}
+	defer func() {
+		if err := harness.Unmount(mountPoint, 0); err != nil {
+			t.Errorf("Unmount: %v", err)
+		}
+	}()
+
+	if options := mountOptions(t, mountPoint); !slices.Contains(options, "ro") {
+		t.Errorf("the kernel holds options %q for a read-only mount, want ro", options)
+	}
+	if err := os.WriteFile(filepath.Join(mountPoint, "file"), nil, 0o600); !errors.Is(err, syscall.EROFS) {
+		t.Errorf("creating a file on a read-only mount = %v, want EROFS", err)
+	}
 }
 
 // TestIsMappingMountedSeesAMountedMapping: IsMappingMounted resolves the mapping itself.

@@ -278,6 +278,64 @@ func TestWipeRefusesADeviceInUse(t *testing.T) {
 	}
 }
 
+// TestWipeRefusesAMountedDevice: a mounted filesystem holds its block device
+// exclusively, so Erase and Sanitize of that device are refused with
+// ErrDeviceInUse and not one byte of it changes.
+func TestWipeRefusesAMountedDevice(t *testing.T) {
+	requireRoot(t)
+
+	image := filepath.Join(t.TempDir(), "mounted.img")
+	if err := os.WriteFile(image, make([]byte, 32<<20), 0o600); err != nil {
+		t.Fatalf("writing the image: %v", err)
+	}
+	loop, err := harness.SetupLoopDevice(image)
+	if err != nil {
+		t.Fatalf("SetupLoopDevice: %v", err)
+	}
+	t.Cleanup(func() { _ = harness.DetachLoopDevice(loop) })
+
+	if out, err := exec.Command("mkfs.ext4", "-q", "-F", loop).CombinedOutput(); err != nil { // #nosec G204 -- the loop device this test attached
+		t.Fatalf("mkfs.ext4: %v: %s", err, out)
+	}
+	dir := t.TempDir()
+	if err := unix.Mount(loop, dir, "ext4", unix.MS_RDONLY, ""); err != nil {
+		t.Fatalf("mount: %v", err)
+	}
+	// Registered after the detach, so it runs before it.
+	t.Cleanup(func() { _ = unix.Unmount(dir, 0) })
+
+	unix.Sync()
+	before, err := os.ReadFile(image) // #nosec G304 -- under t.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for what, err := range map[string]error{
+		"Erase": func() error {
+			v, err := luks2.Open(context.Background(), loop)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = v.Close() }()
+			return v.Erase(context.Background())
+		}(),
+		"Sanitize": wipe.Sanitize(context.Background(), loop, wipe.Params{Patterns: []wipe.Pattern{wipe.Zeros}}),
+	} {
+		if !errors.Is(err, luks2.ErrDeviceInUse) {
+			t.Errorf("%s of a mounted device = %v, want ErrDeviceInUse", what, err)
+		}
+	}
+
+	unix.Sync()
+	after, err := os.ReadFile(image) // #nosec G304 -- under t.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("a refused wipe changed the mounted device")
+	}
+}
+
 func lockFileFor(t *testing.T, path string) string {
 	t.Helper()
 	var st unix.Stat_t

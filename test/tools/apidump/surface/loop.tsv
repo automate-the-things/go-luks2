@@ -1,17 +1,41 @@
 alias	Error	errors.go
+aliasof	Error = github.com/jeremyhahn/go-luks2/internal/errs.Error	errors.go
 const	Deferred	detach.go
 const	Released	detach.go
+constval	Deferred DetachState = 1	detach.go
+constval	Released DetachState = 0	detach.go
+field	Error.Detail string	errors.go
+field	Error.Err error	errors.go
+field	Error.Kind error	errors.go
+field	Error.Op string	errors.go
+field	Error.Path string	errors.go
 func	Attach	loop.go
 func	Find	find.go
 func	Lookup	find.go
 method	Device.BackingFile	loop.go
 method	Device.Detach	detach.go
 method	Device.Path	loop.go
+opaque	Device	loop.go
+opaque	Error	errors.go
+sig	(*Device).BackingFile func() string	loop.go
+sig	(*Device).Detach func(context.Context) (DetachState, error)	detach.go
+sig	(*Device).Path func() string	loop.go
+sig	(*Error).Error func() string	errors.go
+sig	(*Error).Unwrap func() []error	errors.go
+sig	Attach func(context.Context, string) (*Device, error)	loop.go
+sig	Find func(context.Context, string) (*Device, error)	find.go
+sig	Lookup func(context.Context, string) (*Device, error)	find.go
 type	DetachState	detach.go
 type	Device	loop.go
 type	Error	errors.go
+underlying	DetachState int	detach.go
 var	ErrDetachIncomplete	errors.go
 var	ErrDeviceReassigned	errors.go
 var	ErrNodeAbsent	errors.go
 var	ErrNotFound	errors.go
 var	ErrPermissionDenied	errors.go
+vartype	ErrDetachIncomplete error	errors.go
+vartype	ErrDeviceReassigned error	errors.go
+vartype	ErrNodeAbsent error	errors.go
+vartype	ErrNotFound error	errors.go
+vartype	ErrPermissionDenied error	errors.go
