@@ -129,8 +129,8 @@ func volumeErrorShapeCalls() map[string]errorShapeCall {
 		"WithTarget": {func(v *Volume, ctx context.Context) error {
 			return v.WithTarget(ctx, &Key{}, func(string, *Target) error { return nil })
 		}, ErrInvalidHeader, context.Canceled},
-		"Erase":               {func(v *Volume, ctx context.Context) error { return v.Erase(ctx) }, nil, context.Canceled},
-		"Format":              {func(v *Volume, ctx context.Context) error { return v.Format(ctx, nil, FormatParams{}) }, nil, ErrProtectedMemory},
+		"Erase":  {func(v *Volume, ctx context.Context) error { return v.Erase(ctx) }, nil, context.Canceled},
+		"Format": {func(v *Volume, ctx context.Context) error { return v.Format(ctx, nil, FormatParams{}) }, nil, ErrProtectedMemory},
 		"MigrateToFIPS": {func(v *Volume, ctx context.Context) error {
 			_, err := v.MigrateToFIPS(ctx, nil, MigrateParams{})
 			return err
