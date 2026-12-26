@@ -12,6 +12,7 @@
 // module's package tests also run where there is none: the integration image
 // excludes .git/ and runs `go test -tags=integration ./...`. Run it through
 // `make releasability`, which `make ci` and the CI workflow both call.
+// The gate reads releasability-exempt.txt at the root of the checkout it scans, so that file stays there.
 //
 // Exit status: 0 the tree has no finding -- publishable; the strip-at-publish
 // files it lists (labstrings.DefaultStripAtPublish) are excluded from every
