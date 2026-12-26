@@ -126,6 +126,9 @@ func volumeErrorShapeCalls() map[string]errorShapeCall {
 		"UnlockWithVolumeKey": {func(v *Volume, ctx context.Context) error { _, err := v.UnlockWithVolumeKey(ctx, nil); return err }, ErrInvalidCredential, ErrInvalidCredential},
 		"UnlockWithProvider":  {func(v *Volume, ctx context.Context) error { _, err := v.UnlockWithProvider(ctx, nil); return err }, ErrInvalidArgument, ErrInvalidArgument},
 		"Target":              {func(v *Volume, ctx context.Context) error { _, err := v.Target(ctx, &Key{}); return err }, ErrInvalidHeader, context.Canceled},
+		"WithTarget": {func(v *Volume, ctx context.Context) error {
+			return v.WithTarget(ctx, &Key{}, func(string, *Target) error { return nil })
+		}, ErrInvalidHeader, context.Canceled},
 		"Erase":               {func(v *Volume, ctx context.Context) error { return v.Erase(ctx) }, nil, context.Canceled},
 		"Format":              {func(v *Volume, ctx context.Context) error { return v.Format(ctx, nil, FormatParams{}) }, nil, ErrProtectedMemory},
 		"MigrateToFIPS": {func(v *Volume, ctx context.Context) error {

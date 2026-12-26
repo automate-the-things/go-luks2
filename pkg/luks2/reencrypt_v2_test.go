@@ -386,6 +386,8 @@ func TestReencryptResilienceCrashResume(t *testing.T) {
 		// only a crash before the data write is resumable.
 		ReencryptResilienceNone: {"write the hot zone data"},
 	}
+	// The cap is package-wide, so it is set once, outside the parallel runs.
+	rotCapZone(t, 2*512)
 	for res, list := range ops {
 		for _, zone := range []struct {
 			name string
@@ -393,7 +395,8 @@ func TestReencryptResilienceCrashResume(t *testing.T) {
 		}{{"first", 0}, {"middle", reencTestZones / 2}, {"last", reencTestZones}} {
 			for _, op := range list {
 				t.Run(res+"/"+zone.name+"/"+op, func(t *testing.T) {
-					f := rotFixture(t, 512)
+					t.Parallel()
+					f := newReencFixture(t, 512)
 					v := rotOpen(t, f.path, crashSys(op, zone.n))
 					_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: res, Keyslots: rotSlot0(t)})
 					if !errors.Is(err, errReencTestCrash) {

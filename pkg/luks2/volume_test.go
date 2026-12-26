@@ -216,6 +216,9 @@ func volumeMethodCalls(t *testing.T) []struct {
 			_, err := v.Target(ctx, nil)
 			return err
 		}},
+		{"WithTarget", false, func(ctx context.Context, v *Volume) error {
+			return v.WithTarget(ctx, nil, func(string, *Target) error { return nil })
+		}},
 		{"Reencrypt", true, func(ctx context.Context, v *Volume) error {
 			_, err := v.Reencrypt(ctx, nil, ReencryptParams{})
 			return err

@@ -346,6 +346,7 @@ func TestReencryptCrashResume(t *testing.T) {
 		for name, zone := range zones {
 			for _, op := range ops {
 				t.Run(name+"/"+op, func(t *testing.T) {
+					t.Parallel()
 					f := newReencFixture(t, ss)
 					if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
 						t.Fatalf("start: %v", err)
