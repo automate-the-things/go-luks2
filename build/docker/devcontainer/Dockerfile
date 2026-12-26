@@ -41,12 +41,16 @@ ENV GOWORK=off \
 WORKDIR /workspace
 
 # Fill the module cache at build time; private-module credentials and the build proxy arrive as optional BuildKit secrets, never ARG or ENV. GOSUMDB is never changed.
+# `go mod download` leaves out modules only a dependency's tests need; the second download takes every module go.sum has a source hash for, and go list the version record of every module in the graph, so `make licence-check` runs offline.
 COPY go.mod go.sum ./
 RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     set -eu; \
     if [ -f /run/secrets/gomodauth ]; then set -a; . /run/secrets/gomodauth; set +a; fi; \
     if [ -s /run/secrets/goproxy ]; then GOPROXY="$(cat /run/secrets/goproxy)"; export GOPROXY; fi; \
     go mod download; \
+    set --; while read -r m v _; do case "$v" in */go.mod) ;; *) set -- "$@" "$m@$v" ;; esac; done < go.sum; \
+    go mod download "$@"; \
+    go list -m -json all > /dev/null; \
     chmod -R a+rX "$(go env GOMODCACHE)"
 
 # ---- tools (build-only) ----
