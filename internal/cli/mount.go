@@ -136,7 +136,10 @@ func runUnmount(ctx context.Context, e *env, args []string) error {
 		_, _ = fmt.Fprint(e.stdout, unmountUsage)
 		return &UsageError{Command: "unmount", Detail: "want <mountpoint>"}
 	}
-	target := args[0]
+	target, err := absPath("unmount", args[0])
+	if err != nil {
+		return err
+	}
 
 	mounted, err := e.host.mounter.isMounted(ctx, target)
 	if err != nil {

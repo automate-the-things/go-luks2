@@ -33,10 +33,8 @@ other is a defect in whichever is behind.
 
 ## Rules for every command
 
-- A relative device or file path is resolved against the working directory
-  before it reaches the library, which takes absolute paths only. `unmount`
-  is the exception: it uses its mountpoint as written, so give it an
-  absolute path.
+- A relative device, file or mountpoint path is resolved against the working
+  directory before it reaches the library, which takes absolute paths only.
 - Root is needed to create a mapping, a loop device or a mount, and to
   write a block device. `info`, `keyslots`, `testkey`, the keyslot and token
   edits, and `header` work on a file you own without root.
@@ -358,7 +356,8 @@ types, is a usage error.
 luks2 unmount <mountpoint>
 ```
 
-Unmounts `<mountpoint>` with no flags. It refuses a path that `/proc/mounts`
+Unmounts `<mountpoint>` (made absolute first, as `mount` does) with no flags.
+It refuses a path that `/proc/mounts`
 does not list as a mount point (`Not mounted: <mountpoint>`, exit 1). If the
 kernel says the mount is busy, the command fails with `unmount syscall
 failed`; find the holder with `fuser -mv <mountpoint>`.
