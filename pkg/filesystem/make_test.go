@@ -279,6 +279,21 @@ func TestMakeZFSCreatesNoDatasetForTheRoot(t *testing.T) {
 	}
 }
 
+// TestMakeZFSSaysThePoolWasCreatedWhenTheDatasetFails: zpool create has
+// already written the device by then, and Make does not take the pool back.
+func TestMakeZFSSaysThePoolWasCreatedWhenTheDatasetFails(t *testing.T) {
+	fakeTools(t, map[string]fakeTool{"zpool": {}, "zfs": {stdout: "out of space", code: 1}})
+	err := makeZFS(context.Background(), "/dev/mapper/vol", MakeParams{ZFS: &ZFSParams{PoolName: "tank", DatasetName: "data"}})
+
+	var ce *CommandError
+	if !errors.As(err, &ce) || ce.Command != "zfs create" || ce.ExitCode != 1 || ce.Output != "out of space" {
+		t.Fatalf("makeZFS = %v, want a CommandError naming zfs create, its status and its output", err)
+	}
+	if want := `the pool "tank" was created on /dev/mapper/vol`; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not say %q", err, want)
+	}
+}
+
 // TestMakeZFSRefusesWhatItCannotCreate covers the refusals before any command
 // runs, and each command's failure afterwards -- a dataset that could not be
 // created is an error even though the pool was.
