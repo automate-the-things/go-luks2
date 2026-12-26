@@ -276,6 +276,10 @@ class P:
         return U  # success(), failure(), hashFiles(), ...: unknown
 
 
+class UnreadableValue(ValueError):
+    """A double-quoted value that unquote cannot read."""
+
+
 def unquote(s):
     s = s.strip()
     if len(s) >= 2 and s[0] == s[-1] == "'":
@@ -284,7 +288,7 @@ def unquote(s):
         try:
             return json.loads(s)
         except ValueError:
-            raise ValueError(f"the double-quoted value {s} has an escape or a quote the check cannot read") from None
+            raise UnreadableValue(f"the double-quoted value {s} has an escape or a quote the check cannot read") from None
     return s
 
 
@@ -1298,10 +1302,12 @@ for f in files:
         bad += yaml_check(f, yaml) if yaml else []
     except (OSError, UnicodeError) as e:
         bad.append(f"{f}: cannot be read ({e})")
-    except ValueError as e:  # unquote: this file fails, the others are still checked
+    except UnreadableValue as e:  # this file fails, the others are still checked
         bad.append(f"{f}: (s) cannot be checked: {e}")
 for b in bad:
-    print(f"::error::{b}")
+    # The runner decodes %25, %0D and %0A in a command's text, so `%` goes first.
+    text = b.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::error::{text}")
 if bad:
     print(f"{len(bad)} runner-label finding(s) in {len(files)} workflow file(s): a `release` job runs only on {ALLOWED}, never for a pull request (ruling 633); every other job runs on a standard GitHub-hosted image, or its runs-on line names a hardware or oversize reason (rulings 833, 999); codex and qwen run only in code-review.yml, with their own category (ruling 1007)")
     sys.exit(1)
