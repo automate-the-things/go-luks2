@@ -48,6 +48,8 @@ type fakeLive struct {
 	suspendErr error
 	reloadErr  error
 	restoreErr error
+	// openErr refuses the mapping when the run opens it.
+	openErr error
 	// checked records each target the checker was asked about, checkUUID
 	// the header UUID of the last; checkErr is what the checker returns.
 	checked   []reencryptlive.Target
@@ -83,6 +85,9 @@ func (f *fakeLive) install(t *testing.T) {
 	prev := reencryptlive.SetDriver(func(_ context.Context, name, _ string, l reencryptlive.Layout) (reencryptlive.Mapping, error) {
 		f.opened++
 		f.name, f.layout = name, l
+		if f.openErr != nil {
+			return nil, f.openErr
+		}
 		return f, nil
 	})
 	prevCheck := reencryptlive.SetChecker(func(_ context.Context, name, uuid string, tg reencryptlive.Target) error {

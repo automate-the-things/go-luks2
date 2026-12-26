@@ -682,7 +682,7 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 type ReencryptParams struct {
 	Cipher     string                  // "" keeps the segment's cipher
 	KeySize    int                     // bits; 0 keeps the size, or the new cipher's first
-	Resilience string                  // "" is checksum; journal; none
+	Resilience string                  // "" is journal; checksum; none
 	Keyslots   []ReencryptKeyslot      // every keyslot of the old key
 	Progress   func(ReencryptProgress) // after each hot zone; may be nil
 }
@@ -729,8 +729,10 @@ Journal is the default. A fresh checksum run is refused with
 `ErrUnsupported`: no write path this library uses guarantees that a block is
 written untorn across a power cut, and a sector torn inside an encryption
 sector matches no checksum, so the zone would be lost. A checksum run another
-tool started is still resumed; a block is read as new only where its checksum
-proves it, and the data size must be a whole number of checksum blocks.
+tool started is still resumed, unless it stopped inside a hot zone that has to
+be written again (below); a block is read as new only where its checksum
+proves it. A fresh checksum run needs data of a whole number of checksum
+blocks; a resumed one whose data ends inside a block moves to journal.
 
 All three cap the zone at 1 GiB and align it as below. Under none a crash
 before the data write is resumable from the last checkpoint. A crash between
@@ -769,7 +771,12 @@ data write leaves the mapping suspended; `ResumeReencrypt` with the same
 `Mapping` validates the recorded progress first (an out-of-range or
 misaligned boundary is `ErrInvalidHeader`), discards only a pending table
 the rotation itself loaded, recovers the zone, and reloads and resumes the
-mapping. The sole-holder check is a snapshot: the kernel gives no exclusive
+mapping. A refusal comes before the first suspend and before either header
+copy or the data is written. Before the init header and before the first
+suspend the run loads two zero-filled keys into a private kernel keyring, so
+a keyring that refuses them stops the run there. A table that does not load
+while no data was written since the suspend is given up: the mapping runs
+again on the table it had. The sole-holder check is a snapshot: the kernel gives no exclusive
 claim on a device a dm table already holds, so a holder that opens the
 device after the check is not excluded.
 
@@ -858,25 +865,39 @@ next zone write, at a checkpoint with no hot zone, such a run is moved to
 journal resilience: the reencrypt keyslot is rewritten over the same area
 (`header.ReencryptWithResilience`) and the verification digest recreated
 over it, as cryptsetup does when a resume changes the resilience. A hot zone
-found on resume is still recovered from its checksums first; that recovery
-write is cryptsetup's own, and a second area would be needed to protect it,
-since a journal written there would overwrite the stored checksums.
+found on resume is read against its checksums first. When it already holds
+the new ciphertext throughout, nothing is written to it and the run goes on.
+When it has to be written, a crash in that write could tear an encryption
+sector, which matches no checksum, and a journal cannot protect it: the
+keyslot area holds the checksums, the only recovery data there is. So on a
+device without a large enough atomic write unit the resume is `ErrUnsupported`
+and both header copies and the data stay as they are; `cryptsetup reencrypt
+--resume-only` can finish such a run. Where writes cannot tear, a second crash
+during the recovery write is recovered like the first.
 
 **Checkpoint size.** Start and resume encode the largest checkpoint the run
 can still write (a hot zone between a done and an old part, past the data
 already done) and refuse a run whose header JSON area cannot hold it, before
-the init header or any suspension. The hot-zone header is encoded before the
+the init header or any suspension. Each number in it is counted at the
+widest the run can reach, since a later checkpoint can have a digit more than
+the largest-looking one. The hot-zone header is encoded before the
 run marks the mapping touched, so an encode failure reloads the old table.
 A completed fixed-length segment shorter than the data is `ErrInvalidHeader`.
 Recorded progress is validated before a stale header copy is repaired.
 
 **Pending tables.** A recovery discards a pending table only on a mapping
-the run left suspended, when every target carries the run's keyring key
-reference (`:<size>:logon:` and the description of the mapping UUID plus
-`-new` or `-old`) and the table splits at the boundary the header records.
-Each reload re-reads the pending table by name right before its resume: a
-table another manager loaded, a cleared slot or a renamed mapping is
-`ErrBusy`/`ErrDeviceChanged`, and the mapping stays suspended.
+the run left suspended, when every target carries exactly the run's keyring
+key reference (`:<size>:logon:<description>`: the key's size in bytes, the
+key type, and the mapping UUID plus `-new` or `-old`) and the table splits at
+the boundary the header records. It does so at the first suspend, after every
+other check. The kernel replaces a pending table without notice and resumes
+whichever is pending, so each reload checks around both calls: a table that
+is pending before the load is refused, the pending table is read again right
+before the resume, and the live table right after it. A table another manager
+loaded, a cleared slot or a renamed mapping is `ErrBusy`/`ErrDeviceChanged`,
+and the mapping stays, or is again, suspended. No kernel lock spans the calls:
+another manager's table loaded between the check and the load is lost, and one
+loaded between the last read and the resume is live until the check after it.
 
 **Finish** (`reencrypt_teardown_ok`). The final header holds the single new
 segment, the new digest bound to it, and no backup segments, reencrypt

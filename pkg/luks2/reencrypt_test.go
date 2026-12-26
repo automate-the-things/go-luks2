@@ -511,6 +511,10 @@ func TestReencryptRecoverZoneBoundsTheHotzone(t *testing.T) {
 			header.ReencryptRange{Offset: 1<<20 - block, Length: 2 * block}},
 		{"journal end past the data area", header.ReencryptResilienceJournal, 1 << 20,
 			header.ReencryptRange{Offset: 1<<20 - block, Length: 2 * block}},
+		{"past the journal", header.ReencryptResilienceJournal, 1 << 20,
+			header.ReencryptRange{Offset: 0, Length: areaSize + block}},
+		{"not whole checksum blocks", header.ReencryptResilienceChecksum, 1 << 20,
+			header.ReencryptRange{Offset: 0, Length: block + block/2}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -8,7 +8,9 @@ package interop_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,6 +85,14 @@ func reencryptPass(t *testing.T) enclave.ByteAccess {
 // resumeOurs continues a reencryption on device with this library.
 func resumeOurs(t *testing.T, device string) {
 	t.Helper()
+	if err := tryResumeOurs(t, device); err != nil {
+		t.Fatalf("ResumeReencrypt: %v", err)
+	}
+}
+
+// tryResumeOurs is resumeOurs that returns the resume's refusal.
+func tryResumeOurs(t *testing.T, device string) error {
+	t.Helper()
 	ctx := context.Background()
 	v, err := luks2.Open(ctx, device)
 	if err != nil {
@@ -94,12 +104,28 @@ func resumeOurs(t *testing.T, device string) {
 		Progress: func(p luks2.ReencryptProgress) { last = p },
 	})
 	if err != nil {
-		t.Fatalf("ResumeReencrypt: %v", err)
+		return err
 	}
 	key.Destroy()
 	if last.Total == 0 || last.Done != last.Total {
 		t.Fatalf("the last progress report is %+v, want done at the total", last)
 	}
+	return nil
+}
+
+// deviceSum hashes everything on device.
+func deviceSum(t *testing.T, device string) [sha256.Size]byte {
+	t.Helper()
+	f, err := os.Open(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		t.Fatalf("reading %s: %v", device, err)
+	}
+	return [sha256.Size]byte(h.Sum(nil))
 }
 
 // TestInteropResumeCryptsetupInitOnly: cryptsetup writes the reencryption
@@ -118,7 +144,9 @@ func TestInteropResumeCryptsetupInitOnly(t *testing.T) {
 
 // TestInteropResumeInterruptedCryptsetup: cryptsetup is killed in the middle
 // of its run, as by a crash, leaving its last checkpoint and possibly a hot
-// zone; this library recovers the zone and resumes from there.
+// zone. Between zones this library resumes from there. A hot zone it would
+// have to write again it refuses, since a checksum zone torn in that write
+// cannot be recovered: the volume stays as it is and cryptsetup finishes it.
 func TestInteropResumeInterruptedCryptsetup(t *testing.T) {
 	loopDev, plaintext := reencryptVolume(t, "reenc-interrupted", 256)
 	args := append([]string{"reencrypt", "--init-only", "--batch-mode"}, reencryptKDF...)
@@ -147,8 +175,20 @@ func TestInteropResumeInterruptedCryptsetup(t *testing.T) {
 	if !inReencryption(t, loopDev) {
 		t.Fatalf("cryptsetup finished before the interrupt; the test would measure nothing\n%s", out.String())
 	}
-	resumeOurs(t, loopDev)
-	assertCryptsetupReads(t, loopDev, plaintext, "reenc-interrupted-read", "cryptsetup, after this library resumed its interrupted run")
+	before := deviceSum(t, loopDev)
+	who := "cryptsetup, after this library resumed its interrupted run"
+	if err := tryResumeOurs(t, loopDev); err != nil {
+		// The kill landed inside a hot zone whose recovery write could tear.
+		if !errors.Is(err, luks2.ErrUnsupported) || !strings.Contains(err.Error(), "inside the hot zone") {
+			t.Fatalf("ResumeReencrypt: %v", err)
+		}
+		if deviceSum(t, loopDev) != before {
+			t.Fatal("the refused resume changed the volume")
+		}
+		cryptsetupWithPassphrase(t, "reencrypt", "--resume-only", "--batch-mode", loopDev)
+		who = "cryptsetup, after it finished the run this library refused"
+	}
+	assertCryptsetupReads(t, loopDev, plaintext, "reenc-interrupted-read", who)
 }
 
 // TestInteropCryptsetupResumesOurs: this library's rotation is canceled part
