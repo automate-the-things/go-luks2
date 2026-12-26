@@ -1745,7 +1745,7 @@ ci-trim-caches: ## Keep this repository's CI cache volumes under CI_CACHE_MAX_GI
 # address, a name under an internal suffix or a single-label name (ci-mask-lan.sh, ci-template v1.85.3).
 ci-mask-lan: SHELL := /bin/bash
 ci-mask-lan: .SHELLFLAGS := -euo pipefail -c
-ci-mask-lan: ## Mask the LAN addresses the runner's environment names (CI, ruling 887)
+ci-mask-lan: ## Mask the LAN addresses the runner's environment names (CI)
 	@private() { \
 		local h=$${1,,}; \
 		h=$${h%.}; \
@@ -1782,7 +1782,7 @@ IMAGES ?=
 ci-image-history: export IH_IMAGES := $(IMAGES)
 ci-image-history: SHELL := /bin/bash
 ci-image-history: .SHELLFLAGS := -euo pipefail -c
-ci-image-history: ## Fail when an image's history or config carries a private or runner-provided address or a credential (CI, rulings 888, 901)
+ci-image-history: ## Fail when an image's history or config carries a private or runner-provided address or a credential (CI)
 	@set -f; set -- $$IH_IMAGES; set +f; \
 	if [ $$# -eq 0 ]; then \
 		echo "usage: make ci-image-history IMAGES='<image>...'" >&2; \

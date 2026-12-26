@@ -49,7 +49,7 @@ func TestThePlantedUnpublishableFilesAreCaught(t *testing.T) {
 	if !dirty {
 		t.Fatal("the report says a tree with planted files is clean")
 	}
-	for _, want := range []string{"tools/reap", "#211", "git rm --cached"} {
+	for _, want := range []string{"tools/reap", "no shell scripts", "git rm --cached"} {
 		if !strings.Contains(report.String(), want) {
 			t.Errorf("report omits %q:\n%s", want, report.String())
 		}
@@ -260,8 +260,8 @@ func TestStripAtPublish_ListsTheReviewWorkflows(t *testing.T) {
 			t.Errorf("%s is not stripped at publish", name)
 			continue
 		}
-		if !strings.Contains(reason, "#211") {
-			t.Errorf("%s: the reason does not name the release issue: %q", name, reason)
+		if !strings.Contains(reason, "public release") {
+			t.Errorf("%s: the reason does not say what it is stripped from: %q", name, reason)
 		}
 	}
 }
@@ -315,8 +315,8 @@ func TestScanUnpublishable_AgentFilesAreStrippedNotFailed(t *testing.T) {
 		listed[f.Path] = f.Reason
 	}
 	for _, name := range agentFiles {
-		if !strings.Contains(listed[name], "#252") {
-			t.Errorf("%s: not listed as stripped at publish with its ruling: %q", name, listed[name])
+		if !strings.Contains(listed[name], "agent instructions") {
+			t.Errorf("%s: not listed as stripped at publish with its reason: %q", name, listed[name])
 		}
 	}
 	for _, name := range []string{"docs/CLAUDE.md.txt", "docs/claude.md"} {
