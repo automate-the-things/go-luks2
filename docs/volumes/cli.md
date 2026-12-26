@@ -153,14 +153,15 @@ Steps, in order:
 1. Refuse an unsupported filesystem or an unparsable size.
 2. Create the file at `size` (sparse), with `O_EXCL` and `O_NOFOLLOW`, mode
    0600. An existing file, or a symlink at the path, is refused.
-3. Read the passphrase and, from a terminal only, an optional label.
+3. Read the passphrase and, from a terminal only, an optional label: the whole
+   line, less leading and trailing white space.
 4. Format. The rest of the 16 MiB header region is filled with random bytes,
    so that much is allocated.
 5. Attach a loop device.
 6. Open it as `/dev/mapper/luks-auto`.
 7. Run `mkfs.<filesystem>` on the mapping with the label.
 
-If reading the passphrase or formatting fails, the file is deleted (only if it
+If reading the passphrase or the label, or formatting, fails, the file is deleted (only if it
 is still the file this run created) and the command exits with the failure's
 status.
 
