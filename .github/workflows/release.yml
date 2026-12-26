@@ -42,7 +42,7 @@ env:
   # toolchain is a supply-chain problem, not a cosmetic one.
   GO_VERSION: "1.27.5"
   # The same scanner pins as ci.yml, asserted the same way.
-  GOSEC_VERSION: "v2.29.0"
+  GOSEC_VERSION: "v2.30.0"
   GOVULNCHECK_VERSION: "v1.8.0"
 
 jobs:

@@ -47,6 +47,7 @@ if err != nil {
 }
 if !res.Complete {
 	// A keyslot or digest that FIPS mode cannot run remains.
+	log.Printf("FIPS migration incomplete; retained keyslots: %v", res.RetainedNonApproved)
 }
 ```
 

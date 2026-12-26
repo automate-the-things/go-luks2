@@ -1,0 +1,7 @@
+name: x
+on: "push\%0A"
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"

@@ -237,11 +237,16 @@ func checkGolden(t *testing.T, name string, got []byte) {
 }
 
 // runSurface runs one luks2 command line through the dispatcher and returns
-// its exit status and standard output.
+// its exit status and standard output. A command that exits 0 must leave
+// standard error empty: the goldens hold standard output only, so a stray
+// warning would otherwise go unseen.
 func runSurface(t *testing.T, stdin string, args ...string) (int, []byte) {
 	t.Helper()
-	e, _, _, stdout, _ := newTestEnv(bytes.NewBufferString(stdin))
+	e, _, _, stdout, stderr := newTestEnv(bytes.NewBufferString(stdin))
 	code := dispatch(context.Background(), e, append([]string{"luks2"}, args...))
+	if code == 0 && stderr.Len() > 0 {
+		t.Errorf("luks2 %s: exit 0 with standard error %q, want none", strings.Join(args, " "), stderr)
+	}
 	return code, stdout.Bytes()
 }
 
@@ -308,7 +313,8 @@ const surfaceVolumeDir = "../../pkg/luks2/testdata/releases"
 const surfaceDevice = "<device>"
 
 // newReleaseVolumeImage unpacks the release volume of the given stem into a
-// temporary file and returns its path.
+// temporary file and returns its absolute path, the form the commands print:
+// t.TempDir is relative when TMPDIR or GOTMPDIR is.
 func newReleaseVolumeImage(t *testing.T, stem string) string {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join(surfaceVolumeDir, stem+".img.gz.b64"))
@@ -323,7 +329,10 @@ func newReleaseVolumeImage(t *testing.T, stem string) string {
 	if err != nil {
 		t.Fatalf("gunzip image: %v", err)
 	}
-	path := filepath.Join(t.TempDir(), "surface-text.img")
+	path, err := filepath.Abs(filepath.Join(t.TempDir(), "surface-text.img"))
+	if err != nil {
+		t.Fatalf("resolve image path: %v", err)
+	}
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatalf("write image: %v", err)
 	}
