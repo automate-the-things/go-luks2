@@ -109,6 +109,11 @@ type fakeDeviceMapper struct {
 	// the name's pending table and its DM_INACTIVE_PRESENT_FLAG.
 	inactive map[string]dmpkg.LiveTable
 	cleared  []uint64
+	// promoted is the table a resume moved from the inactive slot to the
+	// live one, per name: liveTable reports it from then on. onResume, when
+	// set, runs inside a resume before that move.
+	promoted map[string]dmpkg.LiveTable
+	onResume func()
 }
 
 // nameOfDev is the mapping whose device number is devNo now, or ENXIO.
@@ -226,6 +231,9 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 		if f.tableErr != nil {
 			return dmpkg.LiveTable{}, f.tableErr
 		}
+		if table, ok := f.promoted[name]; ok {
+			return table, nil
+		}
 		devs, sectors := f.tableDevs[name], f.tableSectors[name]
 		targets, ok := f.tableTargets[name]
 		if !ok {
@@ -327,6 +335,15 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 		f.resumed = append(f.resumed, name)
 		if f.resumeErr == nil {
 			// The kernel promotes the pending table and runs the device.
+			if f.onResume != nil {
+				f.onResume()
+			}
+			if table, ok := f.inactive[name]; ok {
+				if f.promoted == nil {
+					f.promoted = map[string]dmpkg.LiveTable{}
+				}
+				f.promoted[name] = table
+			}
 			delete(f.inactive, name)
 			f.setFlags(name, 0, unix.DM_SUSPEND_FLAG|unix.DM_INACTIVE_PRESENT_FLAG)
 		}

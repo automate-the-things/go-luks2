@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"slices"
-	"strings"
 
 	devmapper "github.com/anatol/devmapper.go"
 	"golang.org/x/sys/unix"
@@ -43,13 +42,20 @@ type liveMapping struct {
 	// its first Suspend: that suspension may be the one the run left. Any
 	// later one, or any on a fresh run, is someone else's.
 	mayFindSuspended bool
+	// restorable is set while the mapping is suspended by this driver's own
+	// Suspend, over the live table it was running on: Restore may resume it.
+	restorable bool
 }
 
 // layoutTarget is what the mapping of l must already be: the segment's device,
 // offset and mapped length.
 func layoutTarget(l reencryptlive.Layout) reencryptlive.Target {
 	side := func(s reencryptlive.Side) reencryptlive.Crypt {
-		return reencryptlive.Crypt{Cipher: s.Cipher, IVTweak: s.IVTweak, SectorSize: s.SectorSize}
+		c := reencryptlive.Crypt{Cipher: s.Cipher, IVTweak: s.IVTweak, SectorSize: s.SectorSize}
+		if s.Key != nil {
+			c.KeySize = s.Key.Size()
+		}
+		return c
 	}
 	return reencryptlive.Target{Major: l.Major, Minor: l.Minor, Offset: l.Offset, Length: l.Length,
 		Old: side(l.Old), New: side(l.New), Flags: l.Flags, Resume: l.Resume}
@@ -67,10 +73,50 @@ func joinAnonymousSessionRing() error {
 	return nil
 }
 
+// probeKeyring runs, for the two keys of t, the keyring calls a table load
+// makes: it joins a private session keyring, adds an entry of each key's size
+// and description, and releases it. The entries hold zeros, not the keys. A
+// keyring the kernel, a quota or a policy refuses is so found while the
+// mapping still runs and the header is as it was, not at the first load.
+func probeKeyring(ctx context.Context, uuid string, t reencryptlive.Target) error {
+	return keyringpkg.RunOnDiscardedThread(func() (err error) {
+		if err := sys.joinSessionRing(); err != nil {
+			return classifyKeyringErr(keyringpkg.Failure("join a private session keyring for the table load", err))
+		}
+		var entries []*keyringpkg.VolumeKey
+		defer func() {
+			for _, e := range entries {
+				err = errors.Join(err, classifyKeyringErr(e.Release(sys.keyring)))
+			}
+		}()
+		for _, k := range []struct {
+			tag  string
+			size int
+		}{{newKeyTag, t.New.KeySize}, {oldKeyTag, t.Old.KeySize}} {
+			if k.size <= 0 {
+				return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "a rotation side with no key size"}
+			}
+			entry, err := keyringpkg.AddVolumeKey(ctx, sys.keyring, uuid+k.tag, make([]byte, k.size))
+			if err != nil {
+				return classifyKeyringErr(err)
+			}
+			entries = append(entries, entry)
+		}
+		return nil
+	})
+}
+
+// newKeyTag and oldKeyTag follow the mapping's UUID in the description of the
+// keyring entry of each side.
+const (
+	newKeyTag = "-new"
+	oldKeyTag = "-old"
+)
+
 // checkLive is the reencryptlive checker: it runs every check openLive runs
 // on the mapping, without a key, so a caller can refuse before it changes
 // the header.
-func checkLive(_ context.Context, name, headerUUID string, t reencryptlive.Target) error {
+func checkLive(ctx context.Context, name, headerUUID string, t reencryptlive.Target) error {
 	info, err := inspectLive(name, headerUUID, t)
 	if err != nil {
 		return err
@@ -82,11 +128,16 @@ func checkLive(_ context.Context, name, headerUUID string, t reencryptlive.Targe
 		return errs.At(pkgName, "Reencrypt", "", &errs.Error{Kind: ErrBusy,
 			Detail: fmt.Sprintf("the mapping %q is suspended and no rotation was interrupted: resume it before a rotation starts", name)})
 	}
+	if err := probeKeyring(ctx, info.UUID, t); err != nil {
+		return errs.At(pkgName, "Reencrypt", "", err)
+	}
 	return nil
 }
 
 // openLive is the reencryptlive driver: it checks the mapping as checkLive
-// does and returns it for the run to suspend and reload.
+// does and returns it for the run to suspend and reload. It changes nothing:
+// the pending table of an interrupted run is only checked here, and
+// discarded at the first Suspend.
 func openLive(ctx context.Context, name, headerUUID string, l reencryptlive.Layout) (reencryptlive.Mapping, error) {
 	const op = "Reencrypt"
 	if err := ValidateName(name); err != nil {
@@ -113,7 +164,11 @@ func openLive(ctx context.Context, name, headerUUID string, l reencryptlive.Layo
 	if err != nil {
 		return nil, errs.At(pkgName, op, "", errors.Join(err, m.Close()))
 	}
-	if err := m.discardOwnPendingTable(now); err != nil {
+	t := layoutTarget(l)
+	if err := checkPendingTable(name, now, t, &l.Done); err != nil {
+		return nil, errs.At(pkgName, op, "", errors.Join(err, m.Close()))
+	}
+	if err := probeKeyring(ctx, m.uuid, t); err != nil {
 		return nil, errs.At(pkgName, op, "", errors.Join(err, m.Close()))
 	}
 	return m, nil
@@ -213,8 +268,8 @@ func checkNoPendingTable(name string, info *devmapper.DeviceInfo) error {
 // checkPendingTable is checkNoPendingTable, except on the recovery of an
 // interrupted run: there a pending table of the run's own layout is the one
 // the run loaded before it died between DM_TABLE_LOAD and the resume, and
-// openLive discards it before the recovery loads its own. A pending table
-// of any other shape is still refused.
+// the first Suspend discards it before the recovery loads its own. A pending
+// table of any other shape is still refused.
 func checkPendingTable(name string, info *devmapper.DeviceInfo, t reencryptlive.Target, done *uint64) error {
 	err := checkNoPendingTable(name, info)
 	// The run loads its table only into a mapping it suspended, and dies,
@@ -242,41 +297,49 @@ func ownPendingTable(name string, info *devmapper.DeviceInfo, t reencryptlive.Ta
 	if err != nil {
 		return false, &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "read the mapping's pending table", Err: err}
 	}
+	return ownTable(table, info.UUID, t, done), nil
+}
+
+// ownTable reports whether table is one a reload of t writes for the mapping
+// with this UUID, and, with done, the one for that boundary.
+func ownTable(table dmpkg.LiveTable, uuid string, t reencryptlive.Target, done *uint64) bool {
 	if table.ReadOnly || len(table.Targets) == 0 || len(table.Targets) > 2 || t.Offset%dmSectorSize != 0 ||
 		table.Sectors > math.MaxUint64/512 || table.Sectors*512 != t.Length {
-		return false, nil
+		return false
 	}
 	want := fmt.Sprintf("%d:%d", t.Major, t.Minor)
 	base := t.Offset / dmSectorSize
 	// The run's keys are keyring entries named for the mapping's UUID and
 	// the side (load): a table under any other key is someone else's,
-	// however alike its parameters.
-	keyOf := func(tg dmpkg.LiveTarget, tag string) bool {
-		return strings.HasPrefix(tg.KeyRef, ":") && strings.HasSuffix(tg.KeyRef, ":"+keyringpkg.KeyType+":"+keyringpkg.Description(info.UUID+tag))
+	// however alike its parameters. The whole reference is compared, the
+	// key's size and type included.
+	keyOf := func(tg dmpkg.LiveTarget, size int, tag string) bool {
+		want := keyringpkg.VolumeKey{KeySize: size, Description: keyringpkg.Description(uuid + tag)}
+		return size > 0 && tg.KeyRef == want.TableKeyID()
 	}
 	var next uint64
 	for i, tg := range table.Targets {
 		if tg.Device != want || tg.Start != next || tg.Offset != base+tg.Start {
-			return false, nil
+			return false
 		}
-		isNew := reloadWrites(tg, t.New, t.Flags) && keyOf(tg, "-new")
-		isOld := reloadWrites(tg, t.Old, t.Flags) && keyOf(tg, "-old")
+		isNew := reloadWrites(tg, t.New, t.Flags) && keyOf(tg, t.New.KeySize, newKeyTag)
+		isOld := reloadWrites(tg, t.Old, t.Flags) && keyOf(tg, t.Old.KeySize, oldKeyTag)
 		switch {
 		case len(table.Targets) == 2 && i == 0 && !isNew, len(table.Targets) == 2 && i == 1 && !isOld:
-			return false, nil
+			return false
 		case !isNew && !isOld:
-			return false, nil
+			return false
 		}
 		if done != nil {
 			// The boundary is the prefix the header records: the run
 			// commits a checkpoint before it loads that checkpoint's table.
 			if end := (tg.Start + tg.Length) * 512; isNew && end != *done || !isNew && tg.Start*512 != *done {
-				return false, nil
+				return false
 			}
 		}
 		next += tg.Length
 	}
-	return next == table.Sectors, nil
+	return next == table.Sectors
 }
 
 // checkSoleHolder requires the mapping to be the only device stacked on
@@ -396,8 +459,13 @@ func (m *liveMapping) Suspend(ctx context.Context) error {
 	// resume it, under the table recovery establishes.
 	wasSuspended := before.Flags&unix.DM_SUSPEND_FLAG != 0
 	mayFind := m.mayFindSuspended
-	m.mayFindSuspended = false
-	if err := checkNoPendingTable(m.name, before); err != nil {
+	m.mayFindSuspended, m.restorable = false, false
+	if mayFind {
+		err = m.discardOwnPendingTable(before)
+	} else {
+		err = checkNoPendingTable(m.name, before)
+	}
+	if err != nil {
 		return errs.At(pkgName, op, "", err)
 	}
 	if wasSuspended && !mayFind {
@@ -440,6 +508,31 @@ func (m *liveMapping) Suspend(ctx context.Context) error {
 		}
 		return errs.At(pkgName, op, "", err)
 	}
+	m.restorable = !wasSuspended
+	return nil
+}
+
+// Restore resumes the mapping on the live table it ran on until Suspend. It
+// is for a run that wrote no data since: a mapping an interrupted run left
+// suspended, or one with a table pending, which the resume would activate,
+// stays suspended.
+func (m *liveMapping) Restore(context.Context) error {
+	const op = "Reencrypt"
+	if !m.restorable {
+		return errs.At(pkgName, op, "", &errs.Error{Kind: ErrBusy,
+			Detail: fmt.Sprintf("the mapping %q is not resumed: this rotation did not suspend it over the table it has", m.name)})
+	}
+	m.restorable = false
+	info, err := m.verify()
+	if err == nil {
+		err = checkNoPendingTable(m.name, info)
+	}
+	if err != nil {
+		return errs.At(pkgName, op, "", err)
+	}
+	if err := sys.resumeDev(m.devNo); err != nil {
+		return errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "resume the mapping on the table it had", Err: err})
+	}
 	return nil
 }
 
@@ -475,11 +568,37 @@ func (m *liveMapping) Reload(ctx context.Context, done uint64) error {
 	if err := m.checkOwnLoad(done); err != nil {
 		return errs.At(pkgName, op, "", err)
 	}
+	m.restorable = false
 	if err := sys.resumeDev(m.devNo); err != nil {
 		return errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO),
 			Detail: fmt.Sprintf("resume the mapping with its %d-target table", tables), Err: err})
 	}
+	if err := m.checkOwnLive(done); err != nil {
+		return errs.At(pkgName, op, "", err)
+	}
 	return nil
+}
+
+// checkOwnLive checks, right after a resume, that the table it activated is
+// the one load wrote for done. A table another manager loaded between
+// checkOwnLoad and the resume went live instead: the kernel offers no way to
+// exclude that, so it is detected here, and the mapping is suspended again
+// before the run writes another zone.
+func (m *liveMapping) checkOwnLive(done uint64) error {
+	table, err := sys.liveTable(m.name)
+	switch {
+	case err != nil:
+		err = &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "read the table the resume activated", Err: err}
+	case ownTable(table, m.uuid, layoutTarget(m.layout), &done):
+		return nil
+	default:
+		err = &errs.Error{Kind: ErrBusy, Detail: fmt.Sprintf(
+			"the resume of the mapping %q activated a table this rotation did not load: another manager loaded it in between", m.name)}
+	}
+	if serr := sys.suspendDev(m.devNo); serr != nil {
+		return errors.Join(err, &errs.Error{Kind: dmKind(serr, errs.ErrIO), Detail: "suspend the mapping again; it is running on that table", Err: serr})
+	}
+	return err
 }
 
 // checkOwnLoad refuses a resume unless the table pending on the suspended
@@ -544,14 +663,23 @@ func (m *liveMapping) load(ctx context.Context, done uint64) (int, error) {
 			})
 		}
 		if done > 0 {
-			if err := add(l.New, "-new", 0, done); err != nil {
+			if err := add(l.New, newKeyTag, 0, done); err != nil {
 				return err
 			}
 		}
 		if done < l.Length {
-			if err := add(l.Old, "-old", done, l.Length-done); err != nil {
+			if err := add(l.Old, oldKeyTag, done, l.Length-done); err != nil {
 				return err
 			}
+		}
+		// A load replaces a pending table without a word: one another
+		// manager loaded since the suspend is looked for right before it.
+		info, err := m.verify()
+		if err == nil {
+			err = checkNoPendingTable(m.name, info)
+		}
+		if err != nil {
+			return err
 		}
 		if err := sys.loadDev(m.devNo, tables...); err != nil {
 			return &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "load the reencryption table", Err: err}

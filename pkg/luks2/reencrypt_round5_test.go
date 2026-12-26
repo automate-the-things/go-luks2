@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -250,36 +251,53 @@ func TestResumeRefusesBadProgressBeforeRepairingTheStaleCopy(t *testing.T) {
 // the run can still encode, so a checkpoint one segment longer cannot fit.
 func reencTestFillHeader(t *testing.T, path string) {
 	t.Helper()
+	reencTestFillHeaderFor(t, path, func(_ *header.BinaryHeader, m *header.Metadata) (*header.Metadata, error) { return m, nil })
+}
+
+// reencTestFillHeaderFor is reencTestFillHeader for the metadata of derives
+// from the header's: the padding is the longest with which that one encodes.
+func reencTestFillHeaderFor(t *testing.T, path string, of func(*header.BinaryHeader, *header.Metadata) (*header.Metadata, error)) {
+	t.Helper()
 	hdr, doc := reencTestHeaderDoc(t, path)
-	fits := func(n int) bool {
-		tokens, _ := doc["tokens"].(map[string]any)
-		if tokens == nil {
-			tokens = map[string]any{}
-			doc["tokens"] = tokens
-		}
+	tokens, _ := doc["tokens"].(map[string]any)
+	if tokens == nil {
+		tokens = map[string]any{}
+		doc["tokens"] = tokens
+	}
+	pad := func(n int) {
 		tokens["9"] = map[string]any{"type": "x-pad", "keyslots": []any{}, "pad": strings.Repeat("p", n)}
-		if reencTestWriteDoc(t, path, hdr, doc, 0) != nil {
-			return false
+		if err := reencTestWriteDoc(t, path, hdr, doc, 0); err != nil {
+			t.Fatal(err)
 		}
-		h, m, err := readHeaderForTest(path)
+	}
+	pad(1)
+	h, m, err := readHeaderForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The padding is found in memory; only the result is written.
+	fits := func(n int) bool {
+		var p header.Metadata
+		raw, err := json.Marshal(m)
 		if err != nil {
-			return false
+			t.Fatal(err)
 		}
-		_, _, err = encodeReencryptHeader(h, m)
+		raw = bytes.Replace(raw, []byte(`"pad":"p"`), []byte(`"pad":"`+strings.Repeat("p", n)+`"`), 1)
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+		out, err := of(h, &p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = encodeReencryptHeader(h, out)
 		return err == nil
 	}
-	lo, hi := 0, int(header.HeaderMinSize)
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		if fits(mid) {
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	if !fits(lo) {
+	n := sort.Search(int(header.HeaderMinSize), func(n int) bool { return !fits(n + 1) })
+	if n == 0 || !fits(n) {
 		t.Fatal("no padding fits the header")
 	}
+	pad(n)
 }
 
 // A resume whose next checkpoint cannot fit the header's JSON area is

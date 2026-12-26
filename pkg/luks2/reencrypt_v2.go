@@ -246,13 +246,6 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if resilience, err = reencryptAtomicResilience(dev, seg, resilience); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	if p.Mapping != "" {
-		// The rotation keeps the sector size, so the one segment is both
-		// sides of the run's target.
-		if err := checkLiveTarget(ctx, dev, hdr, m, segID, segID, resilience, p.Mapping, false); err != nil {
-			return nil, errAt(op, v.path, err)
-		}
-	}
 
 	oldKey, err := cloneKeyEnclave(op, v, key)
 	if err != nil {
@@ -269,6 +262,15 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	}
 	if err := reencryptFIPSCipher(v.sys.fipsMode(), cipher); err != nil {
 		return nil, errAt(op, v.path, err)
+	}
+
+	if p.Mapping != "" {
+		// The rotation keeps the sector size, so the one segment is both
+		// sides of the run's target.
+		if err := checkLiveTarget(ctx, dev, hdr, m, liveTargetParams{prevID: segID, finalID: segID, resilience: resilience,
+			mapping: p.Mapping, oldKeySize: curBits / 8, newKeySize: bits / 8}); err != nil {
+			return nil, errAt(op, v.path, err)
+		}
 	}
 
 	if err := checkRebindCoverage(ctx, dev, m, segID, oldKey, p.Keyslots); err != nil {
@@ -467,11 +469,6 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	if err := reencryptFIPSCipher(v.sys.fipsMode(), segmentEncryption(m, state.BackupFinal)); err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	if p.Mapping != "" {
-		if err := checkLiveTarget(ctx, dev, hdr, m, state.BackupPrevious, state.BackupFinal, state.Keyslot.Resilience, p.Mapping, true); err != nil {
-			return nil, errAt(op, v.path, err)
-		}
-	}
 
 	// As cryptsetup reencrypt --resume-only: one passphrase opens a keyslot
 	// of the old key and a keyslot of the new one.
@@ -493,6 +490,15 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 			v.sys.custody.Release(newKey)
 		}
 		return nil, errAt(op, v.path, err)
+	}
+	if p.Mapping != "" {
+		// Checked once the keys are known: a table an interrupted run left
+		// pending names them by their size.
+		if err := checkLiveTarget(ctx, dev, hdr, m, liveTargetParams{prevID: state.BackupPrevious, finalID: state.BackupFinal,
+			resilience: state.Keyslot.Resilience, mapping: p.Mapping, oldKeySize: oldKey.Size(), newKeySize: newKey.Size(), resume: true}); err != nil {
+			v.sys.custody.Release(newKey)
+			return nil, errAt(op, v.path, err)
+		}
 	}
 	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone, mapping: p.Mapping, resume: true}); err != nil {
 		v.sys.custody.Release(newKey)

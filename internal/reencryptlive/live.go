@@ -54,6 +54,11 @@ type Mapping interface {
 	// Reload loads a table that maps the first done bytes under the new
 	// key and the rest under the old one, and resumes the mapping.
 	Reload(ctx context.Context, done uint64) error
+	// Restore resumes the mapping on the table it had when the last Suspend
+	// suspended it, for a run whose Reload failed with no data written since.
+	// It refuses, leaving the mapping suspended, when that Suspend found the
+	// mapping already suspended or a table is pending.
+	Restore(ctx context.Context) error
 	// Close releases the mapping the driver pinned open for the run; the
 	// run calls it once when it ends, however it ends.
 	Close() error
@@ -122,6 +127,9 @@ type Crypt struct {
 	Cipher     string
 	IVTweak    uint64
 	SectorSize uint64
+	// KeySize is the volume key's length in bytes: the size a table's key
+	// reference carries, and the size of the keyring entry a load adds.
+	KeySize int
 }
 
 // Checker checks, without changing anything, that the mapping name is the

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -357,8 +358,8 @@ func TestOnlineRotationLoadsInAPrivateKeyring(t *testing.T) {
 	if err := m.Reload(ctx, l.Length/2); err != nil {
 		t.Fatalf("Reload with a stale key in the shared session keyring: %v", err)
 	}
-	if k.joined != 1 {
-		t.Fatalf("joined %d private keyrings, want 1", k.joined)
+	if k.joined != 2 {
+		t.Fatalf("joined %d private keyrings, want 2: the probe's and the load's", k.joined)
 	}
 	k.joinErr = errors.New("join refused")
 	if err := m.Reload(ctx, l.Length); err == nil {
@@ -608,7 +609,7 @@ func livePendingTable(t *testing.T, done uint64) dmpkg.LiveTable {
 	base := l.Offset / 512
 	uuid := mappingUUID(liveHeaderUUID, "vol")
 	ref := func(tag string) string {
-		return ":64:" + keyringpkg.KeyType + ":" + keyringpkg.Description(uuid+tag)
+		return ":32:" + keyringpkg.KeyType + ":" + keyringpkg.Description(uuid+tag)
 	}
 	var tg []dmpkg.LiveTarget
 	if done > 0 {
@@ -625,7 +626,8 @@ func livePendingTable(t *testing.T, done uint64) dmpkg.LiveTable {
 // TestOnlineRotationRecoveryDiscardsItsOwnPendingTable: the process died
 // between DM_TABLE_LOAD and the resume, so the mapping is suspended with
 // the run's own table pending. The recovery recognizes that table, discards
-// it, and reloads and resumes the mapping; a fresh start still refuses it.
+// it at the first Suspend, and reloads and resumes the mapping; a fresh start
+// still refuses it.
 func TestOnlineRotationRecoveryDiscardsItsOwnPendingTable(t *testing.T) {
 	ctx := context.Background()
 	for _, done := range []uint64{1 << 20, 8 << 20} {
@@ -652,11 +654,14 @@ func TestOnlineRotationRecoveryDiscardsItsOwnPendingTable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("openLive on a recovery over the run's own pending table: %v", err)
 		}
-		if len(f.cleared) != 1 || f.infoFlags["vol"]&unix.DM_INACTIVE_PRESENT_FLAG != 0 {
-			t.Fatalf("cleared %v; the pending table must be discarded", f.cleared)
+		if len(f.cleared) != 0 {
+			t.Fatal("openLive discarded the pending table; a run that refuses later must have changed nothing")
 		}
 		if err := m.Suspend(ctx); err != nil {
 			t.Fatalf("Suspend of the mapping the interrupted run left suspended: %v", err)
+		}
+		if len(f.cleared) != 1 || f.infoFlags["vol"]&unix.DM_INACTIVE_PRESENT_FLAG != 0 {
+			t.Fatalf("cleared %v; the first Suspend must discard the pending table", f.cleared)
 		}
 		if err := m.Reload(ctx, done); err != nil {
 			t.Fatalf("Reload: %v", err)
@@ -684,7 +689,18 @@ func TestOnlineRotationRecoveryRefusesAForeignPendingTable(t *testing.T) {
 		"gap":      func(lt *dmpkg.LiveTable) { lt.Targets[1].Start++ },
 		// Same shape under another mapping's keys, or an inline key.
 		"foreign key": func(lt *dmpkg.LiveTable) {
-			lt.Targets[0].KeyRef = ":64:logon:" + keyringpkg.Description("CRYPT-OTHER-new")
+			lt.Targets[0].KeyRef = ":32:logon:" + keyringpkg.Description("CRYPT-OTHER-new")
+		},
+		// The run's own description under another size or key type, or
+		// with a field in front of it.
+		"key size": func(lt *dmpkg.LiveTable) {
+			lt.Targets[0].KeyRef = ":64:" + strings.TrimPrefix(lt.Targets[0].KeyRef, ":32:")
+		},
+		"key type": func(lt *dmpkg.LiveTable) {
+			lt.Targets[0].KeyRef = ":32:user:" + strings.TrimPrefix(lt.Targets[0].KeyRef, ":32:logon:")
+		},
+		"extra field": func(lt *dmpkg.LiveTable) {
+			lt.Targets[1].KeyRef = ":32:other" + lt.Targets[1].KeyRef
 		},
 		"inline key": func(lt *dmpkg.LiveTable) { lt.Targets[1].KeyRef = "" },
 		"swapped keys": func(lt *dmpkg.LiveTable) {
@@ -699,6 +715,7 @@ func TestOnlineRotationRecoveryRefusesAForeignPendingTable(t *testing.T) {
 			f.inactive = map[string]dmpkg.LiveTable{"vol": pending}
 			l := liveLayout(t)
 			l.Resume = true
+			l.Done = 1 << 20
 			if err := checkLive(ctx, "vol", liveHeaderUUID, layoutTarget(l)); !errors.Is(err, ErrBusy) {
 				t.Fatalf("checkLive over a foreign pending table: %v, want ErrBusy", err)
 			}
@@ -744,22 +761,47 @@ func TestOnlineRotationRecoveryKeepsAPendingTableItCannotOwn(t *testing.T) {
 	}
 }
 
-// TestOnlineRotationReloadRefusesAConcurrentLoad: a table another manager
-// loads between this run's DM_TABLE_LOAD and the resume replaces the
-// run's in the inactive slot; the reload sees it is not its own and
-// leaves the mapping suspended with nothing resumed.
+// foreignTable is a pending table of the run's own shape under another
+// manager's key.
+func foreignTable(t *testing.T) dmpkg.LiveTable {
+	t.Helper()
+	pending := livePendingTable(t, 1<<20)
+	pending.Targets[0].KeyRef = ":32:logon:" + keyringpkg.Description("CRYPT-OTHER-new")
+	return pending
+}
+
+// TestOnlineRotationReloadRefusesAConcurrentLoad: another manager's table is
+// found in each window of a reload. Loaded before this run's DM_TABLE_LOAD, it
+// is not replaced; loaded or cleared between the load and the check of the
+// pending table, nothing is resumed; loaded after that check, the resume
+// activates it, which is detected, and the mapping is suspended again.
 func TestOnlineRotationReloadRefusesAConcurrentLoad(t *testing.T) {
 	ctx := context.Background()
-	for name, race := range map[string]func(f *fakeDeviceMapper){
-		"foreign table": func(f *fakeDeviceMapper) {
-			pending := livePendingTable(t, 1<<20)
-			pending.Targets[0].KeyRef = ":64:logon:" + keyringpkg.Description("CRYPT-OTHER-new")
-			f.inactive["vol"] = pending
-		},
-		"cleared": func(f *fakeDeviceMapper) {
-			delete(f.inactive, "vol")
-			f.setFlags("vol", 0, unix.DM_INACTIVE_PRESENT_FLAG)
-		},
+	load := func(t *testing.T, f *fakeDeviceMapper) {
+		if f.inactive == nil {
+			f.inactive = map[string]dmpkg.LiveTable{}
+		}
+		f.inactive["vol"] = foreignTable(t)
+		f.setFlags("vol", unix.DM_INACTIVE_PRESENT_FLAG, 0)
+	}
+	for name, c := range map[string]struct {
+		arm             func(t *testing.T, f *fakeDeviceMapper)
+		loads, resumes  int
+		pending, isLive bool
+	}{
+		"before the load": {arm: load, pending: true},
+		"after the load": {arm: func(t *testing.T, f *fakeDeviceMapper) {
+			f.onLoad = func(string, string, []devmapper.Table) { load(t, f) }
+		}, loads: 2, pending: true},
+		"cleared after the load": {arm: func(_ *testing.T, f *fakeDeviceMapper) {
+			f.onLoad = func(string, string, []devmapper.Table) {
+				delete(f.inactive, "vol")
+				f.setFlags("vol", 0, unix.DM_INACTIVE_PRESENT_FLAG)
+			}
+		}, loads: 2},
+		"before the resume": {arm: func(t *testing.T, f *fakeDeviceMapper) {
+			f.onResume = func() { load(t, f) }
+		}, loads: 2, resumes: 1, isLive: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _ := liveFakes(t, "vol")
@@ -771,12 +813,110 @@ func TestOnlineRotationReloadRefusesAConcurrentLoad(t *testing.T) {
 			if err := m.Suspend(ctx); err != nil {
 				t.Fatalf("Suspend: %v", err)
 			}
-			f.onLoad = func(string, string, []devmapper.Table) { race(f) }
+			c.arm(t, f)
 			if err := m.Reload(ctx, 1<<20); !errors.Is(err, ErrBusy) {
 				t.Fatalf("Reload over a concurrent load = %v, want ErrBusy", err)
 			}
-			if len(f.resumed) != 0 {
-				t.Fatalf("resumed %v over a table this run did not load", f.resumed)
+			if len(f.loaded) != c.loads || len(f.resumed) != c.resumes {
+				t.Fatalf("loaded %d targets and resumed %v, want %d and %d resumes", len(f.loaded), f.resumed, c.loads, c.resumes)
+			}
+			if got, ok := f.inactive["vol"]; ok != c.pending || ok && !slices.Equal(refs(got), refs(foreignTable(t))) {
+				t.Fatalf("pending table %v (%v), want the other manager's: %v", refs(got), ok, c.pending)
+			}
+			if _, ok := f.promoted["vol"]; ok != c.isLive {
+				t.Fatalf("the other manager's table is live: %v, want %v", ok, c.isLive)
+			}
+			if f.infoFlags["vol"]&unix.DM_SUSPEND_FLAG == 0 {
+				t.Fatal("the mapping runs after a refused reload")
+			}
+			if !c.pending && !c.isLive {
+				return
+			}
+			if err := m.Restore(ctx); !errors.Is(err, ErrBusy) || len(f.resumed) != c.resumes {
+				t.Fatalf("Restore over another manager's table = %v (resumed %v), want ErrBusy", err, f.resumed)
+			}
+		})
+	}
+}
+
+// refs lists the key references of lt's targets.
+func refs(lt dmpkg.LiveTable) []string {
+	var r []string
+	for _, tg := range lt.Targets {
+		r = append(r, tg.KeyRef)
+	}
+	return r
+}
+
+// TestOnlineRotationRestoreAfterAFailedLoad: when the first table load fails,
+// the mapping this run suspended goes back to the table it had; one an
+// interrupted run left suspended does not.
+func TestOnlineRotationRestoreAfterAFailedLoad(t *testing.T) {
+	ctx := context.Background()
+	for _, pre := range []bool{false, true} {
+		t.Run(fmt.Sprintf("presuspended=%v", pre), func(t *testing.T) {
+			f, k := liveFakes(t, "vol")
+			l := liveLayout(t)
+			if pre {
+				l.Resume = true
+				f.setFlags("vol", unix.DM_SUSPEND_FLAG, 0)
+			}
+			m, err := openLive(ctx, "vol", liveHeaderUUID, l)
+			if err != nil {
+				t.Fatalf("openLive: %v", err)
+			}
+			t.Cleanup(func() { _ = m.Close() })
+			if err := m.Restore(ctx); !errors.Is(err, ErrBusy) || len(f.resumed) != 0 {
+				t.Fatalf("Restore before any Suspend = %v, resumed %v; want ErrBusy", err, f.resumed)
+			}
+			if err := m.Suspend(ctx); err != nil {
+				t.Fatalf("Suspend: %v", err)
+			}
+			k.addErr = unix.EDQUOT
+			if err := m.Reload(ctx, 0); err == nil {
+				t.Fatal("Reload hid a refused keyring entry")
+			}
+			err = m.Restore(ctx)
+			if pre {
+				if !errors.Is(err, ErrBusy) || len(f.resumed) != 0 {
+					t.Fatalf("Restore of a mapping an interrupted run left suspended = %v, resumed %v; want ErrBusy", err, f.resumed)
+				}
+				return
+			}
+			if err != nil || len(f.resumed) != 1 || len(f.loaded) != 0 || f.infoFlags["vol"]&unix.DM_SUSPEND_FLAG != 0 {
+				t.Fatalf("Restore = %v, resumed %v, loaded %d; want the mapping running on its own table", err, f.resumed, len(f.loaded))
+			}
+			if err := m.Restore(ctx); !errors.Is(err, ErrBusy) {
+				t.Fatalf("a second Restore = %v, want ErrBusy", err)
+			}
+		})
+	}
+}
+
+// TestOnlineRotationProbesTheKeyring: a keyring that takes no entry, or no
+// private session ring, is found by the checker and by the open, before any
+// suspend; a working one is left empty.
+func TestOnlineRotationProbesTheKeyring(t *testing.T) {
+	ctx := context.Background()
+	for name, fail := range map[string]func(*fakeKeyring){
+		"no entry":        func(k *fakeKeyring) { k.addErr = unix.EDQUOT },
+		"no private ring": func(k *fakeKeyring) { k.joinErr = unix.EPERM },
+		"works":           func(*fakeKeyring) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, k := liveFakes(t, "vol")
+			fail(k)
+			l := liveLayout(t)
+			cerr := checkLive(ctx, "vol", liveHeaderUUID, layoutTarget(l))
+			_, oerr := openLive(ctx, "vol", liveHeaderUUID, l)
+			if works := name == "works"; (cerr == nil) != works || (oerr == nil) != works {
+				t.Fatalf("checkLive = %v, openLive = %v", cerr, oerr)
+			}
+			if len(f.suspended) != 0 || len(f.loaded) != 0 {
+				t.Fatalf("the probe suspended %v and loaded %d tables", f.suspended, len(f.loaded))
+			}
+			if n := k.linkedKeys(k.session); n != 0 {
+				t.Fatalf("the probe left %d entries", n)
 			}
 		})
 	}

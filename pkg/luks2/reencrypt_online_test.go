@@ -25,7 +25,7 @@ import (
 
 // liveCall is one call an online run made on its mapping.
 type liveCall struct {
-	op   string // "suspend" or "reload"
+	op   string // "suspend", "reload" or "restore"
 	done uint64 // the reload's done offset
 }
 
@@ -47,6 +47,7 @@ type fakeLive struct {
 	calls      []liveCall
 	suspendErr error
 	reloadErr  error
+	restoreErr error
 	// checked records each target the checker was asked about, checkUUID
 	// the header UUID of the last; checkErr is what the checker returns.
 	checked   []reencryptlive.Target
@@ -68,6 +69,12 @@ func (f *fakeLive) Close() error {
 func (f *fakeLive) Reload(_ context.Context, done uint64) error {
 	f.calls = append(f.calls, liveCall{op: "reload", done: done})
 	return f.reloadErr
+}
+
+// Restore records the run giving the mapping back its own table.
+func (f *fakeLive) Restore(context.Context) error {
+	f.calls = append(f.calls, liveCall{op: "restore"})
+	return f.restoreErr
 }
 
 // install makes f the online driver for the test.
@@ -445,8 +452,8 @@ func TestReencryptOnlineReloadFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "reload the mapping") {
 		t.Fatalf("Reencrypt with a failing reload: %v", err)
 	}
-	if len(live.calls) != 2 {
-		t.Fatalf("mapping calls = %v, want one suspend and one reload", live.calls)
+	if got := fmt.Sprint(live.calls); got != "[suspend reload(0) restore]" {
+		t.Fatalf("mapping calls = %v, want one suspend and one reload, then the table it had restored", live.calls)
 	}
 }
 
@@ -680,7 +687,7 @@ func TestReencryptOnlineChecksTheRunsTarget(t *testing.T) {
 	// Before the header changes the volume has one segment: the live table
 	// must map it under the old key, with the segment's flags.
 	l := live.layout
-	old := reencryptlive.Crypt{Cipher: l.Old.Cipher, IVTweak: l.Old.IVTweak, SectorSize: l.Old.SectorSize}
+	old := reencryptlive.Crypt{Cipher: l.Old.Cipher, IVTweak: l.Old.IVTweak, SectorSize: l.Old.SectorSize, KeySize: 64}
 	want := reencryptlive.Target{Major: l.Major, Minor: l.Minor, Offset: l.Offset, Length: l.Length, Old: old, New: old, Flags: l.Flags}
 	if len(live.checked) != 1 || fmt.Sprint(live.checked[0]) != fmt.Sprint(want) {
 		t.Fatalf("checker targets %+v, want one %+v", live.checked, want)

@@ -302,10 +302,11 @@ func TestReencryptRunnerDataErrors(t *testing.T) {
 	}
 
 	r = newRunner(reencTestSys())
-	if err := r.recoverJournal(ctx, header.ReencryptRange{Offset: 0, Length: 2048}); !errors.Is(err, ErrInvalidHeader) {
+	r.resilience, r.block, r.dataSize = header.ReencryptResilienceJournal, 512, 4096
+	if _, _, err := r.resolveZone(header.ReencryptRange{Offset: 0, Length: 2048}); !errors.Is(err, ErrInvalidHeader) {
 		t.Fatalf("oversized journal zone: %v, want ErrInvalidHeader", err)
 	}
-	if err := r.recoverJournal(ctx, header.ReencryptRange{Offset: 0, Length: 512}); !errors.Is(err, ErrIO) {
+	if _, err := r.resolveJournal(header.ReencryptRange{Offset: 0, Length: 512}); !errors.Is(err, ErrIO) {
 		t.Fatalf("journal past the end: %v, want ErrIO", err)
 	}
 
