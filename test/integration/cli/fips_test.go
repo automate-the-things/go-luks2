@@ -19,8 +19,19 @@ import (
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
-// TestCLI_FIPSModeCreateAndRecoveryAddOpenWithCryptsetup: under fips140=only, create and recovery add write PBKDF2-SHA512 keyslots cryptsetup opens; --pbkdf argon2id is refused.
+// TestCLI_FIPSModeCreateAndRecoveryAddOpenWithCryptsetup: under fips140=only, create and recovery add write PBKDF2-SHA512 keyslots cryptsetup opens; --pbkdf argon2id is refused. It holds for a CLI built with each module make test-fips-mode runs under.
 func TestCLI_FIPSModeCreateAndRecoveryAddOpenWithCryptsetup(t *testing.T) {
+	for i, module := range []string{"v1.26.0", "latest"} {
+		t.Run(module, func(t *testing.T) {
+			testFIPSModeCLI(t, module, "test-cli-fips-"+strconv.Itoa(i)+"-")
+		})
+	}
+}
+
+// testFIPSModeCLI builds the CLI with GOFIPS140=module and runs it under fips140=only; volumeBase prefixes its device-mapper names.
+func testFIPSModeCLI(t *testing.T, module, volumeBase string) {
+	t.Helper()
+
 	if _, err := exec.LookPath("cryptsetup"); err != nil {
 		t.Fatalf("cryptsetup is not installed (%v); the integration image declares it, "+
 			"and nothing here can be verified without it", err)
@@ -29,7 +40,7 @@ func TestCLI_FIPSModeCreateAndRecoveryAddOpenWithCryptsetup(t *testing.T) {
 	dir := t.TempDir()
 	fipsBinary := filepath.Join(dir, "luks2-fips")
 	build := exec.Command("go", "build", "-o", fipsBinary, "github.com/jeremyhahn/go-luks2/cmd/luks2")
-	build.Env = append(os.Environ(), "GOFIPS140=latest")
+	build.Env = append(os.Environ(), "GOFIPS140="+module)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("building the FIPS-mode CLI failed: %v\n%s", err, out)
 	}
@@ -126,7 +137,7 @@ func TestCLI_FIPSModeCreateAndRecoveryAddOpenWithCryptsetup(t *testing.T) {
 		t.Fatalf("writing the recovery key file failed: %v", err)
 	}
 	for i, credential := range []string{keyFile, recoveryFile} {
-		name := runVolume(t, "test-cli-fips-"+strconv.Itoa(i))
+		name := runVolume(t, volumeBase+strconv.Itoa(i))
 		// Recorded before cryptsetup creates it, so the next run's reaper can match it.
 		uuid, err := runSuite.Ledger.RecordMappingAhead(loopDev, name)
 		if err != nil {
