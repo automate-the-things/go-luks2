@@ -295,7 +295,6 @@ func createFile(ctx context.Context, e *env, path string, rest []string, key key
 	return nil
 }
 
-// detachAndReport reports the failed unlock or activation, detaches create's loop device, and leaves the container for the operator.
 // cleanupTimeout bounds the teardown create runs after a failure.
 const cleanupTimeout = 30 * time.Second
 
@@ -306,6 +305,7 @@ func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 }
 
+// detachAndReport reports the failed unlock or activation, detaches create's loop device, and leaves the container for the operator.
 func detachAndReport(ctx context.Context, e *env, d loopDevice, path string, cause error) error {
 	_, _ = fmt.Fprintf(e.stderr, "Failed to open %s: %v\n", d.path(), cause)
 	cctx, stop := cleanupContext(ctx)
