@@ -363,36 +363,18 @@ changes of the `[1.0.1-alpha]` section below and nothing else.
 
 ## [1.0.0-rc.2] - 2026-10-08
 
-### Changed — BREAKING: go-enclave v0.7.0-alpha → v0.8.0-alpha (#285)
-
-- **go-enclave v0.7.0-alpha → v0.8.0-alpha (#285).** Go resolves one
-  go-enclave per build, and every consumer moves to the latest so it carries
-  the hardening: a zero-value `Sealer` no longer panics, enclave pages are
-  excluded from forked children on Linux, and the residue sweep sees keys
-  outside anonymous memory.
-
-  **Why BREAKING here.** This library's own signatures are unchanged, but the
-  `*enclave.MemoryEnclave` values it returns are go-enclave v0.8's type:
-  `EqualTo` returns `(bool, error)` and reports `ErrEnclaveDestroyed` for a
-  destroyed enclave instead of a bare `false`, `EqualToErr`, `Open`,
-  `OpenString` and `NewMemoryEnclaveFromString` are gone (read through
-  `WithBytes`), and `Destroy` returns `ErrEnclaveCorrupted` instead of
-  panicking. See go-enclave's changelog for v0.8.0-alpha.
-
-  **What this library does with it.** Its own key comparisons treat an
-  `EqualTo` error as "not equal": an unusable digest is skipped like a refused
-  KDF, and a failed keyslot comparison reports a mismatch. `secret.Custody.Release`
-  drops the corruption report with the others, because go-enclave reports it
-  again in the next `WipeAll`'s `SweepError`; it no longer lets a panic through.
-
 ### Changed
 
-- **CI tool pins moved to the upstream latest (#282).** golangci-lint v2.13.2 →
-  v2.14.0, govulncheck v1.7.0 → v1.8.0, and Go 1.27.0 → 1.27.1 in `go.mod`, the
-  workflows and the Dockerfiles, and trivy v0.74.0 → v0.75.0 with its four
-  SHA-256s; gosec stays at v2.29.0, already the latest. The
-  pins move in step with the shared runner image, which asserts that the baked
-  tool matches. Building now needs Go 1.27.1.
+- **BREAKING** maintenance: go-enclave moves from v0.7.0-alpha to v0.8.0-alpha,
+  whose `*enclave.MemoryEnclave` this library returns: `EqualTo` now returns
+  `(bool, error)`, with `ErrEnclaveDestroyed` for a destroyed enclave, and
+  `Destroy` returns `ErrEnclaveCorrupted` instead of panicking. `EqualToErr`,
+  `Open`, `OpenString` and `NewMemoryEnclaveFromString` are gone; read through
+  `WithBytes`. ([#285](../../issues/285))
+- **maintenance**: With go-enclave v0.8.0-alpha a zero-value `Sealer` no longer
+  panics, enclave pages are excluded from forked children on Linux, and the
+  residue sweep sees keys outside anonymous memory. ([#285](../../issues/285))
+- **maintenance**: Building now needs Go 1.27.1. ([#282](../../issues/282))
 
 ## [1.0.0-rc.1] - 2026-10-07
 
