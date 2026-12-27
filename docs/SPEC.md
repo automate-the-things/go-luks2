@@ -106,7 +106,7 @@ below is true. Until go-trusted-platform is dev complete too, only `-alpha`
 tags are cut; an `-rc.N` is cut only if something needs one, and the
 release-candidate tags already cut stay as they are. Release candidates,
 staging and the release come after, in the second list. The public release is
-a release candidate, `v1.0.3-rc.N`, not `v1.0.0`: there is no v1 of go-luks2
+a release candidate, `v1.1.0-rc.N`, not `v1.1.0`: there is no stable v1 of go-luks2
 before go-trusted-platform has its v1 (recorded on #533). It
 is published once every item in both lists is true.
 
