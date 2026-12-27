@@ -47,8 +47,8 @@ type keySource struct {
 	given func() bool
 }
 
-// keyFileFlag declares --key-file (or another name, for addkey's
-// --new-key-file) on f.
+// keyFileFlag declares --key-file (or another name, for the --new-key-file
+// of addkey and changekey) on f.
 func keyFileFlag(f *flags, name string) *keySource {
 	src := &keySource{given: func() bool { return f.Given(name) }}
 	f.strings[name] = &src.path
