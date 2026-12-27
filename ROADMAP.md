@@ -37,7 +37,7 @@ Shipped features, each with a release that contains it or the issue that shipped
 - **online-key-rotation** — replace a volume key in place while the volume stays open, resumable, interoperable with cryptsetup; an inactive volume can be rotated today, through the library only — [#598](../../issues/598) — in progress
 - **docs-match-main** — the SPEC statuses, feature folders, README, API and SDK reference and operator guides describe what main does today — [#652](../../issues/652) — in progress
 - **public-surface-stability** — exported API, CLI and token types listed with versions, and guarded by the API gate, the interop matrix and golden headers; additive-only from the platform's version 1 freeze, which closes the feature — [docs/public-surface-stability/](docs/public-surface-stability/), [#599](../../issues/599) — in progress
-- **release** — the release candidate `v1.1.0-rc.N`, published to the public mirror only (no `v1.1.0` before go-trusted-platform's v1) — [#533](../../issues/533) — in progress; blocked by a final go-enclave release, go-trusted-platform dev complete and the joint staging run on the candidate
+- **release** — the release candidate `v1.1.0-rc.N`, published to the public mirror only (no `v1.1.0` before go-trusted-platform's v1) — [#533](../../issues/533) — in progress; blocked by the release candidate of go-enclave, go-trusted-platform dev complete and the joint staging run on the candidate
 - **maintenance** — dependency updates and CI configuration, landed from `row/564-maintenance` — [#564](../../issues/564) — in progress; always open, has no milestone and never gates a release
 
 ## Next
@@ -54,6 +54,6 @@ No future feature. SPEC.md lists none.
 
 ## Dependencies
 
-- Up: `github.com/jeremyhahn/go-enclave` at the `-alpha` tag pinned in [go.mod](go.mod) (locked-memory primitive, the only in-house module), for **volumes** key custody. It needs a final release before the release candidate is published ([#533](../../issues/533)).
+- Up: `github.com/jeremyhahn/go-enclave` at the `-alpha` tag pinned in [go.mod](go.mod) (locked-memory primitive, the only in-house module), for **volumes** key custody. It moves to go-enclave's release candidate before this project's candidate is tagged ([#533](../../issues/533)).
 - Down: go-xkms (its `luks` feature, the stack's single LUKS implementation), go-xkey, go-blockstore and go-trusted-platform, which import it directly and use **volumes**.
 - Standards watch: LUKS2 On-Disk Format Specification (work in progress), pinned at version 1.1.4 (LUKS2-docs commit `a81aa2fe`), implemented by `internal/header` and `pkg/luks2` ([docs/reference/](docs/reference/README.md)).

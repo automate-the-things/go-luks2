@@ -156,8 +156,8 @@ After dev complete, once go-trusted-platform is dev complete:
 
 - A release candidate is tagged and checked from a consumer's point of view
   after the tag exists. Open.
-- go-enclave has a final release, pinned here before the release candidate
-  is published. Open, outside this repository.
+- go-enclave has a release candidate, pinned here before this project's
+  release candidate is tagged. Open, outside this repository.
 - The joint staging run on the release candidate has passed, and its pass is
   recorded on #533. Open.
 - The publish to the public mirror is approved, with the
