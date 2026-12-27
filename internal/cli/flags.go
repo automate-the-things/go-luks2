@@ -155,9 +155,9 @@ func (f *flags) parse(args []string) ([]string, error) {
 	return positional, nil
 }
 
-// batchFlags declares --batch-mode and --yes, cryptsetup's two spellings
-// for "skip the confirmation prompt", and returns a function reporting
-// whether either was given.
+// batchFlags declares --batch-mode, cryptsetup's spelling of "skip the
+// confirmation prompt", and --yes, this tool's own alias for it, and returns
+// a function reporting whether either is set.
 func batchFlags(f *flags) func() bool {
 	batch := f.Bool("batch-mode")
 	yes := f.Bool("yes")
