@@ -711,8 +711,9 @@ keyslot gains its twin. At the finish the old keyslots and the old digest go.
 **Cipher change**. `Cipher` and `KeySize` choose among `Format`'s ciphers:
 `aes-xts-plain64` with 256 or 512 bits and `aes-cbc-essiv:sha256` with 256.
 Any other pair is `ErrUnsupported`. In FIPS mode only `aes-xts-plain64` is
-accepted; a non-approved choice is refused, never replaced. The sector size
-does not change.
+accepted; a non-approved choice is refused with an error that matches both
+`ErrFIPSNotApproved` and `ErrUnsupported`, never replaced. The sector size does
+not change.
 
 **Resilience** (cryptsetup `reencrypt_hotzone_protect_final`,
 `reencrypt_recover_segment`, `reencrypt_length`):
