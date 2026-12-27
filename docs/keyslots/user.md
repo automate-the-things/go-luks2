@@ -1,6 +1,6 @@
 # Keyslots — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against da60691e
 > Conflicts with this document are defects. Fix them here first.
 
 Prerequisites: an existing LUKS2 volume ([volumes/user.md](../volumes/user.md)).
@@ -43,6 +43,10 @@ This changes nothing on disk; use it to verify a key file was written
 correctly before trusting it for unattended unlock.
 
 ## Troubleshooting
+
+The error texts below are printed after the prefix
+`luks2: <operation> <device>: `, for example
+`luks2: Volume.Unlock /dev/sdb1: master key verification failed`.
 
 | Symptom | Likely cause | Next step |
 |---|---|---|
