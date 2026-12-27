@@ -30,18 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **go-luks2 requires go-enclave v0.11.1-alpha (#411).** The release adds the
-  linux-secretmem backend (`enclave.NewSecretMemory`), `Sealed.OpenIn` and an
-  arm-trustzone harness behind the `optee` tag, and changes no API go-luks2
-  calls. Nothing changes for go-luks2 callers.
-
-### Removed
-
-- **The merge-on-green and batch workflows are gone.** Landing is the forge's
-  native auto-merge on green, with the required checks set by a ruleset, so the
-  self-merging workflow and the dispatch-only batch-runner workflow (fuzz, race,
-  soak, benchmarks) are retired, with the strip-at-publish entries and tests
-  that named them.
+- **maintenance**: go-luks2 requires go-enclave v0.11.1-alpha. Nothing changes for go-luks2 callers. ([#412](../../issues/412))
 
 ## [1.0.2-alpha] - 2026-11-07
 
