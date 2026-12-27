@@ -1,6 +1,6 @@
 # go-luks2 docs
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against 933bde2
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 Documentation is organized as one feature folder per capability, not as flat
@@ -31,9 +31,10 @@ feature table every folder below is a row of, interfaces and release criteria.
 | [public-surface-stability](public-surface-stability/) | Every public surface with its version (the `pkg/` packages, the `luks2` verbs, the token types written), the stability rule and the exported-API gate |
 | [integrity](integrity/) | Authenticated segments: dm-crypt over dm-integrity, the supported cipher and integrity modes, what each detects |
 | [keyslot-parameters](keyslot-parameters/) | Keyslot-area cipher and key size and the FIPS-migration digest as LUKS2 format parameters; see [architecture](keyslot-parameters/architecture.md) |
+| [sbom](sbom/) | The license check of every module in the build |
 
 [reference/](reference/README.md) is not a feature folder: it holds the
-standards the code implements, copied from their publishers where the licence
+standards the code implements, copied from their publishers where the license
 permits, with an index naming each one's revision and implementing package.
 
 Each folder documents the API as shipped. Two checks in `test/tools/apidump`
@@ -55,9 +56,9 @@ The surfaces and the gate are described in
 The package import graph is data, not prose: `.golangci.yml`'s `depguard`
 section has one rule per package, and `pkg/luks2`'s rule also denies
 `os/exec`, so the core cannot gain root-only or exec code without a lint
-failure. Package-level mutable seams are refused by
-`test/makefile/seamvars_test.go`, whose allowlist is empty: `pkg/luks2`'s
-seams live on `Volume`'s unexported `volumeSys`.
+failure. `test/makefile/seamvars_test.go` refuses every package-level variable
+of function or interface type under `pkg/` and `internal/` outside `errors.go`:
+`pkg/luks2`'s seams live on `Volume`'s unexported `volumeSys`.
 
 ## Versioning policy
 
@@ -75,6 +76,8 @@ How tags are made:
   `.github/workflows/release-on-push.yml` as the next alpha: the highest `v*`
   tag with its prerelease suffix dropped and PATCH + 1, with `-alpha`
   (`v1.0.3-rc.1` gives `v1.0.4-alpha`). `VERSION` does not change.
+  A commit that already has a `v*` tag, or that does not descend from the
+  commit of the highest tag, is not tagged.
 - The first stable version is `v1.1.0`, and the next candidate is
   `v1.1.0-rc.1`. Alphas go on as `v1.0.N-alpha`, the line
   below it, so the candidate and the stable version sort above every alpha made
@@ -141,8 +144,8 @@ specification [SPEC.md](SPEC.md) or the
 standards directory [reference/](reference/README.md);
 no legacy topic file remains. Two further entries sit beside them:
 `plans/` holds the implementation plans of complex rows and is left out of
-every archive, and `licence-allowlist` is the dependency licence list of the
-planned sbom row. The test-strategy detail is in
+every archive, and `licence-allowlist` is the list of allowed
+dependency licenses that `make licence-check` reads. The test-strategy detail is in
 [volumes/engineering.md](volumes/engineering.md#test-strategy), which the
 other folders' test-strategy sections link to, and the releasability gate's
 rules are the package documentation of `test/internal/labstrings`
