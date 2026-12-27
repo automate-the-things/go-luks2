@@ -16,7 +16,7 @@ import (
 // CheckResult describes a check that Check or Repair reports as successful.
 // A failed check returns an error instead. A zero result means the checker
 // reported no repair and no reboot request: for ext4 and vfat that is a
-// clean filesystem with nothing written, but xfs_repair and zpool scrub
+// clean filesystem with no correction made, but xfs_repair and zpool scrub
 // never report either, so for xfs and zfs a zero result says nothing about
 // whether data was repaired (see Check).
 type CheckResult struct {
@@ -75,10 +75,13 @@ func exitStatus(err error) int {
 // command is run.
 //
 // For ext4, xfs and vfat the check is read-only, and it returns nil only
-// when the filesystem is clean.
+// when the checker reports the filesystem clean. Unmount the filesystem
+// first: Check does not look, and the result for a mounted one is not
+// reliable.
 //
 // ZFS is the exception:
-//   - device is the name of a ZFS pool, not a device path.
+//   - device is the name of a ZFS pool, not a device path. A name that is
+//     not a valid pool name, such as a path, is ErrInvalidArgument.
 //   - It starts `zpool scrub` and returns once the scrub has started. It
 //     does not wait for the scrub or report what it finds; read
 //     `zpool status` for that.
@@ -87,6 +90,12 @@ func exitStatus(err error) int {
 //
 // Check reports only success or failure; Repair also reports whether a
 // repair was written and whether the checker asked for a reboot.
+//
+// Errors are found, or the checker did not run, when the error is a
+// *CommandError (match it with errors.As): ExitCode is the checker's own
+// status, or -1 when it was not started or was killed. It also matches
+// ErrTool when the checker is not available from a trusted location, and
+// ctx's error when ctx ended the run.
 func Check(ctx context.Context, device string, t Type) (CheckResult, error) {
 	res, err := checkDetailed(ctx, device, t, false)
 	return res, errs.At("filesystem", "Check", device, err)
@@ -96,15 +105,21 @@ func Check(ctx context.Context, device string, t Type) (CheckResult, error) {
 // enabled: e2fsck exiting 1 (errors corrected) or 2 (corrected, reboot
 // requested) is success, and vfat repairs that fsck.fat reports by exiting 1
 // are confirmed by a read-only recheck and then count as success.
-// Result.Repaired is set when the checker wrote corrections and the
-// filesystem is now consistent; Result.RebootRequired is set when e2fsck
+// CheckResult.Repaired is set when the checker wrote corrections and the
+// filesystem is now consistent; CheckResult.RebootRequired is set when e2fsck
 // exits with bit 2 set ("errors corrected, system should be rebooted").
 // xfs_repair and zpool scrub report neither, so their results are always
 // zero. ZFS ignores repair; see Check.
 //
+// Unmount the filesystem first: Repair does not look, and repairing a
+// mounted filesystem can damage it. Repair writes to the device, so it needs
+// write access, in practice root. One that fails or is stopped part way may
+// have written some corrections already.
+//
 // A failed check is returned as an error: a *CommandError carrying the
 // checker's output for a checker that ran or could not be started, and
-// ErrUnsupported for a type outside Supported().
+// ErrUnsupported for a type outside Supported(). The errors are those of
+// Check.
 func Repair(ctx context.Context, device string, t Type) (CheckResult, error) {
 	res, err := checkDetailed(ctx, device, t, true)
 	return res, errs.At("filesystem", "Repair", device, err)
