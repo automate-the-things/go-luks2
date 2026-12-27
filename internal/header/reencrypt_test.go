@@ -880,8 +880,71 @@ func TestReencryptWithResilienceMovesAChecksumRunToJournal(t *testing.T) {
 		t.Fatalf("keyslot %s %+v lost the run's mode or direction", got.KeyslotID, k)
 	}
 	oa, na := m.Keyslots[s.KeyslotID].Area, out.Keyslots[s.KeyslotID].Area
-	if oa.Offset != na.Offset || oa.Size != na.Size || m.Keyslots[s.KeyslotID].Priority != out.Keyslots[s.KeyslotID].Priority {
+	if oa.Offset != na.Offset || oa.Size != na.Size || !reflect.DeepEqual(m.Keyslots[s.KeyslotID].Priority, out.Keyslots[s.KeyslotID].Priority) {
 		t.Fatal("the resilience change moved the area or changed the priority")
+	}
+}
+
+// TestReencryptWithResilienceKeepsUnknownMembers: a member this package does
+// not model survives the change on every object, the reencrypt keyslot and its
+// area included, and only the old mode's own fields go.
+func TestReencryptWithResilienceKeepsUnknownMembers(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(encodeReencryptFixture(t, parseReencryptFixture(t, reencryptChecksumForward)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	marked := 0
+	mark := func(v any) {
+		if o, ok := v.(map[string]any); ok {
+			o["x_vendor"] = "keep"
+			marked++
+		}
+	}
+	mark(doc["config"])
+	mark(doc["config"].(map[string]any)["requirements"])
+	for _, table := range []string{"keyslots", "digests", "segments", "tokens"} {
+		objects, _ := doc[table].(map[string]any)
+		for _, o := range objects {
+			mark(o)
+			for _, member := range []string{"area", "kdf", "af"} {
+				mark(o.(map[string]any)[member])
+			}
+		}
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Metadata{}
+	if err := json.Unmarshal(raw, m); err != nil {
+		t.Fatal(err)
+	}
+	s := reencryptStateOf(t, m)
+	for _, to := range []string{ReencryptResilienceJournal, ReencryptResilienceNone} {
+		out, err := ReencryptWithResilience(m, s, to)
+		if err != nil {
+			t.Fatalf("%s: %v", to, err)
+		}
+		got := encodeReencryptFixture(t, out)
+		if n := bytes.Count(got, []byte(`"x_vendor":"keep"`)); n != marked {
+			t.Errorf("%s: %d of %d unknown members kept", to, n, marked)
+		}
+		var after map[string]any
+		if err := json.Unmarshal(got, &after); err != nil {
+			t.Fatal(err)
+		}
+		want := doc["keyslots"].(map[string]any)[s.KeyslotID].(map[string]any)["area"].(map[string]any)
+		area := after["keyslots"].(map[string]any)[s.KeyslotID].(map[string]any)["area"].(map[string]any)
+		for _, gone := range []string{"hash", "sector_size"} {
+			if _, there := area[gone]; there {
+				t.Errorf("%s: the area keeps the checksum field %s", to, gone)
+			}
+			delete(want, gone)
+		}
+		want["type"] = to
+		if !reflect.DeepEqual(area, want) {
+			t.Errorf("%s: area = %v, want %v", to, area, want)
+		}
 	}
 }
 

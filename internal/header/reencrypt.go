@@ -1029,7 +1029,7 @@ func reencryptKeyslotJSON(k ReencryptKeyslot, offset, size uint64) *Keyslot {
 
 // ReencryptWithResilience returns a deep copy of m whose reencrypt keyslot
 // records resilience in place of its own, with the same mode, direction,
-// area and priority: cryptsetup's change of resilience on resume
+// area, priority and unmodeled members: cryptsetup's change of resilience on resume
 // (reencrypt_update_flag with a new reenc_keyslot_store_data). A checksum,
 // journal or none run may move to journal or none; a data shift may not.
 // The verification digest, which covers the keyslot, is the caller's to
@@ -1052,23 +1052,23 @@ func ReencryptWithResilience(m *Metadata, s *ReencryptState, resilience string) 
 	if old == nil || old.Area == nil {
 		return nil, headerStructureError("reencrypt keyslot %s has no area", s.KeyslotID)
 	}
-	offset, err := strconv.ParseUint(old.Area.Offset, 10, 64)
-	if err != nil {
+	if _, err := strconv.ParseUint(old.Area.Offset, 10, 64); err != nil {
 		return nil, headerStructureError("reencrypt keyslot area offset %q", old.Area.Offset)
 	}
-	size, err := strconv.ParseUint(old.Area.Size, 10, 64)
-	if err != nil {
+	if _, err := strconv.ParseUint(old.Area.Size, 10, 64); err != nil {
 		return nil, headerStructureError("reencrypt keyslot area size %q", old.Area.Size)
 	}
 	out, err := cloneReencryptMetadata(m)
 	if err != nil {
 		return nil, err
 	}
-	k := s.Keyslot
-	k.Resilience, k.Hash, k.SectorSize = resilience, "", 0
-	ks := reencryptKeyslotJSON(k, offset, size)
-	ks.Priority = old.Priority
-	out.Keyslots[s.KeyslotID] = ks
+	// The copy is changed in place, so a member this package does not model
+	// stays on the keyslot and on its area; only the fields of the checksum
+	// mode go.
+	area := out.Keyslots[s.KeyslotID].Area
+	area.Type = resilience
+	delete(area.unknown, "hash")
+	delete(area.unknown, "sector_size")
 	return out, nil
 }
 
