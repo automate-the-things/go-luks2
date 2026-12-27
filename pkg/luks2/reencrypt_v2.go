@@ -151,6 +151,15 @@ func reencryptCipherChoice(cur string, curKeyBits int, p ReencryptParams) (strin
 	return cipher, bits, nil
 }
 
+// reencryptFIPSCipher refuses a destination cipher FIPS mode does not approve
+// for data encryption. The error matches ErrFIPSNotApproved and ErrUnsupported.
+func reencryptFIPSCipher(mode fips.Mode, cipher string) error {
+	if !mode || cipher == "aes-xts-plain64" {
+		return nil
+	}
+	return &errs.Error{Kind: ErrFIPSNotApproved, Detail: cipher + " is not FIPS-approved for data encryption", Err: ErrUnsupported}
+}
+
 // Reencrypt rotates the volume key: it re-encrypts the data segment in place
 // under a newly generated key, rebinds every keyslot of the current key to
 // the new one, and returns the new key. The run keeps cryptsetup's on-disk
@@ -371,15 +380,6 @@ func readHeaderForRun(dev *keyslotDevice) (*header.BinaryHeader, *header.Metadat
 		return nil, nil, err
 	}
 	return cur.Header, cur.Metadata, nil
-}
-
-// reencryptFIPSCipher refuses, in FIPS mode, a destination data cipher that
-// is not FIPS-approved for data encryption.
-func reencryptFIPSCipher(fipsMode fips.Mode, cipher string) error {
-	if fipsMode && cipher != "aes-xts-plain64" {
-		return &errs.Error{Kind: ErrUnsupported, Detail: cipher + " is not FIPS-approved for data encryption"}
-	}
-	return nil
 }
 
 // borrowPasses borrows every credential at once and hands them to fn.

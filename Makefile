@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff api-baseline coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish ci-image-cache-hash ci-free-disk ci-go-list ci-go-list-cmd
+.PHONY: api-dump api-diff api-baseline licence-check lint-gates coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish ci-image-cache-hash ci-free-disk ci-go-list ci-go-list-cmd
 
 # Default target
 .DEFAULT_GOAL := help
@@ -775,6 +775,13 @@ api-baseline: ## Record a deliberate API change: rewrite every test/tools/apidum
 	@LUKS2_SURFACE_UPDATE=1 $(GO) test -count=1 -run $(API_GOLDEN_TESTS) $(API_GOLDEN_PKGS)
 	@echo "recorded $(API_PKGS) in $(API_SURFACE), the CLI in internal/cli/testdata/surface and the tokens in pkg/*/testdata/tokens; review git diff"
 
+# Offline once the modules are cached: the toolchain image holds them all.
+licence-check: ## Gate: every resolved dependency carries a license on docs/licence-allowlist
+	@$(GO) run ./test/tools/licencecheck
+
+# CI's Lint job runs this target in the toolchain image on every non-draft PR.
+lint-gates: licence-check ## Run this repository's own gates of CI's Lint job
+
 release-images: ## Write the golden PBKDF2 and Argon2id volumes of release TAG (REV=<commit> when the tag is not local) with that release's own code into pkg/luks2/testdata/releases
 	@test -n "$(TAG)" || { echo "usage: make release-images TAG=<tag> [REV=<commit>]" >&2; exit 2; }
 	@set -e; rev="$(if $(REV),$(REV),$(TAG))"; top=$$(pwd); wt=$$(mktemp -d); \
@@ -1009,8 +1016,9 @@ security: gosec govulncheck verify trivy-fs ## Run the full §8 security suite (
 	@echo "$(COLOR_GREEN)✓ Security suite complete$(COLOR_RESET)"
 
 # Run in order from the recipe so make -j cannot gate on half-written profiles.
-ci: fmt-check vet lint security ## Run CI pipeline locally (format, lint, security suite, releasability gate, unit tests + coverage gate, build)
+ci: fmt-check vet lint security ## Run CI pipeline locally (format, lint, security suite, releasability gate, license check, unit tests + coverage gate, build)
 	@$(MAKE) --no-print-directory releasability
+	@$(MAKE) --no-print-directory licence-check
 	@$(MAKE) --no-print-directory api-diff
 	@$(MAKE) --no-print-directory test-unit
 	@$(MAKE) --no-print-directory coverage-gate
@@ -1025,6 +1033,7 @@ ci: fmt-check vet lint security ## Run CI pipeline locally (format, lint, securi
 	@echo "$(COLOR_GREEN)✓ Vet passed$(COLOR_RESET)"
 	@echo "$(COLOR_GREEN)✓ Lint passed$(COLOR_RESET)"
 	@echo "$(COLOR_GREEN)✓ Security scan passed$(COLOR_RESET)"
+	@echo "$(COLOR_GREEN)✓ License check passed$(COLOR_RESET)"
 	@echo "$(COLOR_GREEN)✓ API-diff gate passed (every disposition honored)$(COLOR_RESET)"
 	@echo "$(COLOR_GREEN)✓ Unit tests passed$(COLOR_RESET)"
 	@echo "$(COLOR_GREEN)✓ Unit coverage at or above every package floor$(COLOR_RESET)"

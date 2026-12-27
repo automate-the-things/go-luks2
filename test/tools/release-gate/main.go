@@ -59,6 +59,7 @@ import (
 )
 
 // githubServer is the one server whose API is GitHub's rather than Gitea's.
+// test/tools/require-tool declares the same server.
 const githubServer = "https://github.com"
 
 // maxBody bounds what is read from the forge. A status page is a few KiB.

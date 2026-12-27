@@ -33,10 +33,8 @@ other is a defect in whichever is behind.
 
 ## Rules for every command
 
-- A relative device or file path is resolved against the working directory
-  before it reaches the library, which takes absolute paths only. `unmount`
-  is the exception: it uses its mountpoint as written, so give it an
-  absolute path.
+- A relative device, file or mountpoint path is resolved against the working
+  directory before it reaches the library, which takes absolute paths only.
 - Root is needed to create a mapping, a loop device or a mount, and to
   write a block device. `info`, `keyslots`, `testkey`, the keyslot and token
   edits, and `header` work on a file you own without root.
@@ -155,14 +153,15 @@ Steps, in order:
 1. Refuse an unsupported filesystem or an unparsable size.
 2. Create the file at `size` (sparse), with `O_EXCL` and `O_NOFOLLOW`, mode
    0600. An existing file, or a symlink at the path, is refused.
-3. Read the passphrase and, from a terminal only, an optional label.
+3. Read the passphrase and, from a terminal only, an optional label: the whole
+   line, less leading and trailing white space.
 4. Format. The rest of the 16 MiB header region is filled with random bytes,
    so that much is allocated.
 5. Attach a loop device.
 6. Open it as `/dev/mapper/luks-auto`.
 7. Run `mkfs.<filesystem>` on the mapping with the label.
 
-If reading the passphrase or formatting fails, the file is deleted (only if it
+If reading the passphrase or the label, or formatting, fails, the file is deleted (only if it
 is still the file this run created) and the command exits with the failure's
 status.
 
@@ -358,7 +357,8 @@ types, is a usage error.
 luks2 unmount <mountpoint>
 ```
 
-Unmounts `<mountpoint>` with no flags. It refuses a path that `/proc/mounts`
+Unmounts `<mountpoint>` (made absolute first, as `mount` does) with no flags.
+It refuses a path that `/proc/mounts`
 does not list as a mount point (`Not mounted: <mountpoint>`, exit 1). If the
 kernel says the mount is busy, the command fails with `unmount syscall
 failed`; find the holder with `fuser -mv <mountpoint>`.

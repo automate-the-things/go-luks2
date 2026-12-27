@@ -31,6 +31,12 @@ could be chosen or run:
 - `kdf.Deriver` (`internal/kdf`), in `DerivePlain`, which `Derive` calls,
   before any derivation runs.
 
+The data cipher of a rotation has its own check, not a `RequireKDF` call:
+`reencryptFIPSCipher` (`pkg/luks2/reencrypt_v2.go`) accepts only
+`aes-xts-plain64` in FIPS mode. `Volume.Reencrypt` and `Volume.ResumeReencrypt`
+call it before they write anything, and the refusal matches both `ErrFIPSNotApproved` and
+`ErrUnsupported`.
+
 `RequireKDF` refuses the names `argon2i` and `argon2id`, compared without case
 or surrounding space, and passes every other name. `internal/kdf` also exports
 `DeriveArgon2i` and `DeriveArgon2id`, which run with no FIPS check. In

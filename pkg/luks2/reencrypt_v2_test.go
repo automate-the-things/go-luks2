@@ -269,8 +269,9 @@ func TestReencryptCipherChange(t *testing.T) {
 			if v.sys.fipsMode() && tc.wantCipher != "aes-xts-plain64" {
 				// Under the FIPS gate a non-approved target is refused,
 				// never replaced.
-				if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), p); !errors.Is(err, ErrUnsupported) {
-					t.Fatalf("Reencrypt to %s in FIPS mode: %v, want ErrUnsupported", tc.wantCipher, err)
+				_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), p)
+				if !errors.Is(err, ErrUnsupported) || !errors.Is(err, ErrFIPSNotApproved) {
+					t.Fatalf("Reencrypt to %s in FIPS mode: %v, want ErrUnsupported and ErrFIPSNotApproved", tc.wantCipher, err)
 				}
 				return
 			}
@@ -307,11 +308,54 @@ func TestReencryptCipherChange(t *testing.T) {
 			v.sys.fipsMode = func() fips.Mode { return fips.Mode(tc.fips) }
 			p := tc.p
 			p.Keyslots = rotSlot0(t)
-			if _, err := v.Reencrypt(context.Background(), key, p); !errors.Is(err, ErrUnsupported) {
+			_, err := v.Reencrypt(context.Background(), key, p)
+			if !errors.Is(err, ErrUnsupported) {
 				t.Fatalf("Reencrypt: %v, want ErrUnsupported", err)
+			}
+			if tc.fips && !errors.Is(err, ErrFIPSNotApproved) {
+				t.Fatalf("Reencrypt in FIPS mode: %v, want ErrFIPSNotApproved", err)
 			}
 			if !bytes.Equal(f.raw(t, 0, 16<<20+len(f.plain)), before) {
 				t.Fatal("a refused rotation wrote the image")
+			}
+		})
+	}
+}
+
+// TestReencryptRefusesANonApprovedCipherInFIPSMode checks the refusal of a
+// data cipher FIPS mode does not approve, named by the caller or kept from the
+// volume: it matches both errors, names the cipher and writes nothing.
+func TestReencryptRefusesANonApprovedCipherInFIPSMode(t *testing.T) {
+	const cbc = "aes-cbc-essiv:sha256"
+	for _, tc := range []struct {
+		name   string
+		mode   string
+		bits   int
+		params ReencryptParams
+	}{
+		{"named by the caller", "xts-plain64", 512, ReencryptParams{Cipher: cbc}},
+		{"kept from the volume", "cbc-essiv:sha256", 256, ReencryptParams{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := rotFixtureCipher(t, "aes", tc.mode, tc.bits)
+			before := f.raw(t, 0, 16<<20+len(f.plain))
+			v := rotOpen(t, f.path, reencTestSys())
+			key := rotUnlock(t, v)
+			v.sys.fipsMode = func() fips.Mode { return true }
+			p := tc.params
+			p.Keyslots = rotSlot0(t)
+
+			_, err := v.Reencrypt(context.Background(), key, p)
+			for _, want := range []error{ErrUnsupported, ErrFIPSNotApproved} {
+				if !errors.Is(err, want) {
+					t.Errorf("Reencrypt: %v, want a match for %v", err, want)
+				}
+			}
+			if err != nil && !strings.Contains(err.Error(), cbc) {
+				t.Errorf("Reencrypt: %v, want the cipher %s named", err, cbc)
+			}
+			if !bytes.Equal(f.raw(t, 0, 16<<20+len(f.plain)), before) {
+				t.Error("a refused rotation wrote the image")
 			}
 		})
 	}
@@ -476,8 +520,8 @@ func TestResumeReencryptRefusesANonApprovedDestinationInFIPSMode(t *testing.T) {
 	fipsSys := reencTestSys()
 	fipsSys.fipsMode = func() fips.Mode { return fips.Mode(true) }
 	v2 := rotOpen(t, f.path, fipsSys)
-	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{}); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("ResumeReencrypt to aes-cbc-essiv:sha256 in FIPS mode: %v, want ErrUnsupported", err)
+	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{}); !errors.Is(err, ErrUnsupported) || !errors.Is(err, ErrFIPSNotApproved) {
+		t.Fatalf("ResumeReencrypt to aes-cbc-essiv:sha256 in FIPS mode: %v, want ErrUnsupported and ErrFIPSNotApproved", err)
 	}
 	if !bytes.Equal(readFileBytes(t, f.path), before) {
 		t.Fatal("a refused FIPS resume changed the volume")

@@ -49,8 +49,8 @@ func confirmDestructive(e *env, prompt string, batch bool) error {
 	return nil
 }
 
-// readConfirmation reads one line, with no secrecy requirement: a
-// confirmation answer is not a credential.
+// readConfirmation reads one line, with no secrecy requirement: neither a
+// confirmation answer nor a volume label is a credential.
 func readConfirmation(r io.Reader) (string, error) {
 	var (
 		line []byte

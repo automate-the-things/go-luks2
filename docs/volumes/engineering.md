@@ -336,16 +336,14 @@ the cryptsetup two-way compatibility matrix
 
 **Fault injection**: the seam-var enforcement test (no package-level mutable
 `var` of func/interface type outside `errors.go`) is on and enforcing for
-every package under `pkg/` and `internal/`, `pkg/luks2` included, with an
-EMPTY allowlist (`test/makefile/seamvars_test.go`). The seams live in
+every package under `pkg/` and `internal/`, `pkg/luks2` included, with no
+exceptions (`test/makefile/seamvars_test.go`). The seams live in
 the unexported `volumeSys` each `*Volume` carries, so a test builds a `Volume`
 with its own `volumeSys` and shares no func or interface seam through package
 state. The check does not report package variables of other types:
 `reencryptTestMaxHotzone` and `keyslotLockWait` in `pkg/luks2`, which are
 variables for tests, and the `dataFormatter` hook in `internal/integrity`,
-which `pkg/dmcrypt` registers. A separate test
-(`TestSeamAllowlistNamesOnlyRealSeams`) keeps the allowlist
-honest if one is ever added.
+which `pkg/dmcrypt` registers.
 
 Integration tests live under `test/integration/<package>/`, except
 `test/internal/harness/system_integration_test.go` and five white-box files in
@@ -713,8 +711,9 @@ keyslot gains its twin. At the finish the old keyslots and the old digest go.
 **Cipher change**. `Cipher` and `KeySize` choose among `Format`'s ciphers:
 `aes-xts-plain64` with 256 or 512 bits and `aes-cbc-essiv:sha256` with 256.
 Any other pair is `ErrUnsupported`. In FIPS mode only `aes-xts-plain64` is
-accepted; a non-approved choice is refused, never replaced. The sector size
-does not change.
+accepted; a non-approved choice is refused with an error that matches both
+`ErrFIPSNotApproved` and `ErrUnsupported`, never replaced. The sector size does
+not change.
 
 **Resilience** (cryptsetup `reencrypt_hotzone_protect_final`,
 `reencrypt_recover_segment`, `reencrypt_length`):

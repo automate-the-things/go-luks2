@@ -305,6 +305,80 @@ func TestRunKillsTheWholeGroupWhenTermIsIgnored(t *testing.T) {
 	}
 }
 
+// TestNoGroupKillAfterTheGroupHasExited: once the whole group is gone its
+// number can belong to another group, so the delayed SIGKILL must not go out.
+func TestNoGroupKillAfterTheGroupHasExited(t *testing.T) {
+	const grace = 500 * time.Millisecond
+	bin := trustedDir(t)
+	pidFile := childPIDFIFO(t, bin)
+	writeScript(t, filepath.Join(bin, "quits"), "echo $$ > "+pidFile+"\nexec sleep 30\n")
+
+	// A SIGKILL that finds no process went to an empty group. One that finds a
+	// member still running is the kill doing its work on a slow machine.
+	stray := make(chan int, 1)
+	kill := func(pid int, sig syscall.Signal) error {
+		err := syscall.Kill(pid, sig)
+		if sig == syscall.SIGKILL && errors.Is(err, syscall.ESRCH) {
+			stray <- pid
+		}
+		return err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := (Tools{Dirs: []string{bin}, KillGrace: grace, kill: kill}).Run(ctx, "quits")
+		done <- err
+	}()
+	leader := readChildPID(t, pidFile)
+
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run canceled while running = %v, want context.Canceled", err)
+	}
+	select {
+	case pid := <-stray:
+		t.Fatalf("SIGKILL was sent to %d after group %d had exited", pid, leader)
+	case <-time.After(2 * grace):
+	}
+}
+
+// TestRunKillsAChildThatOutlivesTheLeader: the leader exits on SIGTERM and Run
+// returns, but a child that ignores SIGTERM keeps the group alive, so the
+// delayed SIGKILL still goes out.
+func TestRunKillsAChildThatOutlivesTheLeader(t *testing.T) {
+	bin := trustedDir(t)
+	pidFile := childPIDFIFO(t, bin)
+	// The child reports its PID itself, once it ignores SIGTERM, and holds
+	// none of the leader's output open.
+	writeScript(t, filepath.Join(bin, "orphans"),
+		"/bin/sh -c 'trap \"\" TERM; echo $$ > "+pidFile+"; exec sleep 30' >/dev/null 2>&1 &\nwait\n")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := (Tools{Dirs: []string{bin}, KillGrace: 200 * time.Millisecond}).Run(ctx, "orphans")
+		done <- err
+	}()
+	pid := readChildPID(t, pidFile)
+
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run canceled while running = %v, want context.Canceled", err)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		state, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)) // #nosec G304 -- /proc/<pid> of a PID this test itself started
+		if err != nil || strings.Contains(string(state), "State:\tZ ") {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the child (pid %d) outlived the leader and the grace:\n%s", pid, state)
+		}
+	}
+}
+
 // TestOutputMapsACanceledCtxToItsError is S9: the stdout-only runner reports
 // a cancellation the way Run does.
 func TestOutputMapsACanceledCtxToItsError(t *testing.T) {

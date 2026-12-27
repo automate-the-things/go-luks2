@@ -66,6 +66,7 @@ github.com/jeremyhahn/go-luks2/pkg/wipe                           unit      90
 github.com/jeremyhahn/go-luks2/test/tools/apidump                unit      90
 github.com/jeremyhahn/go-luks2/test/makefile                     unit      none
 github.com/jeremyhahn/go-luks2/test/integration/cli/commands     unit      90
+github.com/jeremyhahn/go-luks2/test/internal/gomod                unit      90
 github.com/jeremyhahn/go-luks2/test/internal/labstrings           unit      90
 github.com/jeremyhahn/go-luks2/test/tools/releasability-gate      unit      90
 github.com/jeremyhahn/go-luks2/test/tools/require-tool            unit      90
@@ -73,3 +74,4 @@ github.com/jeremyhahn/go-luks2/test/tools/release-gate            unit      90
 github.com/jeremyhahn/go-luks2/test/ci/workflows                 unit      none
 github.com/jeremyhahn/go-luks2/test/tools/docker-run              unit      90
 github.com/jeremyhahn/go-luks2/test/tools/consumercheck           unit      90
+github.com/jeremyhahn/go-luks2/test/tools/licencecheck            unit      90
