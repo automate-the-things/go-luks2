@@ -54,7 +54,7 @@ func readLoopStateIn(root, device string) (loopState, error) {
 		// is attached to nothing. This is the authoritative negative.
 		return loopState{}, nil
 	case err != nil:
-		return loopState{}, err
+		return loopState{}, &errs.Error{Kind: errs.ErrIO, Detail: "cannot read the backing file of " + name, Err: err}
 	}
 
 	backing := strings.TrimRight(string(data), "\n")

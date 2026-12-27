@@ -7,11 +7,14 @@
 package loop
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
 // fakeLoopSysfs builds a sysfs root in which each named loop device is attached
@@ -97,6 +100,9 @@ func TestReadLoopStateInPropagatesAnUnreadableEntry(t *testing.T) {
 	st, err := readLoopStateIn(root, "/dev/loop0")
 	if err == nil {
 		t.Fatal("an unreadable sysfs entry was reported as 'not attached'")
+	}
+	if !errors.Is(err, errs.ErrIO) || !errors.Is(err, unix.EISDIR) {
+		t.Errorf("readLoopStateIn() = %v, want an ErrIO wrapping EISDIR", err)
 	}
 	if st.backing != "" {
 		t.Errorf("backing = %q, want %q alongside the error", st.backing, "")

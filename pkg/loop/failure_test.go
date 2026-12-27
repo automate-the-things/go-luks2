@@ -80,8 +80,8 @@ func TestFindLoopDeviceInReportsAnUnreadableSysBlockRoot(t *testing.T) {
 	s.readDir = func(string) ([]os.DirEntry, error) { return nil, want }
 
 	_, _, _, err := findLoopDeviceIn(t.TempDir(), file, s)
-	if !errors.Is(err, want) {
-		t.Errorf("findLoopDeviceIn() = %v, want the readDir error", err)
+	if !errors.Is(err, errs.ErrIO) || !errors.Is(err, want) {
+		t.Errorf("findLoopDeviceIn() = %v, want an ErrIO wrapping the readDir error", err)
 	}
 }
 
