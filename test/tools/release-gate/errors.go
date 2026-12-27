@@ -50,8 +50,9 @@ func (e *AncestryError) Error() string {
 
 func (e *AncestryError) Unwrap() error { return e.Err }
 
-// GateFailedError reports that CI's gate finished on the tagged commit and did
-// not pass.
+// GateFailedError reports that a gate, CI's or the Signatures workflow's,
+// finished on the tagged commit and did not pass, or that its workflow run
+// ended without the gate job. Gate names which one.
 type GateFailedError struct {
 	SHA   string
 	Gate  string
@@ -64,7 +65,8 @@ func (e *GateFailedError) Error() string {
 		e.Gate, e.State, e.SHA)
 }
 
-// GateTimeoutError reports a gate that never reported a result in time.
+// GateTimeoutError reports a gate that never reported a result in time. LastErr
+// is the last read's error, or nil when that read found the gate unfinished.
 type GateTimeoutError struct {
 	SHA     string
 	Gate    string

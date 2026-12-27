@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command release-gate refuses a release unless the tagged commit is on main
-// and CI's gate passed for that exact commit. .github/workflows/release.yml
-// runs it before anything is built or published:
+// and both CI's gate and the Signatures workflow passed for that exact commit.
+// .github/workflows/release.yml runs it before anything is built or published:
 //
 //	go run ./test/tools/release-gate -sha <commit> -main-ref <ref> \
 //	    -status-context 'CI / CI Gate (push)' -workflow ci.yml -job-name 'CI Gate'
@@ -33,12 +33,16 @@
 // commit the same way (the "Signatures / Signatures (push)" status on Gitea,
 // the Signatures job of the latest push-to-main run on github.com): commit
 // signatures are checked there, outside CI Gate, so a green CI Gate alone
-// does not let a release through. Either way only "passed" lets the release through. A gate that failed, errored, was canceled or reported
-// anything this command does not recognize stops it at once. A gate that
-// reports nothing before the deadline also stops it.
+// does not let a release through. Either way only "passed" lets the release
+// through. A gate that failed, errored, was canceled or reported anything this
+// command does not recognize stops it at once. A gate that reports nothing
+// before the deadline also stops it. The two gates are read one after the
+// other and each gets the whole -timeout, so the longest wait is twice that.
 //
-// The token comes from FORGE_TOKEN in the environment, never from a flag, so
-// it does not appear in a process listing.
+// The forge and the repository come from GITHUB_SERVER_URL and
+// GITHUB_REPOSITORY, which the runner sets; on github.com GITHUB_API_URL
+// overrides https://api.github.com. The token comes from FORGE_TOKEN in the
+// environment, never from a flag, so it does not appear in a process listing.
 package main
 
 import (
@@ -133,10 +137,10 @@ func parseArgs(args []string, stderr io.Writer) (request, error) {
 	var req request
 	fs.StringVar(&req.sha, "sha", "", "the tagged commit, 40 hex digits")
 	fs.StringVar(&req.mainRef, "main-ref", "", "a ref naming main's tip, fetched before this runs")
-	fs.StringVar(&req.statusContext, "status-context", "", "the commit-status context of CI's gate (Gitea)")
-	fs.StringVar(&req.workflow, "workflow", "", "the CI workflow's file name under .github/workflows (github.com)")
-	fs.StringVar(&req.jobName, "job-name", "", "the name of CI's gate job (github.com)")
-	fs.DurationVar(&req.timeout, "timeout", 2*time.Hour, "how long to wait for the gate to report")
+	fs.StringVar(&req.statusContext, "status-context", "", "the commit-status context of CI's gate (read on Gitea, always required)")
+	fs.StringVar(&req.workflow, "workflow", "", "the CI workflow's file name under .github/workflows (read on github.com, always required)")
+	fs.StringVar(&req.jobName, "job-name", "", "the name of CI's gate job (read on github.com, always required)")
+	fs.DurationVar(&req.timeout, "timeout", 2*time.Hour, "how long to wait for each of the two gates to report")
 	fs.DurationVar(&req.poll, "poll", 30*time.Second, "how often to ask")
 	if err := fs.Parse(args); err != nil {
 		return request{}, &UsageError{Problem: err.Error()}
@@ -257,7 +261,9 @@ func gateReader(h host, req request) (reader, string, error) {
 	}, req.statusContext, nil
 }
 
-// waitForGate polls until the gate passes, fails, or the deadline expires.
+// waitForGate polls until the gate passes, fails, or the deadline expires. The
+// deadline is req.timeout from this call, so each gate has its own. A transient
+// read error is retried until then; any other read error is returned at once.
 func waitForGate(out io.Writer, h host, req request, name string, read reader) error {
 	deadline := h.clock.Now().Add(req.timeout)
 	var lastErr error
@@ -285,8 +291,9 @@ func waitForGate(out io.Writer, h host, req request, name string, read reader) e
 	}
 }
 
-// fetch GETs u and decodes a JSON body into v. A 5xx or an unanswered request
-// is transient; any other non-200 is final.
+// fetch GETs u and decodes a JSON body into v. A 5xx, an unanswered request
+// or a body cut off while it is read is transient; any other non-200, and a
+// body that does not decode, is final.
 func fetch(h host, u, auth string, v any) error {
 	r, err := http.NewRequest(http.MethodGet, u, nil)
 	if err != nil {
