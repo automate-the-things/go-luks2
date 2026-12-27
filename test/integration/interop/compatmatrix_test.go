@@ -9,7 +9,6 @@ package interop_test
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
@@ -73,96 +72,6 @@ func csVolume(t *testing.T, args ...string) string {
 	return loop
 }
 
-// FormatOptions and Format are the old FormatOptions/luks2.Format
-// free-function shape, forwarded onto (*luks2.Volume).Format the same way
-// test/integration/luks2/common_test.go's copy does: B.6 moved Format
-// behind the Volume, and the on-disk container it writes is the same
-// regardless of which shape chose it.
-type FormatOptions struct {
-	Device          string
-	Passphrase      []byte
-	Label           string
-	Subsystem       string
-	Cipher          string
-	CipherMode      string
-	KeySize         int
-	HashAlgo        string
-	SectorSize      int
-	KDFType         string
-	PBKDFIterTime   int
-	PBKDFIterations int
-	Argon2Time      int
-	Argon2Memory    int
-	Argon2Parallel  int
-	MetadataSize    int
-}
-
-func Format(opts FormatOptions) error {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, opts.Device)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = v.Close() }()
-
-	pass, err := enclave.NewMemoryCopy(opts.Passphrase)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = pass.Destroy() }()
-
-	return v.Format(ctx, pass, formatParamsForTest(opts))
-}
-
-// formatParamsForTest converts the old flat FormatOptions shape into
-// FormatParams, resolving only the spellings this package's own fixtures
-// pass.
-func formatParamsForTest(opts FormatOptions) luks2.FormatParams {
-	cipher := opts.Cipher
-	if cipher != "" {
-		mode := opts.CipherMode
-		if mode == "" {
-			mode = "xts-plain64"
-		}
-		cipher = cipher + "-" + mode
-	}
-
-	var hash crypto.Hash
-	switch opts.HashAlgo {
-	case "sha512":
-		hash = crypto.SHA512
-	case "sha256":
-		hash = crypto.SHA256
-	}
-
-	kdf := luks2.KDFParams{
-		IterTime:   time.Duration(opts.PBKDFIterTime) * time.Millisecond,
-		Iterations: opts.PBKDFIterations,
-		Time:       opts.Argon2Time,
-		MemoryKiB:  opts.Argon2Memory,
-		Parallel:   opts.Argon2Parallel,
-	}
-	switch opts.KDFType {
-	case "", "pbkdf2":
-		kdf.Type = luks2.KDFPBKDF2
-	case "pbkdf2-sha256":
-		kdf.Type, kdf.Hash = luks2.KDFPBKDF2, crypto.SHA256
-	case "pbkdf2-sha512":
-		kdf.Type, kdf.Hash = luks2.KDFPBKDF2, crypto.SHA512
-	case string(luks2.KDFArgon2i):
-		kdf.Type = luks2.KDFArgon2i
-	case string(luks2.KDFArgon2id):
-		kdf.Type = luks2.KDFArgon2id
-	}
-
-	return luks2.FormatParams{
-		Label: opts.Label, Subsystem: opts.Subsystem,
-		Cipher: cipher, KeySize: opts.KeySize, Hash: hash,
-		SectorSize: opts.SectorSize, MetadataSize: opts.MetadataSize,
-		KDF: kdf,
-	}
-}
-
 func libVolume(t *testing.T, opts FormatOptions) string {
 	t.Helper()
 	loop, _ := activationLoop(t, "matrix.img", 96, nil)
@@ -220,171 +129,6 @@ func migrateToFIPSForTest(device string, passphrase []byte) (*luks2.Migration, e
 	return v.MigrateToFIPS(ctx, pass, luks2.MigrateParams{})
 }
 
-// AddKeyOptions and AddKey are the old free-function shape, forwarded onto
-// (*luks2.Volume).AddKeyslot the same way Format above forwards onto
-// (*luks2.Volume).Format. Every caller here discards the slot number, so
-// AddKey keeps returning just an error.
-type AddKeyOptions struct {
-	Keyslot         *int
-	KDFType         string
-	Hash            string
-	Argon2Time      int
-	Argon2Memory    int
-	Argon2Parallel  int
-	PBKDFIterTime   int
-	PBKDFIterations int
-}
-
-func AddKey(device string, existing, newPassphrase []byte, opts *AddKeyOptions) error {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, device)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = v.Close() }()
-
-	pass, err := enclave.NewMemoryCopy(existing)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = pass.Destroy() }()
-
-	key, err := v.Unlock(ctx, pass)
-	if err != nil {
-		return err
-	}
-	defer key.Destroy()
-
-	newCred, err := enclave.NewMemoryCopy(newPassphrase)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = newCred.Destroy() }()
-
-	_, err = v.AddKeyslot(ctx, key, newCred, keyslotParamsForTest(opts))
-	return err
-}
-
-// changeKeyForTest unlocks slot with oldPass and replaces its credential
-// with newPass, the way the pre-redesign library's
-// luks2.ChangeKey(device, oldPass, newPass, slot) did before B.6 moved it
-// behind (*luks2.Volume).ChangeKeyslot.
-func changeKeyForTest(device string, oldPass, newPass []byte, slot int) error {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, device)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = v.Close() }()
-
-	old, err := enclave.NewMemoryCopy(oldPass)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = old.Destroy() }()
-	key, err := v.UnlockKeyslot(ctx, slot, old)
-	if err != nil {
-		return err
-	}
-	defer key.Destroy()
-
-	newCred, err := enclave.NewMemoryCopy(newPass)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = newCred.Destroy() }()
-
-	_, err = v.ChangeKeyslot(ctx, key, newCred, luks2.KeyslotParams{})
-	return err
-}
-
-// removeKeyForTest unlocks slot with passphrase and removes it, the way
-// the pre-redesign library's luks2.RemoveKey(device, passphrase, slot) did
-// before B.6 deleted it: credential checks are CLI policy now
-// (Unlock/UnlockKeyslot, then RemoveKeyslot).
-func removeKeyForTest(device string, passphrase []byte, slot int) error {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, device)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = v.Close() }()
-
-	pass, err := enclave.NewMemoryCopy(passphrase)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = pass.Destroy() }()
-	key, err := v.UnlockKeyslot(ctx, slot, pass)
-	if err != nil {
-		return err
-	}
-	key.Destroy()
-
-	return v.RemoveKeyslot(ctx, slot)
-}
-
-// killSlotForTest authenticates with passphrase against ANY bound keyslot
-// and then removes targetSlot regardless of which slot verified it, the
-// way the pre-redesign library's luks2.KillSlot(device, passphrase,
-// targetSlot) did before B.6 deleted it.
-func killSlotForTest(device string, passphrase []byte, targetSlot int) error {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, device)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = v.Close() }()
-
-	pass, err := enclave.NewMemoryCopy(passphrase)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = pass.Destroy() }()
-	key, err := v.Unlock(ctx, pass)
-	if err != nil {
-		return err
-	}
-	key.Destroy()
-
-	return v.RemoveKeyslot(ctx, targetSlot)
-}
-
-// keyslotParamsForTest converts the old flat AddKeyOptions shape into
-// KeyslotParams, resolving only the spellings this package's own fixtures
-// pass. Priority defaults to PriorityNormal: KeyslotParams's zero value is
-// PriorityIgnore, and every AddKeyOptions-shaped caller expects the old
-// AddKey's always-normal-priority behavior.
-func keyslotParamsForTest(opts *AddKeyOptions) luks2.KeyslotParams {
-	if opts == nil {
-		return luks2.KeyslotParams{Priority: luks2.PriorityNormal}
-	}
-
-	kdf := luks2.KDFParams{
-		IterTime:   time.Duration(opts.PBKDFIterTime) * time.Millisecond,
-		Iterations: opts.PBKDFIterations,
-		Time:       opts.Argon2Time,
-		MemoryKiB:  opts.Argon2Memory,
-		Parallel:   opts.Argon2Parallel,
-	}
-	switch opts.KDFType {
-	case "", "pbkdf2":
-		kdf.Type = luks2.KDFPBKDF2
-	case string(luks2.KDFArgon2i):
-		kdf.Type = luks2.KDFArgon2i
-	case string(luks2.KDFArgon2id):
-		kdf.Type = luks2.KDFArgon2id
-	}
-	switch opts.Hash {
-	case "sha256":
-		kdf.Hash = crypto.SHA256
-	case "sha512":
-		kdf.Hash = crypto.SHA512
-	}
-
-	return luks2.KeyslotParams{Slot: opts.Keyslot, Priority: luks2.PriorityNormal, KDF: kdf}
-}
-
 func csAddKey(t *testing.T, device, passphrase string, extra ...string) {
 	t.Helper()
 	args := append([]string{"luksAddKey", "--key-file", matrixKeyFile(t, []byte(matrixPassphrase))}, matrixCheap...)
@@ -429,18 +173,6 @@ func mappingExists(name string) bool {
 func csClose(t *testing.T, name string) {
 	t.Helper()
 	mustCryptsetupPassphrase(t, "", "close", name)
-}
-
-func waitForNode(t *testing.T, name string) string {
-	t.Helper()
-	for i := 0; i < 50; i++ {
-		if path, err := GetMappedDevicePath(name); err == nil {
-			return path
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("the mapping %s never appeared", name)
-	return ""
 }
 
 func mappingRegions(t *testing.T, name string, write []byte) []byte {
@@ -1794,22 +1526,6 @@ func TestCompatAmplifiedDigestsAreRefusedByBothTools(t *testing.T) {
 	t.Cleanup(func() { releaseVolume(t, name) })
 	if err := Unlock(loop, []byte(matrixPassphrase), name); !errors.Is(err, luks2.ErrInvalidHeader) {
 		t.Fatalf("Unlock on the amplified header = %v, want ErrInvalidHeader", err)
-	}
-}
-
-func writeRawMetadata(t *testing.T, path string, hdr *header.BinaryHeader, metadata *header.Metadata) {
-	t.Helper()
-	jsonData, err := header.MarshalCanonicalJSON(metadata)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatalf("open %s: %v", path, err)
-	}
-	defer func() { _ = f.Close() }()
-	if err := header.WriteEncodedHeader(f, hdr, jsonData, int(hdr.HeaderSize), (*os.File).Sync); err != nil { // #nosec G115 -- read back from a header ReadHeader bounded
-		t.Fatalf("write: %v", err)
 	}
 }
 

@@ -11,40 +11,14 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
 // Keyslot safety on a loop device: a cryptsetup volume with a 4 KiB key file, a differing keyslot key size and an unbound keyslot.
-
-func cryptsetupRun(t *testing.T, stdin string, args ...string) {
-	t.Helper()
-
-	cmd := exec.Command("cryptsetup", args...) // #nosec G204 -- arguments are test constants and temp paths
-	cmd.Stdin = strings.NewReader(stdin)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("cryptsetup %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
-}
-
-func waitForNode(t *testing.T, name string) string {
-	t.Helper()
-
-	for i := 0; i < 50; i++ {
-		if path, err := GetMappedDevicePath(name); err == nil {
-			return path
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("the mapping %s never appeared", name)
-	return ""
-}
 
 func TestCryptsetupKeyfileVolumeWithAnUnboundKeyOnARealDevice(t *testing.T) {
 	requireRoot(t)

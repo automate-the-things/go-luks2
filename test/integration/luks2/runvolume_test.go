@@ -25,16 +25,7 @@ var runSuite *harness.Suite
 // mapping draws its name from the one rule in test/internal/harness.
 func runVolume(t *testing.T, base string) string {
 	t.Helper()
-
-	if runSuite == nil {
-		t.Fatalf("runVolume(%q): TestMain did not register the suite, so this name would be "+
-			"host-global and could collide with a concurrent run.", base)
-	}
-	name, err := runSuite.VolumeName(base)
-	if err != nil {
-		t.Fatalf("runVolume(%q): %v", base, err)
-	}
-	return name
+	return runSuite.RunVolume(t, base)
 }
 
 // TestMain records the loop devices and dm mappings this suite creates; the cross-run reaper removes what a killed run left.
@@ -55,15 +46,7 @@ func TestMain(m *testing.M) {
 // covered half is actually wired: a recorded root nothing allocates under is
 // a record of nothing.
 func TestSuiteAllocatesUnderTheRecordedTempRoot(t *testing.T) {
-	root := filepath.Clean(os.Getenv("TMPDIR"))
-	if root == "" || root == "." {
-		t.Fatal("TMPDIR is unset; the suite is allocating outside any recorded root")
-	}
-
-	got := filepath.Clean(t.TempDir())
-	if !strings.HasPrefix(got, root+string(filepath.Separator)) {
-		t.Fatalf("t.TempDir() returned %q, which is not under the recorded root %q", got, root)
-	}
+	root := harness.RequireRecordedTempRoot(t)
 
 	f, err := os.CreateTemp("", "luks2-integration-*.img")
 	if err != nil {
