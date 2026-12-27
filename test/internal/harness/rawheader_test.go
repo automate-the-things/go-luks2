@@ -75,23 +75,6 @@ func TestReadHeaderOnAMissingFileFails(t *testing.T) {
 	}
 }
 
-func TestReadSecondaryHeaderReadsAFormattedContainer(t *testing.T) {
-	path := formatRawHeaderFixture(t)
-	hdr, metadata, err := ReadSecondaryHeader(path)
-	if err != nil {
-		t.Fatalf("ReadSecondaryHeader(%q) = %v", path, err)
-	}
-	if hdr == nil || metadata == nil {
-		t.Fatalf("ReadSecondaryHeader(%q) = %v, %v, want both populated", path, hdr, metadata)
-	}
-}
-
-func TestReadSecondaryHeaderOnAMissingFileFails(t *testing.T) {
-	if _, _, err := ReadSecondaryHeader(filepath.Join(t.TempDir(), "absent.img")); err == nil {
-		t.Fatal("ReadSecondaryHeader on a missing file = nil, want the open error")
-	}
-}
-
 func TestIsLUKSRecognizesTheMagicItsAbsenceAndATooSmallFile(t *testing.T) {
 	path := formatRawHeaderFixture(t)
 	if ok, err := IsLUKS(path); err != nil || !ok {

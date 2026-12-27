@@ -48,17 +48,6 @@ func ReadCurrentHeader(device string) (*header.BinaryHeader, *header.Metadata, e
 	return cur.Header, cur.Metadata, nil
 }
 
-// ReadSecondaryHeader reads and validates the SECOND LUKS2 header copy, the
-// one carrying the SKUL magic. See ReadHeader.
-func ReadSecondaryHeader(device string) (*header.BinaryHeader, *header.Metadata, error) {
-	f, err := os.Open(device) // #nosec G304 -- the test's own fixture path
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { _ = f.Close() }()
-	return header.ReadSecondaryHeaderFrom(f)
-}
-
 // IsLUKS reports whether device carries the LUKS magic at offset 0, LUKS1 or
 // LUKS2. IsLUKS2 narrows that to the version this library reads.
 func IsLUKS(device string) (bool, error) {
