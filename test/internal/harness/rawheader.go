@@ -146,7 +146,8 @@ func WipeKeyslot(device string, slot int) error {
 }
 
 // VolumeDetails is what VolumeInfo reports: the shape luks2.GetVolumeInfo
-// (DELETE, B.6) returned before the redesign, which (*luks2.Header)'s accessors replace.
+// (DELETE, B.6) returned before the redesign, which (*luks2.Header)'s
+// accessors replace.
 type VolumeDetails struct {
 	UUID           string
 	Label          string

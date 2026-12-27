@@ -83,7 +83,7 @@ func TestCryptsetupKeyfileVolumeWithAnUnboundKeyOnARealDevice(t *testing.T) {
 	if err := Unlock(loop, keyFile, ours); err != nil {
 		t.Fatalf("Unlock with cryptsetup's 4 KiB key file failed: %v", err)
 	}
-	pattern := bytes.Repeat([]byte("lane-a plaintext "), 4096)
+	pattern := bytes.Repeat([]byte("key file plaintext "), 4096)
 	node := waitForNode(t, ours)
 	if err := os.WriteFile(node, pattern, 0o600); err != nil {
 		t.Fatalf("write through this package's mapping: %v", err)
