@@ -857,7 +857,7 @@ func TestInvalidKeyslotErrorKeepsItsCause(t *testing.T) {
 	if errors.Is(err, ErrWrongKey) {
 		t.Fatalf("wrapper matches a sentinel it does not stand for: %v", err)
 	}
-	want := ErrKeyslotNotFound.Error() + `: keyslot 3 declares an anti-forensic: ` + ErrUnsupported.Error()
+	const want = "luks2: invalid keyslot: keyslot 3 declares an anti-forensic: the device cannot be read past the page cache, so what is on the medium cannot be confirmed"
 	if err.Error() != want {
 		t.Fatalf("message is %q, want %q", err.Error(), want)
 	}
