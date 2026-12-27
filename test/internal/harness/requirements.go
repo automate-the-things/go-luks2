@@ -36,8 +36,9 @@ func RequireCryptsetup(t *testing.T) {
 	}
 }
 
-// RequireRecordedTempRoot fails the calling test unless t.TempDir() is below
-// the run root BeginSuite recorded and pointed TMPDIR at. It returns that root.
+// RequireRecordedTempRoot fails the calling test unless TMPDIR is set and
+// t.TempDir() is below it. It returns TMPDIR, which BeginSuite points at the run
+// root it recorded; it does not check that BeginSuite ran.
 func RequireRecordedTempRoot(t *testing.T) string {
 	t.Helper()
 	root := filepath.Clean(os.Getenv("TMPDIR"))
