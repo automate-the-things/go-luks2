@@ -1,6 +1,6 @@
 # Filesystems — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 `pkg/filesystem` makes, checks, repairs, detects and inspects filesystems on a
@@ -21,7 +21,8 @@ Two mechanisms, split by what the work needs:
 | `Mount`, `Unmount` | `mount(2)` and `umount2(2)` syscalls (root) |
 | `IsMounted`, `DeviceMounted` | Reads `/proc/mounts` and `/proc/self/mountinfo` |
 
-Every function takes a device PATH, never a device-mapper mapping name.
+A device is named by its PATH (by its number in `DeviceMounted`), never by a
+device-mapper mapping name.
 Turning a mapping name into a path, and checking that the path really names
 that mapping, is the caller's job; the CLI does it with device-mapper
 before it calls here. The one exception to "device path" is
@@ -31,7 +32,7 @@ ZFS `Check`/`Repair`, which take a pool name.
 
 | Alternative | Why not |
 |---|---|
-| Link libblkid, libext2fs and friends | cgo, and a second implementation of each tool's behaviour to keep in step with the distribution's |
+| Link libblkid, libext2fs and friends | cgo, and a second implementation of each tool's behavior to keep in step with the distribution's |
 | Write each filesystem's `mkfs` and `fsck` in Go | The tools are what an operator expects to have run; their output and exit codes are the contract |
 | Resolve tools through the caller's `PATH` | A hostile `PATH` or a writable directory on it would run attacker code as root; see below |
 | Refuse `Mount` over an existing mount point | Linux permits stacking, so "already mounted" is a legal state; a caller that cares asks `IsMounted` |
@@ -70,8 +71,9 @@ caller ──► Mount/Unmount ────────────────�
 caller ──► IsMounted/DeviceMounted ─────────► /proc/mounts, /proc/self/mountinfo
 ```
 
-Nothing is persisted by the package. Every function checks `ctx` first and
-returns before touching a device or starting a tool when it is already done.
+Nothing is persisted by the package. Every function that takes a `ctx`
+checks it first and returns before touching a device or starting a tool when it
+is already done.
 
 ## What it deliberately does not do
 
