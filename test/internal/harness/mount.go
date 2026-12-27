@@ -14,7 +14,9 @@ import (
 	"github.com/jeremyhahn/go-luks2/pkg/filesystem"
 )
 
-// MountOptions is the pre-redesign library's luks2.MountOptions shape.
+// MountOptions is the pre-redesign library's luks2.MountOptions shape. Device
+// is a device-mapper mapping name, not a path. An empty FSType means the type is
+// detected.
 type MountOptions struct {
 	Device     string
 	MountPoint string
@@ -44,6 +46,8 @@ func Mount(opts MountOptions) error {
 
 // Unmount unmounts mountPoint, the way the pre-redesign library's
 // luks2.Unmount did, translating raw umount2(2) flags the same way it did.
+// MNT_FORCE, MNT_DETACH and MNT_EXPIRE are passed on; any other flag is dropped
+// without an error.
 func Unmount(mountPoint string, flags int) error {
 	var uf filesystem.UnmountFlags
 	if flags&unix.MNT_FORCE != 0 {
@@ -58,7 +62,7 @@ func Unmount(mountPoint string, flags int) error {
 	return filesystem.Unmount(context.Background(), mountPoint, uf)
 }
 
-// IsMounted reports whether path is a mount point, the way the pre-redesign
+// IsMounted reports whether mountPoint is a mount point, the way the pre-redesign
 // library's luks2.IsMounted did.
 func IsMounted(mountPoint string) (bool, error) {
 	return filesystem.IsMounted(context.Background(), mountPoint)
@@ -68,7 +72,8 @@ func IsMounted(mountPoint string) (bool, error) {
 // name is mounted, the way the pre-redesign library's luks2.IsMappingMounted
 // did before the API redesign retired it in favor of this exact composition:
 // dmcrypt.Lookup to resolve the mapping's device number, then
-// filesystem.DeviceMounted to match it against /proc/self/mountinfo.
+// filesystem.DeviceMounted to match it against /proc/self/mountinfo. A mapping
+// that is not active is reported as not mounted, with no error.
 func IsMappingMounted(name string) (bool, error) {
 	m, err := dmcrypt.Lookup(context.Background(), name)
 	if err != nil {
