@@ -194,8 +194,6 @@ func wipeProbeHeaderCopy(f *os.File, offset int64) (size int64, valid, ok bool) 
 }
 
 // keyslotWipeChunk is how much of a keyslot area is zeroed per write.
-//
-//nolint:unused // Test-only helper: the tests that call it are excluded under
 const keyslotWipeChunk = 64 * 1024
 
 // writeZeros zeroes size bytes at the file's current position, in fixed-size

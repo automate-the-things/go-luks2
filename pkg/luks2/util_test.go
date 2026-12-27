@@ -124,7 +124,6 @@ func TestClearBytes(t *testing.T) {
 	}
 }
 
-// TestBase64Operations tests base64 encoding/decoding
 // TestDecodeBase64Error tests base64 decoding errors
 func TestDecodeBase64Error(t *testing.T) {
 	invalid := []string{

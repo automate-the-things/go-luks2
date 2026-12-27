@@ -16,9 +16,8 @@ import (
 // could be recovered through. The data segment's ciphertext is left in
 // place -- undecodable without a key, but not itself erased.
 //
-// This is the exclusive-lock half of the old Wipe(WipeOptions{HeaderOnly:
-// true}), through v's own pinned descriptor and lock rather than reopening
-// the path a second time; wipeHeaders is the shared core.
+// It takes v's exclusive lock and an O_EXCL claim on v's own pinned
+// descriptor, rather than opening the path a second time.
 func (v *Volume) Erase(ctx context.Context) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()

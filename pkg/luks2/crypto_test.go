@@ -28,7 +28,7 @@ func TestRandomBase64(t *testing.T) {
 	}
 }
 
-// TestCreateKDF tests KDF object creation
+// intPtr returns a pointer to i, for the optional integers of a KDF or keyslot.
 func intPtr(i int) *int {
 	return &i
 }
