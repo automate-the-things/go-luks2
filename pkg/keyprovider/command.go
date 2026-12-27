@@ -178,6 +178,13 @@ func (p *Command) Passphrase(ctx context.Context) (enclave.ByteAccess, error) {
 	return credential, nil
 }
 
+// helperExit is how a helper ended, and the timer started as it did: it
+// bounds every wait for output a process the helper started still holds.
+type helperExit struct {
+	err     error // nil when the helper exited 0
+	expired clock.Timer
+}
+
 // run executes the helper and returns its stdout in locked memory with the byte count, reading an os.Pipe whose deadline follows ctx.
 func (p *Command) run(ctx context.Context) (enclave.ByteAccess, int, error) {
 	const op = "helper output"
@@ -195,33 +202,53 @@ func (p *Command) run(ctx context.Context) (enclave.ByteAccess, int, error) {
 	if len(p.stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(p.stdin)
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &limitedWriter{w: &stderr, remaining: maxHelperStderr}
 
-	stdout, writeEnd, err := os.Pipe()
+	stdout, stdoutWrite, err := os.Pipe()
 	if err != nil {
 		return nil, 0, &errs.Error{Kind: errs.ErrIO, Detail: op, Err: err}
 	}
-	defer func() { _ = stdout.Close() }()
-	cmd.Stdout = writeEnd
+	defer func() { _ = stdout.Close(); _ = stdoutWrite.Close() }()
+	cmd.Stdout = stdoutWrite
+
+	// A pipe of our own, not a writer: cmd.Wait would wait for the copy to a
+	// writer, and so for any process that still holds stderr.
+	stderr, stderrWrite, err := os.Pipe()
+	if err != nil {
+		return nil, 0, &errs.Error{Kind: errs.ErrIO, Detail: op, Err: err}
+	}
+	defer func() { _ = stderr.Close(); _ = stderrWrite.Close() }()
+	cmd.Stderr = stderrWrite
 
 	buf, err := custody.New(op, maxHelperOutput)
 	if err != nil {
-		_ = writeEnd.Close()
 		return nil, 0, err
 	}
 
 	startErr := cmd.Start()
-	// The child has its own copy now; this one must go, or the read below
-	// never sees end-of-file.
-	_ = writeEnd.Close()
+	// The child has its own copies now; these must go, or the reads below
+	// never see end-of-file.
+	_ = stdoutWrite.Close()
+	_ = stderrWrite.Close()
 	if startErr != nil {
 		custody.Release(buf)
 		return nil, 0, &HelperError{Path: p.path, ExitCode: -1, Kind: ErrHelperFailed, Err: startErr}
 	}
 
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
+	var diagnostics bytes.Buffer // read only once copied is closed
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		_, _ = io.Copy(&limitedWriter{w: &diagnostics, remaining: maxHelperStderr}, stderr)
+	}()
+
+	exited := make(chan helperExit, 1)
+	go func() {
+		err := cmd.Wait()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			err = nil // the helper exited 0; only its unread stdin was cut
+		}
+		exited <- helperExit{err: err, expired: p.sys.clock.NewTimer(p.sys.waitDelay)}
+	}()
 	stop := make(chan struct{})
 	watched := make(chan struct{})
 	var cut, cutAfterExit bool
@@ -232,16 +259,14 @@ func (p *Command) run(ctx context.Context) (enclave.ByteAccess, int, error) {
 			cut = true
 		case <-stop:
 			return
-		case waitErr := <-exited:
-			exited <- waitErr // put back for the reader of the result
-			timer := p.sys.clock.NewTimer(p.sys.waitDelay)
-			defer timer.Stop()
+		case exit := <-exited:
+			exited <- exit // put back for the reader of the result
 			select {
 			case <-stop:
 				return
 			case <-ctx.Done():
 				cut = true
-			case <-timer.C():
+			case <-exit.expired.C():
 				cut, cutAfterExit = true, true
 			}
 		}
@@ -265,27 +290,40 @@ func (p *Command) run(ctx context.Context) (enclave.ByteAccess, int, error) {
 			_ = cmd.Process.Kill()
 		}
 	}
-	waitErr := <-exited
+	exit := <-exited
+	defer exit.expired.Stop()
+
+	// Only a failure needs the rest of stderr, and only for what is left of
+	// the wait after the exit; a cut read has used that up.
+	if exit.err != nil && readErr == nil && !cut {
+		select {
+		case <-copied:
+		case <-ctx.Done():
+		case <-exit.expired.C():
+		}
+	}
+	_ = stderr.SetReadDeadline(expiredDeadline)
+	<-copied
 
 	switch {
 	case cut && ctx.Err() != nil:
 		custody.Release(buf)
 		return nil, 0, &errs.Error{Kind: ctx.Err(), Detail: p.path + " did not finish", Err: ctx.Err()}
-	case cutAfterExit:
+	case cutAfterExit && exit.err == nil:
 		custody.Release(buf)
 		return nil, 0, &errs.Error{Kind: ErrHelperOutput,
 			Detail: p.path + " exited, but its output was still held open by a process it started"}
-	case readErr != nil:
+	case readErr != nil && !cutAfterExit:
 		custody.Release(buf)
 		return nil, 0, readErr
-	case waitErr != nil:
+	case exit.err != nil:
 		custody.Release(buf)
 		failed := &HelperError{
 			Path:     p.path,
-			ExitCode: exitCodeOf(waitErr),
-			Stderr:   stderr.String(),
+			ExitCode: exitCodeOf(exit.err),
+			Stderr:   diagnostics.String(),
 			Kind:     ErrHelperFailed,
-			Err:      waitErr,
+			Err:      exit.err,
 		}
 		// The helper can die of ctx ending before the watcher above sees Done.
 		if ctxErr := ctx.Err(); ctxErr != nil {
