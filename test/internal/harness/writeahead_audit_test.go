@@ -22,6 +22,7 @@ import (
 // pkg/loop stay distinct.
 var auditedTrees = []struct{ dir, prefix, suffix string }{
 	{"../../integration", "", ".go"},
+	{".", "harness/", ".go"},
 	{"../../../pkg", "pkg/", "_test.go"},
 }
 
@@ -36,10 +37,13 @@ var activateUnrecordedAllowed = map[string]string{
 		"is refused on the name before any device-mapper call",
 }
 
-// attachUnrecordedAllowed names the functions under pkg/ that may reach
-// loop.Attach, and why a killed run leaves no device. Keyed like
-// activateUnrecordedAllowed.
+// attachUnrecordedAllowed names the functions that may reach loop.Attach or
+// run losetup --find, and why a killed run leaves no unrecorded device. Keyed
+// like activateUnrecordedAllowed.
 var attachUnrecordedAllowed = map[string]string{
+	"harness/rawheader.go:SetupLoopDevice": "refuses a file outside the recorded run root before it attaches",
+	"harness/system_integration_test.go:attachRecordedLoop": "records the backing file in its ledger before " +
+		"it attaches",
 	"pkg/luks2/pinnedfixtures_test.go:formattedLoop": "pkg/luks2 cannot import this package; " +
 		"the device carries the autoclear flag, so the kernel releases it when the process ends",
 }
@@ -71,6 +75,10 @@ func auditWriteAhead(t *testing.T, rel, src string) (findings, used []string) {
 		switch n := n.(type) {
 		case *ast.CallExpr:
 			if isLosetupFind(n) {
+				if key := rel + ":" + enclosingFunc(stack); attachUnrecordedAllowed[key] != "" {
+					used = append(used, key)
+					return true
+				}
 				findings = append(findings, fmt.Sprintf("%s: `losetup --find` attaches a loop device the ledger "+
 					"may not cover; use harness.SetupLoopDevice, which refuses a file outside the recorded run root", at))
 			}
@@ -266,6 +274,8 @@ func TestTheWriteAheadAuditCatchesWhatItCovers(t *testing.T) {
 			`exec.Command("losetup", "-f", "--show", image)`, 1},
 		"losetup --find under a context": {"cli/x_test.go",
 			`exec.CommandContext(ctx, "losetup", "--find", image)`, 1},
+		"losetup --find in another harness file": {"harness/x_test.go",
+			`exec.Command("losetup", "--find", image)`, 1},
 		"losetup -j is a query": {"cli/x_test.go",
 			`exec.Command("losetup", "-j", image)`, 0},
 		"loop.Attach outside the loop package": {"wipe/x_test.go",
@@ -305,8 +315,10 @@ func TestTheWriteAheadAuditCatchesWhatItCovers(t *testing.T) {
 	}{
 		"an allowed Activate":                 {"interop/fipsimport_test.go", fipsChild, 0, 1},
 		"an allowed Activate in another file": {"interop/other_test.go", fipsChild, 1, 0},
-		"an allowed Attach":                   {"pkg/luks2/pinnedfixtures_test.go", loopHelper, 0, 1},
-		"an allowed Attach in another file":   {"pkg/luks2/other_test.go", loopHelper, 1, 0},
+		"an allowed losetup --find": {"harness/system_integration_test.go",
+			"package x\n\n" + imports + "func attachRecordedLoop() { exec.Command(\"losetup\", \"--find\", image) }\n", 0, 1},
+		"an allowed Attach":                 {"pkg/luks2/pinnedfixtures_test.go", loopHelper, 0, 1},
+		"an allowed Attach in another file": {"pkg/luks2/other_test.go", loopHelper, 1, 0},
 		"another function in the allowed file": {"pkg/luks2/pinnedfixtures_test.go",
 			"package x\n\n" + aliased + "func other() { looppkg.Attach(ctx, image) }\n", 1, 0},
 		"a variable after the allowed function": {"pkg/luks2/pinnedfixtures_test.go",
