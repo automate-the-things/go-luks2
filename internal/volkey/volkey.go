@@ -5,7 +5,8 @@
 // Package volkey is the only route to a LUKS2 volume key's bytes outside
 // pkg/luks2. A *Key never exposes its bytes through a field or an accessor;
 // Borrow is the single function that can see them, for the exact call that
-// must -- dm-crypt activation, through the kernel keyring. Verify reaches the
+// must: dm-crypt activation, through the kernel keyring, and the pkg/luks2
+// operations that copy the key into an enclave of their own. Verify reaches the
 // enclave itself, for re-verifying the key against a header's digest.
 package volkey
 
@@ -51,7 +52,9 @@ func (k *Key) Destroy() {
 
 // Borrow hands fn the key's raw bytes for the exact call that must see
 // them, never copying them out. op names the caller's operation, for the
-// *errs.Error a failure to borrow is reported as.
+// *errs.Error a failure to borrow is reported as: errs.ErrInvalidArgument for
+// a nil Key or one holding no enclave, secret.ErrProtectedMemory for a
+// destroyed one. fn must not keep the slice, and its own error passes through.
 func Borrow(op string, k *Key, fn func([]byte) error) error {
 	if k == nil || k.enclave == nil {
 		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "no volume key"}
