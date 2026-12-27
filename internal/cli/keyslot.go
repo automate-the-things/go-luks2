@@ -64,7 +64,7 @@ func keyslotsCommand() *command {
 	return &command{
 		name:     "keyslots",
 		synopsis: "List the keyslots on a volume",
-		usage:    "Usage: luks2 keyslots <device>\n\nList the keyslots on a volume, in the order an unlock attempts them.\n",
+		usage:    "Usage: luks2 keyslots <device>\n\nList the keyslots on a volume, in ascending slot number.\n",
 		run:      runKeyslots,
 	}
 }
