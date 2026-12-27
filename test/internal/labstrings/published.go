@@ -31,12 +31,12 @@ type Unpublishable struct {
 }
 
 // noShellScripts is the reason shared by every script rule.
-const noShellScripts = "the public release ships no shell scripts (owner ruling on #211): " +
+const noShellScripts = "the public release ships no shell scripts: " +
 	"write it as a Go command under test/ or cmd/, or as a Makefile recipe"
 
 // agentInstructions is the reason shared by the agent-file strip rules.
-const agentInstructions = "agent instructions: tracked in every repository and stripped at publish " +
-	"(standards project-scaffold.md §7, #252); the public release removes them (#211)"
+const agentInstructions = "agent instructions: tracked in the development repository and removed " +
+	"from the public release"
 
 // workflowDir is where Actions look for workflows.
 const workflowDir = ".github/workflows/"
@@ -74,38 +74,34 @@ var DefaultStripAtPublish = []Unpublishable{
 	{Path: "**/CLAUDE.md", Reason: agentInstructions},
 	{Path: "**/AGENTS.md", Reason: agentInstructions},
 	{Path: "**/.claude/**", Reason: agentInstructions},
-	{Path: "**/.serena/**", Reason: "code-analysis tool state for the agents: gitignored whole, and " +
+	{Path: "**/.serena/**", Reason: "code-analysis tool state: gitignored whole, and " +
 		"stripped from the public release should any of it be committed"},
 	{Path: workflowDir + "code-review.yml", Reason: internalReviewWorkflow},
 	{Path: workflowDir + "code-review-on-ci.yml", Reason: internalReviewWorkflow},
 	{Path: workflowDir + "code-review-claude.yml", Reason: internalReviewWorkflow},
-	{Path: workflowDir + "CHANGELOG-code-review.md", Reason: "the internal review workflow's changelog, " +
-		"carried beside code-review.yml from the code-review template; stripped at publish with it"},
-	{Path: workflowDir + "scans.yml", Reason: "internal scans workflow: runs on a workflow_dispatch " +
-		"of main only; tracked on main, stripped from the public release (#211)"},
-	{Path: workflowDir + "toolchain-image.yml", Reason: "internal toolchain image workflow: publishes the CI " +
-		"toolchain image to the repository's container registry from main; stripped from the public release (#211)"},
-	{Path: workflowDir + "failure-issue.yml", Reason: "internal failure-issue workflow (ci-template v1.81): files an " +
-		"issue when a main, nightly or release run fails; tracked on main, stripped from the public release (#211)"},
-	{Path: workflowDir + "pr-closed.yml", Reason: "internal pr-closed workflow (ci-template v1.81): cancels a closed " +
-		"pull request's runs; tracked on main, stripped from the public release (#211)"},
-	{Path: workflowDir + "codeql.yml", Reason: "internal CodeQL workflow (codeql template v1.2): runs on main, " +
-		"the merge queue and weekly; tracked on main, stripped from the public release (#564)"},
-	{Path: workflowDir + "ci-budget.yml", Reason: "internal CI Budget workflow (ci-budget-template v1): measures " +
-		"each green CI run against the 30-minute budget; tracked on main, stripped from the public release"},
-	{Path: workflowDir + "release-on-push.yml", Reason: "internal release-on-push workflow: tags an -alpha " +
-		"pre-release for each push to main CI passes and dispatches release.yml on it; tracked on main, " +
-		"stripped from the public release (#635)"},
-	{Path: ".github/scripts/ci-budget.py", Reason: "the CI Budget workflow's measuring script (ci-budget-template " +
-		"v1), an executable script; tracked on main, stripped from the public release with ci-budget.yml"},
-	{Path: workflowDir + "automerge.yml", Reason: "internal automerge workflow (automerge v13.8): re-runs a held " +
-		"pull request CI run once its hold clears; tracked on main, stripped from the public release (#211)"},
-	{Path: fleetPatterns, Reason: "the fleet pattern set: shapes and digests of the fleet's values, " +
-		"which a short value's digest does not keep secret (#211)"},
-	{Path: fleetTests, Reason: "the fleet pattern set's tests, which pin its digest table; stripped " +
-		"with the set they test (#211)"},
-	{Path: "docs/plans/**", Reason: "the row plans: working documents for a row's own lanes, tracked on " +
-		"main and not part of the published library (#533)"},
+	{Path: workflowDir + "CHANGELOG-code-review.md", Reason: "the internal review workflow's changelog; " +
+		"stripped at publish with it"},
+	{Path: workflowDir + "scans.yml", Reason: "internal scans workflow: runs only when started by hand; " +
+		"not part of the public release"},
+	{Path: workflowDir + "toolchain-image.yml", Reason: "internal workflow that publishes the CI toolchain " +
+		"image; not part of the public release"},
+	{Path: workflowDir + "failure-issue.yml", Reason: "internal workflow that files an issue when a run " +
+		"fails; not part of the public release"},
+	{Path: workflowDir + "pr-closed.yml", Reason: "internal workflow that cancels a closed pull request's " +
+		"runs; not part of the public release"},
+	{Path: workflowDir + "codeql.yml", Reason: "internal CodeQL workflow; not part of the public release"},
+	{Path: workflowDir + "ci-budget.yml", Reason: "internal workflow that measures CI run time; not part " +
+		"of the public release"},
+	{Path: workflowDir + "release-on-push.yml", Reason: "internal workflow that tags alpha pre-releases " +
+		"from main; not part of the public release"},
+	{Path: ".github/scripts/ci-budget.py", Reason: "the measuring script of ci-budget.yml, an executable " +
+		"script; stripped from the public release with that workflow"},
+	{Path: workflowDir + "automerge.yml", Reason: "internal workflow that re-runs a held pull request's CI; " +
+		"not part of the public release"},
+	{Path: fleetPatterns, Reason: "the private pattern set of the value scan: it describes the development " +
+		"environment, so it stays out of the public release"},
+	{Path: fleetTests, Reason: "the private pattern set's tests; stripped with the set they test"},
+	{Path: "docs/plans/**", Reason: "working plans: tracked on main and not part of the published library"},
 }
 
 // fleetPatterns and fleetTests are the fleet pattern set and its tests. They
@@ -117,13 +113,13 @@ const (
 )
 
 // internalReviewWorkflow is the reason given for the internal code-review workflows.
-const internalReviewWorkflow = "internal Gitea code-review workflow: tracked on main, " +
-	"stripped from the public release (#211, #336)"
+const internalReviewWorkflow = "internal code-review workflow: tracked on main, " +
+	"stripped from the public release"
 
 // internalWorkflow is the reason given for any file under workflowDir that
 // PublishedWorkflows does not name.
-const internalWorkflow = "only the public workflows ship (#211): ci.yml, nightly.yml, release.yml and signatures.yml; " +
-	"anything else under .github/workflows/ -- an internal factory workflow, a renamed one, a .yaml " +
+const internalWorkflow = "only the public workflows ship: ci.yml, nightly.yml, release.yml and signatures.yml; " +
+	"anything else under .github/workflows/ -- an internal workflow, a renamed one, a .yaml " +
 	"variant -- stays out of the published tree"
 
 // DefaultUnpublishable is the list for THIS repository.

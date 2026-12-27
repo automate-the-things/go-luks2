@@ -4,6 +4,7 @@
 
 // Command covergate is the repository's coverage gate. It refuses
 // coverage below the per-package floors in coverage-floors.txt.
+// That file stays at the repository root: ci.yml, a copy of a shared template, reads it there.
 //
 //	covergate -floors coverage-floors.txt -tier unit -profile coverage.out $(go list ./...)
 //	covergate -floors coverage-floors.txt -tier combined \
