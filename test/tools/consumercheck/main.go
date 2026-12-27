@@ -40,6 +40,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/jeremyhahn/go-luks2/test/internal/gomod"
 	"github.com/jeremyhahn/go-luks2/test/internal/labstrings"
 )
 
@@ -236,11 +237,11 @@ func (c checker) check(tag, assets string) error {
 		return fmt.Errorf("%w: %s\n%w", ErrCheckFailed, tag, errors.Join(failures...))
 	}
 
-	gomod, err := readIn(exportDir, "go.mod")
+	goMod, err := readIn(exportDir, "go.mod")
 	if err != nil {
 		return failed("export go.mod", err)
 	}
-	module, goVersion, err := moduleInfo(gomod)
+	module, goVersion, err := moduleInfo(goMod)
 	if err != nil {
 		return failed("export go.mod", err)
 	}
@@ -296,22 +297,8 @@ func readIn(dir, name string) (_ []byte, rerr error) {
 }
 
 // moduleInfo reads the module path and go version of a go.mod.
-func moduleInfo(gomod []byte) (module, goVersion string, err error) {
-	for _, line := range strings.Split(string(gomod), "\n") {
-		if i := strings.Index(line, "//"); i >= 0 {
-			line = line[:i]
-		}
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			continue
-		}
-		switch fields[0] {
-		case "module":
-			module = strings.Trim(fields[1], `"`)
-		case "go":
-			goVersion = fields[1]
-		}
-	}
+func moduleInfo(data []byte) (module, goVersion string, err error) {
+	module, goVersion = gomod.Parse(data)
 	if module == "" || goVersion == "" {
 		return "", "", fmt.Errorf("%w: needs a module line and a go line", ErrBadModule)
 	}
