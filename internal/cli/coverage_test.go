@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/jeremyhahn/go-luks2/pkg/filesystem"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
@@ -169,7 +170,10 @@ func TestPromptLabelFromTerminal(t *testing.T) {
 	e.getStdinFd = func() int { return 0 }
 	e.stdin = bytes.NewBufferString("my-label\n")
 
-	label := promptLabel(e, keySource{})
+	label, err := promptLabel(e, keySource{})
+	if err != nil {
+		t.Fatalf("promptLabel: %v", err)
+	}
 	if label != "my-label" {
 		t.Errorf("promptLabel = %q, want %q", label, "my-label")
 	}
@@ -180,9 +184,60 @@ func TestPromptLabelSkippedWithKeyFile(t *testing.T) {
 	e.term = &fakeTerminal{isTerm: true}
 	e.getStdinFd = func() int { return 0 }
 
-	label := promptLabel(e, keySource{path: "/some/key/file"})
+	label, err := promptLabel(e, keySource{path: "/some/key/file"})
+	if err != nil {
+		t.Fatalf("promptLabel: %v", err)
+	}
 	if label != "" {
 		t.Errorf("promptLabel = %q, want empty when --key-file was given", label)
+	}
+}
+
+// TestPromptLabelReadsTheWholeLine: a label may hold spaces, and only the
+// line that answers the prompt is taken from the terminal.
+func TestPromptLabelReadsTheWholeLine(t *testing.T) {
+	for _, tc := range []struct{ typed, want, rest string }{
+		{"My Disk\nnext\n", "My Disk", "next\n"},
+		{"My Disk\r\n", "My Disk", ""},
+		{"  My Disk \n", "My Disk", ""},
+		{"My Disk", "My Disk", ""},
+		{"\n", "", ""},
+		{"", "", ""},
+	} {
+		e, _, _, _, _ := newTestEnv(&bytes.Buffer{})
+		e.term = &fakeTerminal{isTerm: true}
+		e.getStdinFd = func() int { return 0 }
+		in := bytes.NewBufferString(tc.typed)
+		e.stdin = in
+
+		label, err := promptLabel(e, keySource{})
+		if err != nil {
+			t.Errorf("promptLabel after %q: %v", tc.typed, err)
+		}
+		if label != tc.want {
+			t.Errorf("promptLabel after %q = %q, want %q", tc.typed, label, tc.want)
+		}
+		if in.String() != tc.rest {
+			t.Errorf("promptLabel after %q left %q unread, want %q", tc.typed, in.String(), tc.rest)
+		}
+	}
+}
+
+// TestCreateReportsAFailedLabelRead: a label that could not be read stops
+// create before it formats, and takes back the file it made.
+func TestCreateReportsAFailedLabelRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "label.img")
+	broken := errors.New("terminal gone")
+	e, _, _, _, _ := newTestEnv(&bytes.Buffer{})
+	e.term = &fakeTerminal{isTerm: true, answers: [][]byte{[]byte("a test passphrase"), []byte("a test passphrase")}}
+	e.getStdinFd = func() int { return 0 }
+	e.stdin = iotest.ErrReader(broken)
+
+	if err := runCreate(context.Background(), e, []string{path, "20M"}); !errors.Is(err, broken) {
+		t.Fatalf("runCreate = %v, want the read error", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the created file was left behind: Stat = %v", err)
 	}
 }
 

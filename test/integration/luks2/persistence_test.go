@@ -563,9 +563,9 @@ func TestLabelSpecialCharacters(t *testing.T) {
 				t.Fatalf("Format failed for label '%s': %v", tc.label, err)
 			}
 
-			info, err := harness.GetVolumeInfo(volumePath)
+			info, err := harness.VolumeInfo(volumePath)
 			if err != nil {
-				t.Fatalf("GetVolumeInfo failed: %v", err)
+				t.Fatalf("VolumeInfo failed: %v", err)
 			}
 
 			if info.Label != tc.label {

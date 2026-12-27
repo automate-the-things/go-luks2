@@ -16,7 +16,7 @@ import (
 
 // Keyslot priority tests: the member is optional, absent means normal (0 ignore, 1 normal, 2 prefer).
 
-// TestAbsentKeyslotPriorityIsNormal: an absent priority, as cryptsetup writes for normal, reads as normal.
+// TestAbsentKeyslotPriorityIsNormal: an absent priority, as cryptsetup writes for normal, reads as normal, and so does a value LUKS2 does not define.
 func TestAbsentKeyslotPriorityIsNormal(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -27,6 +27,8 @@ func TestAbsentKeyslotPriorityIsNormal(t *testing.T) {
 		{"explicit ignore", intPtr(keyslotPriorityIgnore), PriorityIgnore},
 		{"explicit normal", intPtr(keyslotPriorityNormal), PriorityNormal},
 		{"explicit prefer", intPtr(keyslotPriorityPrefer), PriorityPrefer},
+		{"below the range", intPtr(-1), PriorityNormal},
+		{"above the range", intPtr(3), PriorityNormal},
 	}
 
 	for _, tt := range tests {

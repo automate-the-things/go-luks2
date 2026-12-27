@@ -381,8 +381,8 @@ func TestFormatRefusesADeviceInUse(t *testing.T) {
 	if err := Lock(opened); err != nil {
 		t.Fatalf("Lock: %v", err)
 	}
-	info, err := harness.GetVolumeInfo(loop)
+	info, err := harness.VolumeInfo(loop)
 	if err != nil || info.KeySize != 256 || info.Cipher != "aes-cbc-essiv:sha256" {
-		t.Fatalf("GetVolumeInfo = %+v, %v; want a 256-bit aes-cbc-essiv:sha256 volume", info, err)
+		t.Fatalf("VolumeInfo = %+v, %v; want a 256-bit aes-cbc-essiv:sha256 volume", info, err)
 	}
 }

@@ -202,16 +202,13 @@ func (v *Volume) ChangeKeyslot(ctx context.Context, key *Key, pass enclave.ByteA
 
 	// A passphrase change is not a request to re-prioritize the slot:
 	// PriorityDefault keeps whatever priority the keyslot has, "prefer" or a
-	// cryptsetup-written "ignore" alike. Any explicit value rewrites it.
-	if p.Priority != PriorityDefault {
-		targetKeyslot.Priority = onDiskPriority(p.Priority)
-	}
-
+	// cryptsetup-written "ignore" alike. Any explicit value rewrites it, and
+	// changeKeyslotCore sets it so that a rollback restores the old one.
 	err = secret.Borrow(op, pass, func(b []byte) error {
 		if verr := validatePassphraseBytes(b); verr != nil {
 			return verr
 		}
-		return changeKeyslotCore(ctx, dev, hdr, metadata, slotIDStr, slot, targetKeyslot, clonedKey, b, recost)
+		return changeKeyslotCore(ctx, dev, hdr, metadata, slotIDStr, slot, targetKeyslot, clonedKey, b, recost, p.Priority)
 	})
 	if err != nil {
 		return KeyslotInfo{}, errAt(op, v.path, err)

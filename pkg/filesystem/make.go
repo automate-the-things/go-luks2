@@ -352,7 +352,12 @@ func makeZFS(ctx context.Context, devicePath string, p MakeParams) error {
 
 		output, err = sys.tools.Run(ctx, "zfs", dsArgs...)
 		if err != nil {
-			return toolError("zfs create", output, err)
+			// The pool is on the device by now, and destroying it is not Make's call.
+			return &Error{
+				Detail: fmt.Sprintf("the pool %q was created on %s and is still there, but its dataset %q was not",
+					zfs.PoolName, devicePath, zfs.DatasetName),
+				Err: toolError("zfs create", output, err),
+			}
 		}
 	}
 
