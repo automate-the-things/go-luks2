@@ -68,7 +68,7 @@ func ValidateKeyslot(id string, keyslot *Keyslot) error {
 	if keyslot.Area == nil {
 		return &errs.Error{Kind: errs.ErrInvalidKeyslot, Detail: fmt.Sprintf("%s has no area object", label)}
 	}
-	areaOffset, err := parseSize(keyslot.Area.Offset)
+	areaOffset, err := ParseSize(keyslot.Area.Offset)
 	if err != nil {
 		return &errs.Error{
 			Kind:   errs.ErrInvalidKeyslot,
@@ -82,7 +82,7 @@ func ValidateKeyslot(id string, keyslot *Keyslot) error {
 			Detail: fmt.Sprintf("%s declares a negative area offset %d", label, areaOffset),
 		}
 	}
-	areaSize, err := parseSize(keyslot.Area.Size)
+	areaSize, err := ParseSize(keyslot.Area.Size)
 	if err != nil {
 		return &errs.Error{
 			Kind:   errs.ErrInvalidKeyslot,
@@ -202,9 +202,7 @@ func ValidateKDFCost(k *KDF) error {
 	return kdf.ValidateCost(ToKDFParams(k))
 }
 
-// parseSize parses a size string (e.g., "512", "4096") to int64. It is a
-// private copy of pkg/luks2's helper of the same name: both packages need it,
-// and header must not import luks2 to reach the one luks2 already has.
-func parseSize(s string) (int64, error) {
+// ParseSize parses a size string (e.g., "512", "4096") to int64.
+func ParseSize(s string) (int64, error) {
 	return strconv.ParseInt(s, 10, 64)
 }
