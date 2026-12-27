@@ -6645,7 +6645,8 @@ jobs:
                 else
                   echo "FAIL $1 (skipped)"; BAD=1
                 fi;;
-              *) echo "FAIL $1 ($2)"; BAD=1;;
+              # CUSTOMIZE: an empty result reads <unreadable>.
+              *) echo "FAIL $1 (${2:-<unreadable>})"; BAD=1;;
             esac
           }
           # v1.29.3: a schedule run reaches this step on any verdict but

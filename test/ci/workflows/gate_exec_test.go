@@ -209,6 +209,9 @@ func TestCIGateScriptDecides(t *testing.T) {
 		for _, j := range allJobs() {
 			for _, r := range []string{"failure", "cancelled", ""} { //nolint:misspell // the runner's spelling, not prose
 				shown := r
+				if r == "" {
+					shown = "<unreadable>"
+				}
 				cases = append(cases, gateCase{name: j + "=" + shown + "/FULL_TIER=" + ft, fullTier: ft, results: map[string]string{j: r}, wantExit: 1, wantLine: "FAIL " + j + " (" + shown + ")"})
 			}
 		}
