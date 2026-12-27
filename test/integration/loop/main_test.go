@@ -13,7 +13,9 @@ import (
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
-// TestMain records the host state this suite creates; loop devices are backed by files under the recorded root.
+// TestMain runs the tests between BeginSuite, which records this run's temp root
+// and points TMPDIR at it, and Finish, which removes what this run recorded. The
+// backing files of the loop devices are under that root.
 func TestMain(m *testing.M) {
 	suite, err := harness.BeginSuite(os.Stderr)
 	if err != nil {
