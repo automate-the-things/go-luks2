@@ -1,6 +1,6 @@
 # Recovery keys — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ```
@@ -19,8 +19,8 @@ written down and kept away from the volume. The verbs live in
 | `--format` | generate, add | `dashed`, `hex` or `base64` | `dashed` |
 | `--length` | generate, add | integer, random bytes | 32 |
 | `--output` | generate, add | path, created exclusively, mode 0400 | none: the key is only shown |
-| `--slot` | add | keyslot number; a negative number means the first free keyslot | the first free keyslot |
-| `--key-file` | add | path to the EXISTING passphrase, `-` for standard input | prompt |
+| `--slot` | add | keyslot number, 0 to 31, not in use; a negative number means the first free keyslot | the first free keyslot |
+| `--key-file` | add | path to the EXISTING passphrase, `-` for standard input | prompt or pipe |
 | `--pbkdf`, `--hash`, `--iter-time`, `--pbkdf-force-iterations`, `--pbkdf-memory`, `--pbkdf-parallel` | add | see [create](../volumes/cli.md#kdf-options) | `DefaultKDFType()` |
 | `--recovery-file` | verify | path | prompt or pipe |
 

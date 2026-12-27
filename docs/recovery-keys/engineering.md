@@ -1,6 +1,6 @@
 # Recovery keys — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -88,10 +88,13 @@ raised before the passphrase is read.
 
 | Error | Meaning |
 |---|---|
-| `ErrInvalidArgument` | Format name is not `dashed`/`hex`/`base64`, a length below 32 bytes or a rendering over 512 characters (`MaxPassphraseLength`), a nil `key` or `rk`, or a forced PBKDF2 count below 1000 or above `header.MaxKDFIterations` (`*KDFCostError`) |
+| `ErrInvalidArgument` | Format name is not `dashed`/`hex`/`base64`, a length below 32 bytes or a rendering over 512 characters (`MaxPassphraseLength`), a nil `key` or `rk`, a `Slot` already in use, an invalid `Priority`, or a KDF cost out of range (`*KDFCostError`), such as a forced PBKDF2 count below 1000 or above `header.MaxKDFIterations` |
+| `ErrKeyslotNotFound` | `KeyslotParams.Slot` is outside 0–31 |
+| `ErrWrongKey` | `key` matches no digest in the volume's header |
+| `ErrFIPSNotApproved` | A KDF, hash or keyslot cipher that FIPS 140-3 mode refuses |
 | `ErrInvalidCredential` | `ParseRecoveryKey` got empty input or more than one line |
 | `ErrReadOnly` | `AddRecoveryKey` on a volume opened `WithReadOnly()`; nothing is written |
-| `ErrNoSpace` | No free token slot; checked before the keyslot is written |
+| `ErrNoSpace` | No free token slot, no free keyslot or no room in the keyslots area; checked before the keyslot is written |
 | `ErrIO` | `WriteTo`'s writer failed (wrapped); also the default kind of a failed token write whose keyslot was removed again |
 | `ErrProtectedMemory` | `WriteTo` could not reach the locked memory holding the credential |
 | `*OrphanedKeyslotError` (`ErrOrphanedKeyslot`) | The keyslot was added but the token write failed and the keyslot could not be removed again; names the slot to kill by hand. `OrphanedKeyslotError.Unwrap` reports `ErrOrphanedKeyslot`, `ErrKeyProvider` and the original failure |
