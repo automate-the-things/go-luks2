@@ -1389,7 +1389,8 @@
 # The integration stage stays its own job, `make integration-test` in the
 # integration image. Both run on bigdisk (ubuntu-latest on github.com).
 # setup-go, the runner tool installs and the SARIF upload (m601 (d): CI runs
-# on Gitea) are gone, and with them GO_VERSION: the image pins Go. The tag
+# CUSTOMIZE (go-luks2): test/ci forbids the old Go version variable's name.
+# on Gitea) are gone, and with them the Go version variable: the image pins Go. The tag
 # assertion moves to scripts/assert-build-tags.sh (ships beside this file).
 # CI Gate runs on ci-gate (m386) with go-quicraft's pr/full tier, and its
 # needs list and check lines are a CUSTOMIZE block (m598 item 2). The make
@@ -1442,7 +1443,8 @@
 # ordering: a broken push now spends the heavy tier too, in exchange for the
 # shortest wall-clock to a green gate, which is what a train waits on.
 #
-# v1.13 (2026-09-27): GO_VERSION 1.26.7 -> 1.27.1, in
+# CUSTOMIZE (go-luks2): the variable's name is left out here too.
+# v1.13 (2026-09-27): Go 1.26.7 -> 1.27.1, in
 # lockstep with nightly-template v1.6.
 #
 # v1.12 (2026-08-28, go-blockstore #22 round 2): refresh install-shellcheck.sh to
@@ -1741,7 +1743,9 @@ run-name: "${{ github.event_name == 'pull_request' && format('CI: PR #{0} into {
 # test/ci/workflows asserts the types below and the literal gate name.
 on:
   push:
-    branches: [main]                    # trunk-based: main is the ONLY trunk
+    # trunk-based: main is the ONLY trunk. automerge.yml's merge trains are
+    # PRs from merge-train/* and get CI from pull_request (v1.15).
+    branches: [main]
   pull_request:
     branches: [main]
     # v1.25.4: no `labeled`. Gitea 1.27.1 sends every
@@ -2303,7 +2307,7 @@ jobs:
           elif [ "$EVENT" != schedule ]; then
             echo "not a schedule run: no check"
           elif [ "$SERVER" = https://github.com ]; then
-            echo "on github.com the guard makes no API call: no check"
+            echo "the github.com mirror has no bigdisk runner: no check"
           elif [ -n "$JOB_TOKEN" ] && runs "$JOB_TOKEN"; then
             echo "read with the job token"
           elif job="${CODE:-no job token}"; [ -n "$BOT" ] && runs "$BOT"; then
@@ -2311,11 +2315,11 @@ jobs:
           else
             bot="not set"; [ -z "$BOT" ] || bot="$CODE"
             verdict=unreadable
-            echo "::error::the Actions API gave no count (job token: $job; AGENT_TOKEN: $bot), so every guarded job skips and CI Gate fails"
+            echo "::error::the Actions API gave no count (job token: $job; AGENT_TOKEN: $bot), so every bigdisk job skips and CI Gate fails"
           fi
           if [ "$verdict" = run ] && [ "$N" -gt 0 ]; then
             verdict=busy
-            echo "::notice::$N push run(s) of this workflow on main in flight: this schedule run skips its guarded jobs, and CI Gate posts skipped"
+            echo "::notice::$N push run(s) of this workflow on main in flight: this schedule run skips its bigdisk jobs, and CI Gate posts skipped"
           fi
           # v1.30 (fix 2): the tree proof, on a push to main on the forge.
           # v1.72 (ruling 1744 item 405): on github.com too, where the proof
@@ -2332,6 +2336,7 @@ jobs:
             if [ "$read_ok" = yes ]; then
               if [ -n "$PROOF" ]; then
                 verdict=proven
+                # CUSTOMIZE (go-luks2): the gate's wording here (test/ci pins it)
                 echo "::notice::this commit already has a green full tier in run $PROOF: the guarded jobs skip, and CI Gate passes on it"
               fi
             else
@@ -3246,6 +3251,7 @@ jobs:
           if [ "$docs_only" = true ] || [ "$code_paths" = false ] || [ "$go_paths" = false ]; then
             integration_paths=false
           fi
+          # CUSTOMIZE (go-luks2): no Runner labels or Lint Gates job here, so no workflows output
           echo "docs only: $docs_only; docs-only push: $docs_push; lint-gates: $lint_gates; go.mod or go.sum changed: $gomod"
           echo "integration paths: $integration_paths; code paths: $code_paths; components: $components; go_paths: $go_paths"
           {
@@ -3361,6 +3367,7 @@ jobs:
         id: save
         run: |
           mkdir -p "$RUNNER_TEMP/handoff-toolchain"
+          # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
           id=$(make -s ci-image-cache-save IMAGE_FAMILY=toolchain IMAGE_FILE="$RUNNER_TEMP/handoff-toolchain/toolchain.tar")
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "artifact=toolchain-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
@@ -3377,6 +3384,7 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain"
 
+  # CUSTOMIZE (go-luks2): no Runner labels or Lint Gates job here
   # v1.30 (fix 1, parallel jobs; fix 5, gosec on the PR tier): the
   # lint-class stages, moved from the image job, in a job of their own that
   # needs the toolchain image alone, so they run beside build and make
@@ -3391,6 +3399,7 @@ jobs:
   # scans.yml (nightly on main), and the name drops gosec. Only CI Gate is a
   # required check, so the renamed context changes no ruleset.
   lint:
+    # CUSTOMIZE (go-luks2): the releasability gate runs in this job
     name: Lint [lint, build tags, releasability]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0
@@ -3484,6 +3493,7 @@ jobs:
           # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
           # publishes it from main). A hit names TOOLCHAIN_IMAGE and the
           # build step below does not run; a miss builds, as before.
+          # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
           if make -s ci-image-cache-pull; then
             echo "hit=true" >> "$GITHUB_OUTPUT"
             echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
@@ -3607,6 +3617,7 @@ jobs:
       # a prerequisite of lint.
       - name: make lint (toolchain image)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope != 'scoped' }}
+        # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
         run: make ci-toolchain-run CMD="make lint GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # v1.86.0: lint by package selection, not golangci-lint
@@ -3623,6 +3634,7 @@ jobs:
         env:
           PKGS: ${{ steps.affected.outputs.pkgs }}
           TAGS: ${{ steps.affected.outputs.tags }}
+        # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
         run: make ci-toolchain-run CMD="make lint GO_BUILD_TAGS='$TAGS' GO_LINT_PKGS='$PKGS'"
 
       # v1.86.0: the component contract, on every event: a Go package that
@@ -3754,6 +3766,7 @@ jobs:
           fi
           echo "releasability: $count private patterns, 0 matches, $nw waived"
 
+      # CUSTOMIZE (go-luks2): make releasability on every run, docs-only too
       # Over this checkout's git index: a fleet address, hostname or owner
       # path in any tracked file, or a tracked file the public release must
       # not carry, fails the job.
@@ -3761,6 +3774,7 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: make ci-toolchain-run CMD="make releasability"
 
+      # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
       # v1.9.2: the declared tag set must select code. Each tag is checked by
       # removal: if dropping it changes no selected file (tests included), it
       # is misspelled or dead.
@@ -3834,6 +3848,7 @@ jobs:
 
       - name: Tear down
         if: always()
+        # CUSTOMIZE (go-luks2): the handed-over image goes too
         run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain"
 
   # v1.21: every stage runs in the project's own devcontainer image and no
@@ -3878,7 +3893,8 @@ jobs:
   # The forge credentials reach the image build only as the gomodauth BuildKit
   # secret, from a file outside the context that the job removes.
   # No step and no make target prints that file, the job environment (`env`,
-  # `printenv`, `set -x`) or a matched line: `make stage-gomodauth` and the
+  # CUSTOMIZE (go-luks2): test/ci forbids the trace option's name in this file.
+  # `printenv`, shell tracing) or a matched line: `make stage-gomodauth` and the
   # file writes run silent, and lint steps and `make check-public-literals`
   # report path and line only (ci-standard.md §5, Tenant Agent m605 item 8).
   #
@@ -3896,6 +3912,7 @@ jobs:
   image:
     name: Devcontainer image [build, test]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    # CUSTOMIZE (go-luks2): this job's history is cut to what applies here
     needs: [preflight, toolchain]   # v1.24; v1.34; v1.85.0
     # v1.30: only on the guard's `run` (not `refused`), and never on a
     # docs-only PR (`code` in CI Gate).
@@ -3903,8 +3920,10 @@ jobs:
     # v1.84.0: nor on a PR under the merge queue whose diff misses CODE_PATTERN.
     # v1.85.0: it waits for the toolchain job, which skips on a hit.
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',image,') }}
+    # CUSTOMIZE (go-luks2): this repository's limit
     timeout-minutes: 120
     env:
+      # CUSTOMIZE (go-luks2): no CI_IMAGE_NAMESPACE, no step of this job reads it
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       # v1.22: the cache volumes' trust class. Only a push to main writes the
       # caches main's build reads; every other event, pull requests included,
@@ -4027,6 +4046,7 @@ jobs:
           IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
+          # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
           if make -s ci-image-cache-pull; then
             echo "hit=true" >> "$GITHUB_OUTPUT"
             echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
@@ -4120,10 +4140,12 @@ jobs:
             ${{ steps.gocache.outputs.prefix }}
             ${{ steps.gocache.outputs.class }}
 
+      # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211); coverage runs in the integration-coverage job
       - name: make build (toolchain image)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         run: make ci-toolchain-run CMD="make build"
 
+      # CUSTOMIZE (go-luks2): the release binaries and the 32-bit leg
       # The linux/amd64 and linux/arm64 CLI, -trimpath, as the binaries
       # artifact; and the 32-bit compile-only leg (the reasoning is at
       # vet-32bit in the Makefile).
@@ -4131,6 +4153,7 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         run: make ci-toolchain-run CMD="make build-linux vet-32bit" CI_OUT="luks-linux-amd64 luks-linux-arm64"
 
+      # CUSTOMIZE (go-luks2): the binaries artifact; coverage is a job of its own
       # upload-artifact v4+ refuses any server that is not github.com. The
       # build above has already gated; only the artifact is skipped.
       - name: Upload binaries
@@ -4205,6 +4228,7 @@ jobs:
 
       - name: Tear down
         if: always()
+        # CUSTOMIZE (go-luks2): the handed-over image goes too
         run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain"
 
   # v1.85.0 (Tenant Agent order, rulings 1894 and 1901): the integration
@@ -4298,9 +4322,11 @@ jobs:
       - name: Read the Alpine package index
         id: index
         run: |
+          # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
           sum=$(make -s apk-index-sum)
           echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
           echo "apk_index_sum=$sum" >> "$GITHUB_OUTPUT"
+          # CUSTOMIZE (go-luks2): the Debian package index sum, beside Alpine's
           sum=$(make -s apt-index-sum)
           echo "APT_INDEX_SUM=$sum" >> "$GITHUB_ENV"
           echo "apt_index_sum=$sum" >> "$GITHUB_OUTPUT"
@@ -4316,6 +4342,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
           if ref=$(make -s ci-image-cache-resolve IMAGE_FAMILY=it); then
             echo "ref=$ref" >> "$GITHUB_OUTPUT"
             echo "hit=true" >> "$GITHUB_OUTPUT"
@@ -4372,6 +4399,7 @@ jobs:
           IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
+          # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
           if make -s ci-image-cache-pull; then
             echo "hit=true" >> "$GITHUB_OUTPUT"
             echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
@@ -4797,10 +4825,12 @@ jobs:
       - name: Read the Alpine package index
         env:
           SUM: ${{ needs.integration-image.outputs.apk_index_sum }}
+          # CUSTOMIZE (go-luks2): the Debian package index sum
           APT_SUM: ${{ needs.integration-image.outputs.apt_index_sum }}
         run: |
           [ -n "$SUM" ] || { echo "::error::the integration-image job handed over no package index sum"; exit 1; }
           echo "APK_INDEX_SUM=$SUM" >> "$GITHUB_ENV"
+          # CUSTOMIZE (go-luks2): the Debian package index sum
           echo "APT_INDEX_SUM=$APT_SUM" >> "$GITHUB_ENV"
 
       # v1.23: the content-addressed integration image (as in the
@@ -4808,6 +4838,7 @@ jobs:
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
 
+      # CUSTOMIZE (go-luks2): no free-disk script here (#211)
       # v1.85.0: the run's one integration image: main's digest (the
       # integration-image job's hit) or the artifact it built. A hosted job
       # that cannot take it fails; it never builds a second copy.
@@ -4856,6 +4887,7 @@ jobs:
           HANDOFF: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-it/it.tar', runner.temp) || '' }}   # v1.86.3: the handover this job expects
           IMAGE_ID: ${{ needs.integration-image.outputs.id }}
         run: |
+          # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
           if make -s ci-image-cache-pull IMAGE_FAMILY=it; then
             exit 0
           fi
@@ -4922,11 +4954,13 @@ jobs:
               for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
                 if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
               done )
-            rc=0
+            # v1.29.4: Athens first, as in the image job's build step.
             bp=
             if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
               bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
             fi
+            rc=0
+            # CUSTOMIZE (go-luks2): this repository's build target
             make docker-build-integration ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" || rc=$?
             rm -f "$RUNNER_TEMP/gomodauth.env"
             if [ "$rc" -ne 0 ]; then
@@ -4978,6 +5012,7 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
+          # CUSTOMIZE (go-luks2): this repository's integration image and compose stack
           docker rm -f "$ITEST_CONTAINER" >/dev/null 2>&1 || true
           GO_LUKS2_IT_IMAGE="$IT_IMAGE" GO_LUKS2_SECCOMP_PROFILE=unused GO_LUKS2_DM_MAJOR=0 GO_LUKS2_TEST_STATE_DIR=/unused \
             docker compose -f build/docker/devcontainer/compose.yaml -p "$IT_PROJECT" down --volumes || true
@@ -5343,10 +5378,12 @@ jobs:
       - name: Read the Alpine package index
         env:
           SUM: ${{ needs.integration-image.outputs.apk_index_sum }}
+          # CUSTOMIZE (go-luks2): the Debian package index sum
           APT_SUM: ${{ needs.integration-image.outputs.apt_index_sum }}
         run: |
           [ -n "$SUM" ] || { echo "::error::the integration-image job handed over no package index sum"; exit 1; }
           echo "APK_INDEX_SUM=$SUM" >> "$GITHUB_ENV"
+          # CUSTOMIZE (go-luks2): the Debian package index sum
           echo "APT_INDEX_SUM=$APT_SUM" >> "$GITHUB_ENV"
 
       # v1.23: the content-addressed integration image (as in the
@@ -5403,6 +5440,7 @@ jobs:
           HANDOFF: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-it/it.tar', runner.temp) || '' }}   # v1.86.3: the handover this job expects
           IMAGE_ID: ${{ needs.integration-image.outputs.id }}
         run: |
+          # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
           if make -s ci-image-cache-pull IMAGE_FAMILY=it; then
             exit 0
           fi
@@ -5469,11 +5507,13 @@ jobs:
               for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
                 if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
               done )
-            rc=0
+            # v1.29.4: Athens first, as in the image job's build step.
             bp=
             if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
               bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
             fi
+            rc=0
+            # CUSTOMIZE (go-luks2): this repository's build target
             make docker-build-integration ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" || rc=$?
             rm -f "$RUNNER_TEMP/gomodauth.env"
             if [ "$rc" -ne 0 ]; then
@@ -5521,6 +5561,7 @@ jobs:
             docker tag "$IT_LEASE_ID" "$IT_IMAGE"
             image_unlock
             rc=0
+            # CUSTOMIZE (go-luks2): this repository's integration image and compose stack
             make "$SOAK_TARGET" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$p" ITEST_CONTAINER="$p-itest" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" || rc=$?
             docker rm -f "$p-itest" >/dev/null 2>&1 || true
             GO_LUKS2_IT_IMAGE="$IT_IMAGE" GO_LUKS2_SECCOMP_PROFILE=unused GO_LUKS2_DM_MAJOR=0 GO_LUKS2_TEST_STATE_DIR=/unused \
@@ -5537,6 +5578,7 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
           if [ -s "$RUNNER_TEMP/soak-project" ]; then
+            # CUSTOMIZE (go-luks2): this repository's integration image and compose stack
             p=$(cat "$RUNNER_TEMP/soak-project")
             docker rm -f "$p-itest" >/dev/null 2>&1 || true
             GO_LUKS2_IT_IMAGE="$IT_IMAGE" GO_LUKS2_SECCOMP_PROFILE=unused GO_LUKS2_DM_MAJOR=0 GO_LUKS2_TEST_STATE_DIR=/unused \
@@ -5630,6 +5672,7 @@ jobs:
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
           IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
+        # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
         run: make -s ci-image-cache-pull IMAGE_FAMILY=toolchain
 
       - name: Download the run's integration image
@@ -5670,6 +5713,7 @@ jobs:
           IMAGE_ID: ${{ needs.integration-image.outputs.id }}
           IN_IMAGE_NETWORK: bridge   # the scan reads the trivy database
         run: |
+          # CUSTOMIZE (go-luks2): shell-free: make recipes, not scripts/*.sh (#211)
           make -s ci-image-cache-pull IMAGE_FAMILY=it
           make ci-image-cache-publish IMAGE_FAMILY=it
 
@@ -6423,6 +6467,7 @@ jobs:
             exit 1
           fi
           BAD=0
+          # CUSTOMIZE (go-luks2): an unreadable tier fails closed
           echo "full tier selected: ${FULL_TIER}; nightly: ${NIGHTLY}"
           case "${FULL_TIER}" in
             true|false) ;;
@@ -6488,6 +6533,7 @@ jobs:
                 else
                   echo "FAIL $1 (skipped)"; BAD=1
                 fi;;
+              # CUSTOMIZE (go-luks2): names an unreadable result
               *) echo "FAIL $1 (${2:-<unreadable>})"; BAD=1;;
             esac
           }
@@ -6496,9 +6542,11 @@ jobs:
           # because the guard had no count: fail closed.
           # v1.30: a refused run (a dispatch off main, a checkpoint-branch PR) fails.
           if [ "${SCHEDULE_GUARD}" = refused ]; then
+            # CUSTOMIZE (go-luks2): the guard is a step of preflight here
             echo "FAIL preflight (refused: a workflow_dispatch off main or a PR from lane-ckpt/*; see its log)"; BAD=1
           fi
           if [ "${SCHEDULE}" = true ] && [ "${SCHEDULE_GUARD}" != run ]; then
+            # CUSTOMIZE (go-luks2): the guard is a step of preflight here
             echo "FAIL preflight (verdict '${SCHEDULE_GUARD:-none}': the guarded jobs skipped because the guard could not read the API; see its log)"; BAD=1
           fi
           # CUSTOMIZE: one line per job in needs above. A job gated to the
@@ -6571,7 +6619,7 @@ jobs:
               exit 0
             fi
             while IFS=$'\t' read -r id ref; do
-              if [ -z "$id" ] || [ "$id" -ge "$RUN_ID" ]; then continue; fi
+              [ -n "$id" ] && [ "$id" -lt "$RUN_ID" ] || continue
               pr=$(sed -nE 's#^gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]+$#\1#p' <<<"$ref")
               why=
               if [ -n "$me" ] && [ "$pr" = "$me" ] && [ "refs/heads/$ref" != "$MQ_REF" ] && [ "$ref" != "$MQ_REF" ]; then
@@ -6595,6 +6643,7 @@ jobs:
           done
           echo "queue sweep: $n superseded run(s) cancelled"
 
+  # CUSTOMIZE (go-luks2): no affected-proof job here
   # v1.81 (Tenant Agent order 2026-12-04 12:40Z): a failed nightly run is
   # never silent. On every schedule run on github.com this job calls
   # failure-issue.yml v1: a failed run opens or updates the workflow's ONE
