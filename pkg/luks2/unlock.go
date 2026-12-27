@@ -44,7 +44,7 @@ func validateVolumeKey(volumeKey enclave.ByteAccess) error {
 	return nil
 }
 
-// blockDeviceOf returns the device number of the block device f is open on and refuses anything else; a seam for unit tests.
+// statBlockDeviceOf returns the device number of the block device f is open on and refuses anything else; it is the default of the volumeSys.blockDeviceOf seam.
 func statBlockDeviceOf(f *os.File) (uint64, error) {
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
@@ -200,7 +200,7 @@ func verifyMasterKey(ctx context.Context, masterKey enclave.ByteAccess, keyslotI
 	return verifyMasterKeyWithFIPS(ctx, masterKey, keyslotID, digests, fips.Probe)
 }
 
-// verifyMasterKeyWithFIPS is verifyMasterKey with an injectable FIPS policy, so a refused digest KDF is classified as a FIPS refusal.
+// verifyMasterKeyWithFIPS is verifyMasterKey with an injectable FIPS policy; a digest whose KDF that policy refuses is skipped as unusable.
 func verifyMasterKeyWithFIPS(ctx context.Context, masterKey enclave.ByteAccess, keyslotID string, digests map[string]*header.Digest, fipsMode func() fips.Mode) error {
 	return verifyKeyAgainstDigests(ctx, masterKey, digests,
 		func(digest *header.Digest) bool { return digestCovers(digest, keyslotID) },
