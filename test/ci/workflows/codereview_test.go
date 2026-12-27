@@ -668,15 +668,10 @@ case "$p" in *filter=all*) ;; *) [ ! -f "${f}_latest" ] || f=${f}_latest ;; esac
 if [ -f "$f" ]; then cp "$f" "$out"; printf 200; else echo '{}' > "$out"; printf 404; fi
 `
 
-// runGate runs the gate step's script against fixtures (API path, with /
+// runGateWith runs the gate step's script against fixtures (API path, with /
 // made _, to body) for a code change on PR 1, a row PR, at head into main.
-func runGate(t *testing.T, head string, fix map[string]string) (int, string) {
-	t.Helper()
-	return runGateWith(t, head, fix)
-}
-
-// runGateWith is runGate with extra NAME=value environment entries, which
-// override the defaults (the last entry of a name wins).
+// The extra NAME=value environment entries override the defaults (the last
+// entry of a name wins).
 func runGateWith(t *testing.T, head string, fix map[string]string, extra ...string) (int, string) {
 	t.Helper()
 	if _, err := exec.LookPath("jq"); err != nil {

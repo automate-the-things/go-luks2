@@ -26,42 +26,17 @@ var needsResult = regexp.MustCompile(`\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\
 // in full is a gate the test cannot fail.
 func gateScript(t *testing.T, results map[string]string) string {
 	t.Helper()
-	lines := strings.Split(stepBlock(t, job(t, readFile(t, ".github/workflows/ci.yml"), "ci-gate"), gateFailClosedStep), "\n")
-	start, indent := -1, 0
-	for i, l := range lines {
+	step := stepBlock(t, job(t, readFile(t, ".github/workflows/ci.yml"), "ci-gate"), gateFailClosedStep)
+	blocks := 0
+	for _, l := range strings.Split(step, "\n") {
 		if strings.TrimSpace(l) == "run: |" {
-			if start >= 0 {
-				t.Fatal("CI Gate's fail-closed step has more than one run block")
-			}
-			start, indent = i+1, len(l)-len(strings.TrimLeft(l, " "))
+			blocks++
 		}
 	}
-	if start < 0 {
-		t.Fatal("CI Gate has no `run: |` block")
+	if blocks > 1 {
+		t.Fatal("CI Gate's fail-closed step has more than one run block")
 	}
-	var body []string
-	strip := -1
-	for _, l := range lines[start:] {
-		if strings.TrimSpace(l) == "" {
-			body = append(body, "")
-			continue
-		}
-		in := len(l) - len(strings.TrimLeft(l, " "))
-		if in <= indent {
-			break
-		}
-		if strip < 0 {
-			strip = in
-		}
-		if in < strip {
-			t.Fatalf("CI Gate run line %q is indented less than the first", l)
-		}
-		body = append(body, l[strip:])
-	}
-	script := strings.TrimSpace(strings.Join(body, "\n"))
-	if script == "" {
-		t.Fatal("CI Gate's run block is empty")
-	}
+	script := rawRunScript(t, step)
 
 	read := map[string]bool{}
 	script = needsResult.ReplaceAllStringFunc(script, func(m string) string {
@@ -81,10 +56,10 @@ func gateScript(t *testing.T, results map[string]string) string {
 	if strings.Contains(script, "${{") {
 		t.Fatalf("CI Gate's script keeps an unsubstituted expression:\n%s", script)
 	}
-	return script + "\n"
+	return script
 }
 
-// runGateDraft is runGate with the draft flag the gate reads.
+// runGateDraft is runGateEnv with every preflight value at its default.
 func runGateDraft(t *testing.T, script, fullTier, nightly, draft string) (int, string) {
 	t.Helper()
 	return runGateEnv(t, script, fullTier, nightly, draft, nil)
@@ -130,10 +105,17 @@ func runGateEnv(t *testing.T, script, fullTier, nightly, draft string, env map[s
 	return runStepScript(t, script, vars)
 }
 
-// runStepScript executes a step's script the way the runner does (bash -e
-// with pipefail), with PATH and vars as its only environment, and returns its
-// exit status and output.
+// runStepScript is runStepScriptIn in the test's own directory, with PATH and
+// vars as the script's only environment.
 func runStepScript(t *testing.T, script string, vars []string) (int, string) {
+	t.Helper()
+	return runStepScriptIn(t, "", append([]string{"PATH=" + os.Getenv("PATH")}, vars...), script)
+}
+
+// runStepScriptIn executes a step's script the way the runner does (bash -e
+// with pipefail), in dir (the test's own directory when empty) and with env
+// as its only environment, and returns its exit status and output.
+func runStepScriptIn(t *testing.T, dir string, env []string, script string) (int, string) {
 	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -144,7 +126,8 @@ func runStepScript(t *testing.T, script string, vars []string) (int, string) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(bash, "--noprofile", "--norc", "-eo", "pipefail", path) // #nosec G204 -- bash from PATH on a script this test wrote
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, vars...)
+	cmd.Dir = dir
+	cmd.Env = env
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err = cmd.Run()

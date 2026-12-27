@@ -37,7 +37,6 @@ func readFile(t *testing.T, rel string) string {
 	return string(b)
 }
 
-// fileExists reports whether rel names a regular file in this repository.
 // workflowFiles lists every workflow present in the tree. A list without every
 // published workflow fails, so it is never empty: a check over no files passes
 // for nothing.
@@ -66,11 +65,11 @@ func workflowFiles(t *testing.T) []string {
 
 var (
 	usesLine = regexp.MustCompile(`^\s*(?:-\s+)?uses:\s*(.*)$`)
-	// owner/repo[/path]@<40 hex> # <tag>. The tag in the comment is what a
-	// reader and an updater need; the SHA is what the runner fetches.
 	// localWorkflowUses is a call of a reusable workflow in this repository.
 	localWorkflowUses = regexp.MustCompile(`^\./\.github/workflows/([A-Za-z0-9_-]+\.ya?ml)$`)
-	pinnedUses        = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}\s+#\s+v\d[\w.-]*$`)
+	// owner/repo[/path]@<40 hex> # <tag>. The tag in the comment is what a
+	// reader and an updater need; the SHA is what the runner fetches.
+	pinnedUses = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}\s+#\s+v\d[\w.-]*$`)
 )
 
 // TestEveryActionIsPinnedToACommit: a tag or branch can move; a commit id cannot.
