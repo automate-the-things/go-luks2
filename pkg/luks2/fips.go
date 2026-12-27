@@ -26,9 +26,9 @@ type MigrateParams struct {
 	// cannot execute -- and Migration.Complete says so.
 	KeepNonApproved bool
 
-	// KDF is the new PBKDF2 keyslot's cost, and the cost any migrated
-	// digest is rewritten at. Only KDFPBKDF2 and its Hash are consulted;
-	// Hash's zero value is SHA-256. A KDF naming Argon2 -- KDFArgon2id or
+	// KDF is the new PBKDF2 keyslot's cost and hash. A migrated digest takes
+	// only Hash from it; its iteration count is always calibrated. Hash's
+	// zero value is SHA-256. A KDF naming Argon2 -- KDFArgon2id or
 	// KDFArgon2i, or any of Time, MemoryKiB or Parallel non-zero -- is refused
 	// with ErrFIPSNotApproved before anything is written.
 	KDF KDFParams
