@@ -12,7 +12,8 @@
 // API, or that this package creates, is go-enclave locked memory, excluded
 // from core dumps: a handle reporting any other backend is refused with
 // ErrNotLockedMemory, wrapping a *NotLockedMemoryError that names the
-// reported backend, before it is read, and it is not destroyed. The check
+// reported backend, before it is read. A refused handle is not destroyed,
+// except one a KeyProvider returned, which this package owns. The check
 // reads the backend the handle reports. go-enclave has no unforgeable
 // provenance check, so a handle that misreports its backend is outside the
 // guarantee, like any caller that already holds the key. The standard-library
