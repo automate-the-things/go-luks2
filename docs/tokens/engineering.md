@@ -1,6 +1,6 @@
 # Tokens — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -55,7 +55,7 @@ type Error = errs.Error
 asserts it at compile time. `FIDO2` wraps a `Command` running `fido2-assert`
 rather than adding a second exec path. An empty `RelyingParty` in either
 params struct means `DefaultRelyingParty`. `HelperError.ExitCode` is -1 when
-the helper never ran.
+the helper never ran or was ended by a signal.
 
 `(*Header).Tokens() map[int]Token` is the reader; `AddToken` picks the free
 slot itself, `SetToken` writes a chosen id, `RemoveToken` deletes one. There
@@ -160,10 +160,13 @@ func WithToken(t luks2.Token) CommandOption // the token to record; absent means
 The path is never looked up on `PATH`. Each run opens it with the
 trusted-executable checks of `internal/command`'s `Open` and executes the
 descriptor that was checked ([architecture.md](architecture.md)); a helper that
-fails them is not run and gives `ErrHelperFailed`. The helper does not inherit
+fails them is not run and gives `ErrHelperFailed`. Off Linux every helper is
+refused that way. The helper does not inherit
 the process environment: it gets
 `PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin` and
-`LC_ALL=C`, plus whatever `WithEnv` adds. `WithStdin` bytes are its stdin.
+`LC_ALL=C`, plus whatever `WithEnv` adds. `WithStdin` bytes are its stdin;
+they are copied to ordinary memory that is never wiped, so they must not hold
+a secret.
 `WithLine(n)` with `n > 0` takes that line without its newline or a trailing
 `\r`; with no `WithLine`, all of stdout is taken verbatim, newline included,
 as `cryptsetup --key-file` would. A missing line or an empty credential gives
@@ -239,12 +242,15 @@ Two details that would otherwise enroll a credential that never opens:
 |---|---|---|
 | `ErrKeyProvider` | Matched by an `OrphanedKeyslotError`, alongside `ErrOrphanedKeyslot`. A provider's own failure is returned as the provider reported it (from `pkg/keyprovider`: the rows marked `keyprovider` below), not as `ErrKeyProvider` | `luks2` |
 | `ErrInvalidArgument` | No key (`Enroll`), no provider, a provider whose token names no keyslot (`UnlockWithProvider`), a token with no type (`AddToken`, `SetToken`), or a token id outside 0–31 | `luks2` |
+| `ErrInvalidHeader` | The token names a keyslot the header does not have (`AddToken`, `SetToken`), or token JSON does not decode (`UnmarshalJSON`) | `luks2` |
+| `ErrInvalidCredential` | `Enroll`: the provider's credential is shorter than `MinPassphraseLength` or longer than `MaxPassphraseLength` | `luks2` |
+| `ErrWrongKey` | `UnlockWithProvider`: the credential opens none of the keyslots the token names | `luks2` |
 | `ErrKeyslotNotFound` | `UnlockWithProvider`: the token names a keyslot that does not exist or is not bound to the data segment | `luks2` |
 | `ErrUnsupportedToken` | The token names a mechanism this provider cannot drive (`FromToken`) | `keyprovider` |
 | `ErrOrphanedKeyslot` | A keyslot is live with no token and could not be removed | `luks2` |
 | `ErrTokenNotFound` | `RemoveToken` found no token at that id (`SetToken` writes the id whether or not one is there) | `luks2` |
 | `ErrNoSpace` | All 32 token slots are in use (`AddToken`, `Enroll`), or the header's JSON area cannot hold the new token | `luks2` |
-| `ErrInvalidArgument` | A helper path that is not absolute or not configured, a negative line number | `keyprovider` |
+| `ErrInvalidArgument` | A helper path that is not absolute or not configured, a negative line number, or a token with no type (`FromToken`) | `keyprovider` |
 | `ErrHelperFailed` | The helper failed the trusted-executable checks, could not start, or exited non-zero: refused, timed out, wrong PIN | `keyprovider` |
 | `ErrHelperOutput` | The helper succeeded but its output is unusable: over 64 KiB, the line is missing or empty, or stdout was held open after it exited | `keyprovider` |
 | `ErrNoDevice` | A FIDO2 operation was given no device | `keyprovider` |
