@@ -15,9 +15,11 @@ import (
 )
 
 var (
-	// ErrInvalidArgument indicates a filesystem option -- a ZFS pool,
-	// dataset, feature or property name, for example -- that could be read
-	// as a command-line option, or does not follow the tool's naming rules.
+	// ErrInvalidArgument indicates an argument refused before anything was
+	// run: a ZFS option -- a pool, dataset, feature or property name, for
+	// example -- that is missing, could be read as a command-line option, or
+	// does not follow the tool's naming rules; a Mount target that does not
+	// exist; or UnmountFlags that are unknown or cannot be combined.
 	ErrInvalidArgument = errors.New("invalid filesystem option")
 
 	// ErrUnsupported indicates a filesystem type that is not in Supported().
@@ -35,11 +37,14 @@ var (
 
 	// ErrTool indicates a filesystem program could not be found in the
 	// fixed system directories this package runs tools from, or was found
-	// but is writable by someone other than root or the current user.
+	// but it, or a directory or symlink it is reached through, could be
+	// changed by someone other than root or the current user. Inspect also
+	// returns it when blkid ran and failed.
 	ErrTool = command.ErrTool
 
 	// ErrNotMounted indicates Unmount asked the kernel about a path and the
-	// kernel said it is not a mount point.
+	// kernel said it is not a mount point. See Unmount for the one other
+	// case the kernel reports the same way.
 	ErrNotMounted = errors.New("not mounted")
 )
 
@@ -47,22 +52,28 @@ var (
 // the detail in words, and the underlying cause, if any.
 type Error = errs.Error
 
-// CommandError reports that an external filesystem tool -- a creator or a
-// checker -- exited unsuccessfully, or could not be started. It carries the
-// tool's combined output so the cause can be read without re-running it, and
-// keeps the run error reachable through Unwrap.
+// CommandError reports that an external filesystem tool -- a creator, a
+// checker, or blkid in Detect and Mount -- exited unsuccessfully, or could not
+// be started. It carries the tool's output so the cause can be read without
+// re-running it, and keeps the run error reachable through Unwrap: errors.Is
+// matches ErrTool for a tool that is not available, and the context's error
+// for one the context stopped.
 type CommandError struct {
-	// Command is the program that was run.
+	// Command is the program that was run, or "zpool create" or
+	// "zfs create" when Make creates a ZFS pool or dataset.
 	Command string
 
 	// ExitCode is the program's exit status, or -1 when it was not started
 	// or did not exit normally (killed by a signal, for example).
 	ExitCode int
 
-	// Output is the program's combined stdout and stderr.
+	// Output is the program's combined stdout and stderr. For blkid it is
+	// stdout alone.
 	Output string
 
-	// Err is the error from running the program, typically an *exec.ExitError.
+	// Err is the error from running the program, typically an
+	// *exec.ExitError. For a program that was not available it matches
+	// ErrTool.
 	Err error
 }
 
