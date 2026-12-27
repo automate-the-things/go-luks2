@@ -5,3 +5,4 @@
 - **keyslots**: A negative `Iterations` is refused with `ErrInvalidArgument` and a `*KDFCostError` instead of `ErrKeyslotNotFound`. ([#652](../../issues/652))
 - **keyslots**: A positive `IterTime` under one millisecond is a 1 ms target. It used to select the 2 s default. ([#652](../../issues/652))
 - **keyslots**: a `ChangeKeyslot` that is rolled back restores the keyslot's old priority with its old key material. ([#698](../../issues/698))
+- **keyslots**: a keyslot whose on-disk priority is a number LUKS2 does not define reads as `PriorityNormal`, not as `PriorityDefault` or an undeclared value. ([#698](../../issues/698))

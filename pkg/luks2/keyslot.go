@@ -81,9 +81,10 @@ func (p Priority) valid() bool {
 }
 
 // priorityFromDisk reads a keyslot's priority member: absent is
-// PriorityNormal, the LUKS2 default; a present value v is Priority(v+1).
+// PriorityNormal, the LUKS2 default, and so is a value LUKS2 does not define;
+// any other value v is Priority(v+1).
 func priorityFromDisk(v *int) Priority {
-	if v == nil {
+	if v == nil || *v < keyslotPriorityIgnore || *v > keyslotPriorityPrefer {
 		return PriorityNormal
 	}
 	return Priority(*v + 1)
@@ -440,7 +441,7 @@ func addKeyslotWithMasterKey(ctx context.Context, dev *keyslotDevice, hdr *heade
 func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, masterKey enclave.ByteAccess,
 	newPassphrase []byte, opts *addKeyOptionsForTest, policy keyslotCostPolicy, priority *int) (int, error) {
 	if priority != nil && (*priority < keyslotPriorityIgnore || *priority > keyslotPriorityPrefer) {
-		return -1, errInvalidPriority(priorityFromDisk(priority))
+		return -1, errInvalidPriority(Priority(*priority + 1))
 	}
 
 	// Find available keyslot

@@ -220,10 +220,10 @@ is rewritten as `aes-xts-plain64`.
 keeps the slot's existing priority. `PriorityIgnore`, `PriorityNormal` and
 `PriorityPrefer` are explicit requests and are written: ignore as `0`, prefer
 as `2`, and normal as no member, cryptsetup's own encoding. Each value is the
-on-disk number plus one, so `KeyslotInfo.Priority` reads an on-disk `v` as
-`Priority(v+1)` and an absent member as `PriorityNormal`; it never reports
-`PriorityDefault`. A value outside the four is refused with
-`ErrInvalidArgument` before anything is written.
+on-disk number plus one, so `KeyslotInfo.Priority` reads an on-disk `v` of 0
+to 2 as `Priority(v+1)`, and an absent member or any other number as
+`PriorityNormal`; it never reports `PriorityDefault`. A requested value outside
+the four is refused with `ErrInvalidArgument` before anything is written.
 
 ## Persistence
 
