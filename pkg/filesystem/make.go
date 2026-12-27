@@ -45,7 +45,7 @@ type Ext4Params struct {
 	// InodeSize (128, 256, 512) - default 256.
 	InodeSize int
 
-	// InodesPerGroup (0 = auto).
+	// InodesPerGroup is ignored: Make does not pass it to mkfs.ext4.
 	InodesPerGroup int
 
 	// ReservedBlocksPercent (default 5%).
@@ -84,7 +84,7 @@ type XFSParams struct {
 	// LogSize in MB (0 = auto).
 	LogSize int
 
-	// RealTime enables the real-time subvolume.
+	// RealTime is ignored: Make does not create a real-time subvolume.
 	RealTime bool
 
 	// RefLink enables reflink support (CoW).
@@ -151,7 +151,7 @@ var dispatch = map[Type]typeOps{
 // ErrUnsupported when t is not in Supported().
 func dispatchFor(t Type) (typeOps, error) {
 	to, ok := dispatch[t]
-	if !isSupported(t) || !ok {
+	if !ok {
 		return typeOps{}, &Error{Kind: ErrUnsupported, Detail: fmt.Sprintf("%q", string(t))}
 	}
 	return to, nil
@@ -228,10 +228,7 @@ func makeExt4(ctx context.Context, devicePath string, p MakeParams) error {
 	args = append(args, "--", devicePath)
 
 	output, err := sys.tools.Run(ctx, "mkfs.ext4", args...)
-	if err != nil {
-		return &CommandError{Command: "mkfs.ext4", ExitCode: exitStatus(err), Output: string(output), Err: err}
-	}
-	return nil
+	return toolError("mkfs.ext4", output, err)
 }
 
 // makeXFS creates an XFS filesystem.
@@ -283,10 +280,7 @@ func makeXFS(ctx context.Context, devicePath string, p MakeParams) error {
 	args = append(args, "--", devicePath)
 
 	output, err := sys.tools.Run(ctx, "mkfs.xfs", args...)
-	if err != nil {
-		return &CommandError{Command: "mkfs.xfs", ExitCode: exitStatus(err), Output: string(output), Err: err}
-	}
-	return nil
+	return toolError("mkfs.xfs", output, err)
 }
 
 // makeZFS creates a ZFS pool and dataset.
@@ -345,7 +339,7 @@ func makeZFS(ctx context.Context, devicePath string, p MakeParams) error {
 
 	output, err := sys.tools.Run(ctx, "zpool", args...)
 	if err != nil {
-		return &CommandError{Command: "zpool create", ExitCode: exitStatus(err), Output: string(output), Err: err}
+		return toolError("zpool create", output, err)
 	}
 
 	// Create the dataset if one is named.
@@ -358,7 +352,7 @@ func makeZFS(ctx context.Context, devicePath string, p MakeParams) error {
 
 		output, err = sys.tools.Run(ctx, "zfs", dsArgs...)
 		if err != nil {
-			return &CommandError{Command: "zfs create", ExitCode: exitStatus(err), Output: string(output), Err: err}
+			return toolError("zfs create", output, err)
 		}
 	}
 
@@ -505,8 +499,5 @@ func makeFAT32(ctx context.Context, devicePath string, p MakeParams) error {
 	args = append(args, "--", devicePath)
 
 	output, err := sys.tools.Run(ctx, "mkfs.fat", args...)
-	if err != nil {
-		return &CommandError{Command: "mkfs.fat", ExitCode: exitStatus(err), Output: string(output), Err: err}
-	}
-	return nil
+	return toolError("mkfs.fat", output, err)
 }
