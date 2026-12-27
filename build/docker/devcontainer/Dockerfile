@@ -64,7 +64,8 @@ RUN --mount=type=secret,id=aptproxy,required=false \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       curl \
-      ca-certificates; \
+      ca-certificates \
+      xz-utils; \
     rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/99aptproxy
 
@@ -92,10 +93,28 @@ RUN --mount=type=secret,id=goproxy \
       CGO_ENABLED=0 go install -ldflags "-X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" github.com/aquasecurity/trivy/cmd/trivy; \
       cd /; rm -rf "$d" )
 
+# shellcheck is the upstream release archive, checked against the pin for this architecture before it is unpacked; an architecture with no pin fails.
+RUN set -eu; \
+    . /src/build/docker/devcontainer/tool-pins.env; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+      x86_64) sum="$SHELLCHECK_SHA256_LINUX_AMD64" ;; \
+      aarch64) sum="$SHELLCHECK_SHA256_LINUX_ARM64" ;; \
+      *) echo "no shellcheck pin for architecture $arch" >&2; exit 1 ;; \
+    esac; \
+    d="$(mktemp -d)"; \
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+      --output "${d:?}/shellcheck.tar.xz" \
+      "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${arch}.tar.xz"; \
+    echo "${sum}  ${d:?}/shellcheck.tar.xz" | sha256sum -c -; \
+    tar -xJf "${d:?}/shellcheck.tar.xz" -C "${d:?}" --no-same-owner "shellcheck-${SHELLCHECK_VERSION}/shellcheck"; \
+    install -D -m 0755 "${d:?}/shellcheck-${SHELLCHECK_VERSION}/shellcheck" /opt/tools/bin/shellcheck; \
+    rm -rf "${d:?}"
+
 # ---- toolchain ----
 FROM base AS toolchain
 
-# make, jq, git, bash and shellcheck for the toolchain; curl and libcurl must be at least 8.14.1-2+deb13u7.
+# make, jq, git and bash for the toolchain; curl and libcurl must be at least 8.14.1-2+deb13u7.
 RUN --mount=type=secret,id=aptproxy,required=false \
     set -eu; \
     if [ -s /run/secrets/aptproxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/aptproxy)" > /etc/apt/apt.conf.d/99aptproxy; fi; \
@@ -105,7 +124,6 @@ RUN --mount=type=secret,id=aptproxy,required=false \
       bash \
       git \
       jq \
-      shellcheck \
       sudo \
       curl \
       libcurl4t64 \
@@ -115,7 +133,7 @@ RUN --mount=type=secret,id=aptproxy,required=false \
       v="$(dpkg-query -W -f '${Version}' "$p")" || { echo "$p is not installed" >&2; exit 1; }; \
       dpkg --compare-versions "$v" ge 8.14.1-2+deb13u7 || { echo "$p $v predates the curl security fixes" >&2; exit 1; }; \
     done; \
-    for c in make bash git jq shellcheck sudo curl; do \
+    for c in make bash git jq sudo curl; do \
       command -v "$c" >/dev/null || { echo "$c is not installed" >&2; exit 1; }; \
     done; \
     rm -f /etc/apt/apt.conf.d/99aptproxy
@@ -175,7 +193,7 @@ ENV GOPROXY=off \
     TOOLS_REQUIRED=1 \
     GOCACHE=/tmp/.cache/go-build-go${GOLANG_VERSION}
 
-# Fail the build unless Go, GOCACHE, the module cache and gosec are what the Makefile and CI assume.
+# Fail the build unless Go, GOCACHE, the module cache, gosec, trivy and shellcheck are what the Makefile and CI assume.
 RUN --mount=type=bind,source=build/docker/devcontainer/tool-pins.env,target=/tmp/tool-pins.env \
     set -eu; \
     . /tmp/tool-pins.env; \
@@ -191,7 +209,9 @@ RUN --mount=type=bind,source=build/docker/devcontainer/tool-pins.env,target=/tmp
     printf '%s\n' "$built" | grep -Eq "^[[:space:]]+mod[[:space:]]+github\.com/aquasecurity/trivy[[:space:]]+${TRIVY_VERSION}[[:space:]]" || { echo "trivy is not ${TRIVY_VERSION}" >&2; exit 1; }; \
     printf '%s\n' "$built" | head -n 1 | grep -qx ".*: $gover" || { echo "trivy was not built by $gover" >&2; exit 1; }; \
     printf '%s\n' "$built" | grep -Eq "^[[:space:]]+dep[[:space:]]+golang\.org/x/net[[:space:]]+${TRIVY_XNET_VERSION}[[:space:]]" || { echo "trivy is not built against golang.org/x/net ${TRIVY_XNET_VERSION}" >&2; exit 1; }; \
-    echo "gosec: built by $gover against golang.org/x/tools ${XTOOLS_VERSION}, x/net ${GOSEC_XNET_VERSION}; trivy ${TRIVY_VERSION} built by $gover against x/net ${TRIVY_XNET_VERSION}"
+    command -v shellcheck >/dev/null || { echo "shellcheck is not installed" >&2; exit 1; }; \
+    shellcheck --version | grep -Fqx "version: ${SHELLCHECK_VERSION#v}" || { echo "shellcheck is not ${SHELLCHECK_VERSION}" >&2; exit 1; }; \
+    echo "gosec: built by $gover against golang.org/x/tools ${XTOOLS_VERSION}, x/net ${GOSEC_XNET_VERSION}; trivy ${TRIVY_VERSION} built by $gover against x/net ${TRIVY_XNET_VERSION}; shellcheck ${SHELLCHECK_VERSION}"
 USER $USERNAME
 
 # ---- integration ----
