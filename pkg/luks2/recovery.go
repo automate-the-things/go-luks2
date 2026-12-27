@@ -20,13 +20,12 @@ import (
 )
 
 // RecoveryKeyFormat selects how a generated recovery key's credential is
-// rendered as text. The zero value is RecoveryDashed, systemd's own
-// rendering.
+// rendered as text. The zero value is RecoveryDashed.
 type RecoveryKeyFormat uint8
 
 const (
-	// RecoveryDashed renders the credential as dash-separated hex groups
-	// (like systemd and Windows BitLocker). It is the zero value.
+	// RecoveryDashed renders the credential as upper-case hexadecimal in
+	// dash-separated groups of six characters. It is the zero value.
 	RecoveryDashed RecoveryKeyFormat = iota
 	// RecoveryHex renders the credential as plain hexadecimal.
 	RecoveryHex
@@ -110,7 +109,7 @@ func parseLegacyRecoveryKey(formatted string) (enclave.ByteAccess, error) {
 // RecoveryKey is a generated recovery credential, obtainable only from
 // NewRecoveryKey. That restriction is deliberate: AddRecoveryKey enrolls the
 // credential under the library-generated KDF exemption (a relaxed PBKDF2
-// floor, sound only because the bytes behind it are 256 CSPRNG bits with no
+// floor, sound only because the bytes behind it are at least 256 CSPRNG bits with no
 // candidate list to multiply), and sealing the type to NewRecoveryKey is
 // what keeps a caller from handing AddRecoveryKey a credential of its own
 // under that exemption.
@@ -142,7 +141,8 @@ func WithRecoveryFormat(f RecoveryKeyFormat) RecoveryKeyOption {
 }
 
 // WithRecoveryLength selects how many random bytes NewRecoveryKey draws. The
-// default, and the shortest length it will draw, is DefaultRecoveryKeyLength.
+// default, and the shortest length it will draw, is DefaultRecoveryKeyLength;
+// 0 selects the default.
 func WithRecoveryLength(n int) RecoveryKeyOption {
 	return func(o *recoveryOptions) { o.length = n }
 }
@@ -155,6 +155,9 @@ func WithRecoveryLength(n int) RecoveryKeyOption {
 // The random bytes are drawn directly into locked memory and destroyed
 // before this returns; only the rendering survives. The caller owns the
 // result and must Destroy it.
+//
+// An unknown format, a length below DefaultRecoveryKeyLength, or one whose
+// rendering is longer than MaxPassphraseLength is ErrInvalidArgument.
 func NewRecoveryKey(opts ...RecoveryKeyOption) (*RecoveryKey, error) {
 	o := recoveryOptions{format: RecoveryDashed, length: DefaultRecoveryKeyLength}
 	for _, opt := range opts {
@@ -242,9 +245,14 @@ func (r *RecoveryKey) Destroy() {
 // ParseRecoveryKey normalizes a typed-or-pasted recovery key that the caller
 // has already placed in protected memory: trims surrounding whitespace and
 // refuses anything that cannot be a single-line credential. text stays the
-// caller's; the result is a new enclave. Unlike the internal
-// parseLegacyRecoveryKey, the input never passes through a Go string at this
-// boundary.
+// caller's; the result is a new enclave, which the caller must Destroy. Unlike
+// the internal parseLegacyRecoveryKey, the input never passes through a Go
+// string at this boundary.
+//
+// Case and dashes are kept: they are part of the passphrase. Text that is empty
+// or spans more than one line is ErrInvalidCredential. A nil or destroyed
+// enclave is ErrProtectedMemory, and one that is not locked memory is
+// ErrNotLockedMemory.
 func ParseRecoveryKey(text enclave.ByteAccess) (enclave.ByteAccess, error) {
 	return recoverykey.Credential(custody, text)
 }
@@ -260,7 +268,12 @@ func ParseRecoveryKey(text enclave.ByteAccess) (enclave.ByteAccess, error) {
 // rk must come from NewRecoveryKey: the library-generated KDF exemption this
 // enrolls under assumes exactly that. If the token cannot be written the
 // keyslot is rolled back, the same guard Enroll uses, so a credential that
-// nothing describes is never left live.
+// nothing describes is not left live. If that rollback fails too, the error is
+// an *OrphanedKeyslotError: it matches ErrOrphanedKeyslot and names the keyslot
+// left on the device. rk stays the caller's to Destroy.
+//
+// A nil key, or an rk that is nil or destroyed, is ErrInvalidArgument. A volume
+// with no free token slot is ErrNoSpace, found before the keyslot is written.
 //
 // Two-phase on purpose: the caller shows or persists rk
 // BEFORE calling this, so there is no save-error field to report through.
