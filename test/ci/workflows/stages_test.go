@@ -404,7 +404,7 @@ func TestImageJobCarriesTheChecksThatLeftTheRunner(t *testing.T) {
 	for name, want := range map[string]string{
 		"Require the analysis tools at their pins (toolchain image)": `make ci-toolchain-run CMD="go run ./test/tools/require-tool golangci-lint $GOLANGCI_LINT_VERSION github.com/golangci/golangci-lint/v2/cmd/golangci-lint && go run ./test/tools/require-tool gosec $GOSEC_VERSION github.com/securego/gosec/v2/cmd/gosec && go run ./test/tools/require-tool govulncheck $GOVULNCHECK_VERSION golang.org/x/vuln/cmd/govulncheck"`,
 		"Linux binaries and 32-bit vet (toolchain image)":            `make ci-toolchain-run CMD="make build-linux vet-32bit" CI_OUT="luks-linux-amd64 luks-linux-arm64"`,
-		"Assert every build tag selects code (toolchain image)":      `make ci-toolchain-run CMD="make assert-build-tags GO_BUILD_TAGS='$GO_BUILD_TAGS'"`,
+		"Assert every build tag selects code":                        `make ci-toolchain-run CMD="make assert-build-tags GO_BUILD_TAGS='$GO_BUILD_TAGS'"`,
 	} {
 		if strings.TrimSpace(steps[name]) != want {
 			t.Errorf("step %q runs %q, want %q", name, steps[name], want)
@@ -417,9 +417,11 @@ func TestImageJobCarriesTheChecksThatLeftTheRunner(t *testing.T) {
 	if !strings.Contains(job(t, ci, "test-race"), "path: coverage.out") {
 		t.Error(`the Race job's uploads lack "path: coverage.out"`)
 	}
-	// Nothing goes to code scanning.
+	// Nothing goes to code scanning, and no step or value names a runner Go
+	// version. The template's comments may use these words, so they are dropped.
+	code := stripComments(ci)
 	for _, ban := range []string{"upload-sarif", "security-events", "GOSEC_EXTRA", "GO_VERSION"} {
-		if strings.Contains(readFile(t, ".github/workflows/ci.yml"), ban) {
+		if strings.Contains(code, ban) {
 			t.Errorf("ci.yml still carries %q", ban)
 		}
 	}
@@ -573,10 +575,13 @@ func TestImageAndIntegrationJobsUseNoRunnerToolchain(t *testing.T) {
 			t.Errorf("%s installs a tool on the runner; the image carries it", name)
 		}
 		// Forge credentials, then LAN addresses, are masked before any other step; then stale stacks
-		// are reaped. A hosted job frees its disk in the background (v1.86.0) just before the reap.
-		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 4)
-		if len(named) > 2 && named[2][1] == "Free the hosted runner's disk in the background (v1.86.0)" {
-			named = append(named[:2], named[3:]...)
+		// are reaped. Between them a hosted job may free its disk in the background (v1.86.0) and
+		// the job may scope the host caches it uses (v1.85.0); neither touches a stack.
+		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 5)
+		for _, between := range []string{"Free the hosted runner's disk in the background (v1.86.0)", "Scope the host caches by trust class (v1.85.0)"} {
+			if len(named) > 2 && named[2][1] == between {
+				named = append(named[:2], named[3:]...)
+			}
 		}
 		if len(named) < 3 || named[0][1] != "Mask the forge credentials" || named[1][1] != "Mask the LAN addresses" || named[2][1] != "Reap stale CI stacks" {
 			t.Errorf("%s does not start by masking the credentials and the LAN addresses, then reaping: %v", name, named)
