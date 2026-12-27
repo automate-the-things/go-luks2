@@ -783,14 +783,15 @@ lint-gates: licence-check ## Run this repository's own gates of CI's Lint job
 
 # SBOM_VERSION is the release tag, SBOM_BINARIES the binaries built from it and
 # SBOM_DIR where the files go, the current directory when unset. The recipe
-# reads them from its environment, so their text is never shell code.
+# reads them from its environment, so their text is never shell code. No go
+# command here may write go.mod or go.sum, whatever GOFLAGS says.
 sbom: ## Write the CycloneDX SBOM of the module and of each binary (SBOM_VERSION=<tag> [SBOM_BINARIES="<file>..."] [SBOM_DIR=<dir>])
 	@test -n "$$SBOM_VERSION" || { echo "usage: make sbom SBOM_VERSION=<tag> [SBOM_BINARIES=\"<file>...\"] [SBOM_DIR=<dir>]" >&2; exit 2; }
 	@set -e; dir="$${SBOM_DIR:-.}"; mkdir -p "$${dir:?}"; \
 	for binary in $$SBOM_BINARIES; do \
-		$(GO) run ./test/tools/sbomgen -version "$$SBOM_VERSION" -binary "$$binary" -o "$${dir:?}/$$(basename "$$binary").cdx.json"; \
+		$(GO) run -mod=readonly ./test/tools/sbomgen -version "$$SBOM_VERSION" -binary "$$binary" -o "$${dir:?}/$$(basename "$$binary").cdx.json"; \
 	done; \
-	$(GO) run ./test/tools/sbomgen -version "$$SBOM_VERSION" -module . -o "$${dir:?}/luks-$${SBOM_VERSION:?}-module.cdx.json"
+	$(GO) run -mod=readonly ./test/tools/sbomgen -version "$$SBOM_VERSION" -module . -o "$${dir:?}/luks-$${SBOM_VERSION:?}-module.cdx.json"
 
 release-images: ## Write the golden PBKDF2 and Argon2id volumes of release TAG (REV=<commit> when the tag is not local) with that release's own code into pkg/luks2/testdata/releases
 	@test -n "$(TAG)" || { echo "usage: make release-images TAG=<tag> [REV=<commit>]" >&2; exit 2; }

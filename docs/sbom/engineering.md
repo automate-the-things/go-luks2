@@ -113,6 +113,9 @@ The target writes `<binary>.cdx.json` for each binary and
   the content, so the same input gives the same bytes. It is a version 8 UUID
   over SHA-256: version 5 needs SHA-1, which FIPS mode refuses.
 
+The target never changes `go.mod` or `go.sum`: every go command it runs has
+`-mod=readonly`, which overrides a `-mod=mod` in `GOFLAGS`.
+
 A failure writes no file for that artifact and stops the target.
 
 | Error | Cause |

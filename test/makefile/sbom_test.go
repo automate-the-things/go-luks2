@@ -48,9 +48,12 @@ func (d sbomDocument) versions() map[string]string {
 	return out
 }
 
-// goOutput runs the go command at the repository root.
-func goOutput(t *testing.T, env []string, args ...string) string {
+// goOutput runs the go subcommand at the repository root. -mod=readonly
+// overrides a -mod=mod in GOFLAGS, under which listing the module graph adds
+// lines to go.sum.
+func goOutput(t *testing.T, env []string, subcommand string, args ...string) string {
 	t.Helper()
+	args = append([]string{subcommand, "-mod=readonly"}, args...)
 	cmd := exec.Command(resolveGo(t), args...) // #nosec G204 -- go is resolved as the Makefile resolves it; arguments are test-built
 	cmd.Dir = repoRoot(t)
 	cmd.Env = env
@@ -162,6 +165,35 @@ func TestSBOMTargetWritesOneFilePerArtifact(t *testing.T) {
 	}
 	if got, want := len(doc.Components), len(modules)-1; got != want {
 		t.Errorf("module SBOM has %d components, want %d", got, want)
+	}
+}
+
+// TestSBOMTargetLeavesTheModuleFilesUnchanged: under -mod=mod the go command
+// may write go.mod and go.sum, and `go list -m all` does. The target must not,
+// even then.
+func TestSBOMTargetLeavesTheModuleFilesUnchanged(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("finding the test executable: %v", err)
+	}
+	read := func() map[string]string {
+		files := map[string]string{}
+		for _, name := range []string{"go.mod", "go.sum"} {
+			data, err := os.ReadFile(filepath.Join(repoRoot(t), name)) // #nosec G304 -- a fixed file of this repository
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[name] = string(data)
+		}
+		return files
+	}
+	before := read()
+	runMake(t, environ(sbomVars, map[string]string{"GOFLAGS": "-mod=mod -buildvcs=false"}), "--no-print-directory", "sbom",
+		"SBOM_VERSION=v1.2.3", "SBOM_DIR="+t.TempDir(), "SBOM_BINARIES="+self)
+	for name, after := range read() {
+		if after != before[name] {
+			t.Errorf("make sbom changed %s", name)
+		}
 	}
 }
 
