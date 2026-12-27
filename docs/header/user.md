@@ -1,6 +1,6 @@
 # Header — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 Prerequisites: a LUKS2 device or container file. On a container file you
@@ -24,6 +24,7 @@ check, use [testkey](../keyslots/cli.md#testkey).
 
 ## Recover from a damaged primary header
 
+Close the volume first: `restore` refuses a block device that is in use.
 Always keep a backup before attempting a repair:
 
 ```bash
@@ -60,5 +61,6 @@ separately, from the mounted volume.
 |---|---|---|
 | `header show` prints `Secondary header:` and a stderr note | The primary copy is damaged, missing or older; `header show` prints the current valid copy, here the secondary | `header restore` to rebuild the primary from it |
 | `header restore` refuses without `--force` | The primary header's sequence ID is not lower than the secondary's | Confirm you actually want a rollback before adding `--force` |
+| `header restore` exits 5 | The block device is mounted, mapped or held open exclusively, or another process holds its lock | Close the volume, or wait for the other command, and run it again |
 | `header show` prints `WARNING: ... written as JSON null` | The header holds `null` entries; they are ignored, and the next write removes them | Back the header up with `cryptsetup luksHeaderBackup` before any change |
 | `isluks` exits 1 on a device you believe is LUKS2 | Either it genuinely is not, its header fails validation, or it cannot be read (permissions, wrong path, lock) | `isluks --verbose` prints the reason on stderr. `isluks` without `--luks2` also accepts LUKS1 |

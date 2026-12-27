@@ -1,6 +1,6 @@
 # go-luks2 roadmap
 
-> **Status: REFERENCE** · Last verified: 2026-12-24 against ec9dfe5
+> **Status: REFERENCE** · Last verified: 2026-12-27 against 0d118cf
 > Changes are proposed by docs-only PR. [docs/SPEC.md](docs/SPEC.md) is normative: every line here names one of its features, and where the two disagree, SPEC.md wins.
 
 ## Mission
@@ -42,11 +42,11 @@ Shipped features, each with a release that contains it or the issue that shipped
 
 ## Next
 
-Nothing is queued between Now and Later.
+- **sbom** — a signed CycloneDX SBOM per released artifact and a license check on every PR; the license check runs on every PR today, the SBOMs remain — [#633](../../issues/633) — in progress
 
 ## Later
 
-- **sbom** — a signed CycloneDX SBOM per released artifact and a license check on every PR — [#633](../../issues/633) — planned
+No planned feature. SPEC.md lists none.
 
 ## Future
 
@@ -55,5 +55,5 @@ No future feature. SPEC.md lists none.
 ## Dependencies
 
 - Up: `github.com/jeremyhahn/go-enclave` at the `-alpha` tag pinned in [go.mod](go.mod) (locked-memory primitive, the only in-house module), for **volumes** key custody. It needs a final release before the release candidate is published ([#533](../../issues/533)).
-- Down: go-xkms (its `luks` feature, the stack's single LUKS implementation), which uses **volumes**; go-trusted-platform reaches it through go-quicbaas's re-export.
+- Down: go-xkms (its `luks` feature, the stack's single LUKS implementation), go-xkey, go-blockstore and go-trusted-platform, which import it directly and use **volumes**.
 - Standards watch: LUKS2 On-Disk Format Specification (work in progress), pinned at version 1.1.4 (LUKS2-docs commit `a81aa2fe`), implemented by `internal/header` and `pkg/luks2` ([docs/reference/](docs/reference/README.md)).
