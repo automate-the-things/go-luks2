@@ -26,9 +26,6 @@ import (
 // chunk is the write and verification-read size, aligned for O_DIRECT and AES so each chunk's stream regenerates on its own.
 const chunk = 1024 * 1024
 
-// defaultCryptsetupLockDir is cryptsetup's own locking directory.
-const defaultCryptsetupLockDir = "/run/cryptsetup"
-
 // sys collects Sanitize's seams: every place it reaches the filesystem, a
 // clock or a lock protocol, defaulted by defaultSys and overridden only by
 // this package's own tests (no package-level mutable vars).
@@ -49,7 +46,7 @@ func defaultSys() sys {
 		openFile:        os.OpenFile,
 		clk:             clock.System{},
 		lockWait:        device.DefaultLockWait,
-		lockDir:         defaultCryptsetupLockDir,
+		lockDir:         device.DefaultCryptsetupLockDir,
 		openLockFile:    device.DefaultOpenLockFile,
 		sysDevBlockRoot: device.DefaultSysDevBlockRoot,
 		statRdev:        device.StatRdev,
