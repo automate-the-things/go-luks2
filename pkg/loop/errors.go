@@ -22,8 +22,8 @@ type Error = errs.Error
 // the reason; these name only the classification.
 var (
 	// ErrNotFound indicates no loop device is attached to the file [Find] was
-	// asked about. The text is matched by existing callers, so it is kept
-	// exactly as it reads: "no loop device found".
+	// asked about. Match it with errors.Is, not by its text,
+	// "loop: no loop device found".
 	ErrNotFound = errors.New("loop: no loop device found")
 
 	// ErrDetachIncomplete indicates a loop device was told to detach and the
@@ -37,12 +37,12 @@ var (
 	// ErrNodeAbsent indicates that the kernel allocated a loop device but no
 	// device node for it appeared under /dev within the wait budget.
 	//
-	// THE ALLOCATION SUCCEEDED. LOOP_CTL_GET_FREE reserves a minor number and
-	// returns it; creating the node is a separate job belonging to devtmpfs
-	// or to udev, and neither is guaranteed to have finished -- or to be
-	// running at all. So this is not "no loop devices available", which is
-	// the reading the bare ENOENT invited: it means the number is ours and
-	// the path to it does not exist yet.
+	// THE ALLOCATION SUCCEEDED. LOOP_CTL_GET_FREE returns the number of a free
+	// device without reserving it; creating the node is a separate job
+	// belonging to devtmpfs or to udev, and neither is guaranteed to have
+	// finished -- or to be running at all. So this is not "no loop devices
+	// available", which is the reading the bare ENOENT invited: it means the
+	// kernel named a free device and the path to it does not exist yet.
 	//
 	// It is invisible until allocation passes the PRE-CREATED range,
 	// typically loop0-loop7, because those nodes exist from boot. That is
@@ -56,8 +56,9 @@ var (
 	// between. The device is left alone; it is someone else's now.
 	ErrDeviceReassigned = errors.New("loop: the device is now attached to a different file")
 
-	// ErrPermissionDenied indicates an operation could not open a device
-	// because the process lacks access to it. Defined once, in
-	// internal/device, and re-exported by value.
+	// ErrPermissionDenied is the module's sentinel for a device the process
+	// lacks access to, defined once, in internal/device, and re-exported by
+	// value. Nothing in this package returns it: an open refused for lack of
+	// access matches ErrIO and, through its cause, os.ErrPermission.
 	ErrPermissionDenied = device.ErrPermissionDenied
 )

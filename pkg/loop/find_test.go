@@ -29,22 +29,6 @@ func writeFakeNode(t *testing.T, path string) {
 	}
 }
 
-// fakeLoopSysfs builds a sysfs root with one bound loop device whose
-// backing_file reads backing.
-func fakeLoopSysfs(t *testing.T, backing string) string {
-	t.Helper()
-
-	root := t.TempDir()
-	dir := filepath.Join(root, "loop5", "loop")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("building the fake sysfs failed: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "backing_file"), []byte(backing+"\n"), 0o600); err != nil {
-		t.Fatalf("building the fake sysfs failed: %v", err)
-	}
-	return root
-}
-
 // identitySys returns a sys whose loopBackingIdentity reports dev and ino
 // for every device, with readDir real (the tests build real sysfs fixture
 // directories).
@@ -64,20 +48,6 @@ func statIdentity(t *testing.T, path string) (dev, ino uint64) {
 	return uint64(st.Dev), st.Ino //nolint:unconvert // Dev is not uint64 on every GOARCH
 }
 
-// TestFindLoopDeviceDoesNotMatchAReplacedFile is C8's other direction: the
-// path sysfs prints is the caller's path, but the file there now is a
-// different one than the loop device is backed by.
-func TestFindLoopDeviceDoesNotMatchAReplacedFile(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "backing.img")
-	writeFakeNode(t, file)
-	root := fakeLoopSysfs(t, file)
-	dev, ino := statIdentity(t, file)
-
-	if got, _, _, err := findLoopDeviceIn(root, file, identitySys(dev, ino+1)); err == nil {
-		t.Fatalf("findLoopDeviceIn = %q; a loop device backed by another inode was reported as this file's", got)
-	}
-}
-
 func TestFindLoopDeviceMatchesByIdentityNotByThePrintedPath(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "backing.img")
@@ -88,7 +58,7 @@ func TestFindLoopDeviceMatchesByIdentityNotByThePrintedPath(t *testing.T) {
 	}
 	// sysfs prints a path the caller never used, as it does across a bind
 	// mount or another mount namespace.
-	root := fakeLoopSysfs(t, "/elsewhere/another-name.img")
+	root := fakeLoopSysfs(t, "/elsewhere/another-name.img", "0", "loop5")
 	dev, ino := statIdentity(t, file)
 	s := identitySys(dev, ino)
 
@@ -104,10 +74,13 @@ func TestFindLoopDeviceMatchesByIdentityNotByThePrintedPath(t *testing.T) {
 	}
 }
 
+// TestFindLoopDeviceReportsErrNotFoundWhenEveryCandidateIsAnotherFile: the path
+// sysfs prints is the caller's path, but the file there now is a different one
+// than the loop device is backed by, so it does not match.
 func TestFindLoopDeviceReportsErrNotFoundWhenEveryCandidateIsAnotherFile(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "backing.img")
 	writeFakeNode(t, file)
-	root := fakeLoopSysfs(t, file)
+	root := fakeLoopSysfs(t, file, "0", "loop5")
 	dev, ino := statIdentity(t, file)
 
 	_, _, _, err := findLoopDeviceIn(root, file, identitySys(dev, ino+1))
@@ -121,16 +94,7 @@ func TestFindLoopDeviceReportsErrNotFoundWhenEveryCandidateIsAnotherFile(t *test
 func TestFindLoopDeviceReturnsTheFirstOfSeveral(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "backing.img")
 	writeFakeNode(t, file)
-	root := t.TempDir()
-	for _, name := range []string{"loop7", "loop2", "loop11"} {
-		dir := filepath.Join(root, name, "loop")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "backing_file"), []byte(file+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	root := fakeLoopSysfs(t, file, "0", "loop7", "loop2", "loop11")
 	dev, ino := statIdentity(t, file)
 	s := identitySys(dev, ino)
 	entries, err := s.readDir(root)
@@ -152,7 +116,7 @@ func TestFindLoopDeviceReturnsTheFirstOfSeveral(t *testing.T) {
 func TestFindLoopDeviceCountsAnUnidentifiableDevice(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "backing.img")
 	writeFakeNode(t, file)
-	root := fakeLoopSysfs(t, file)
+	root := fakeLoopSysfs(t, file, "0", "loop5")
 
 	s := defaultSys()
 	s.loopBackingIdentity = func(string) (uint64, uint64, error) { return 0, 0, unix.EACCES }
@@ -251,13 +215,7 @@ func TestLookupReportsAnUnattachedDevice(t *testing.T) {
 // device and inode the loop driver reports for an attached device, and no
 // identity for one released before it could be read.
 func TestLookupRecordsTheBackingIdentity(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "loop0", "loop"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "loop0", "loop", "backing_file"), []byte("/img\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root := fakeLoopSysfs(t, "/img", "0", "loop0")
 	s := defaultSys()
 	s.sysBlockRoot = root
 

@@ -23,12 +23,6 @@ import (
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
 
-// cryptsetupLockDir is cryptsetup's default locking directory (see
-// pkg/luks2/cryptsetuplock.go's own comment); a fixed convention, not a
-// seam, so this black-box package hardcodes it rather than needing access
-// to pkg/luks2's unexported copy.
-const cryptsetupLockDir = "/run/cryptsetup"
-
 // cryptsetupWriteLockFlock is which flock call of `cryptsetup token import` (2.7.5) takes the write lock; the trace is checked afterwards.
 const cryptsetupWriteLockFlock = 4
 
@@ -36,17 +30,6 @@ const cryptsetupWriteLockFlock = 4
 // lock before it writes: long enough that Unlock, started once the hold is
 // seen, reaches its read inside it on a loaded host.
 const cryptsetupWriteHold = 5 * time.Second
-
-// lockFileFor returns cryptsetup's lock file for the block device at path.
-func lockFileFor(t *testing.T, path string) string {
-	t.Helper()
-	var st unix.Stat_t
-	if err := unix.Stat(path, &st); err != nil {
-		t.Fatal(err)
-	}
-	rdev := uint64(st.Rdev) // #nosec G115 -- a device number
-	return filepath.Join(cryptsetupLockDir, "L_"+strconv.FormatUint(uint64(unix.Major(rdev)), 10)+":"+strconv.FormatUint(uint64(unix.Minor(rdev)), 10))
-}
 
 // TestUnlockWaitsForCryptsetupsWriteLock: with cryptsetup holding its write lock under strace, Unlock's flock blocks until the hold ends, shown by timing.
 func TestUnlockWaitsForCryptsetupsWriteLock(t *testing.T) {

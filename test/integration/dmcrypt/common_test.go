@@ -7,119 +7,39 @@
 package dmcrypt_test
 
 import (
-	"context"
-	"crypto"
-	"errors"
 	"os"
-	"os/exec"
-	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/unix"
 
-	"github.com/jeremyhahn/go-enclave"
-
-	"github.com/jeremyhahn/go-luks2/pkg/dmcrypt"
-	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
 var runSuite *harness.Suite
 
+const canonicalPassphrase = harness.CanonicalPassphrase
+
+// The shared harness helpers under the short names this package's tests use.
+var (
+	isActive                  = harness.MappingActive
+	mappedPath                = harness.MappingPath
+	mappingConfirmedGone      = harness.MappingConfirmedGone
+	releaseVolume             = harness.CloseVolume
+	requireRoot               = harness.RequireRoot
+	requireCryptsetupDeclared = harness.RequireCryptsetup
+
+	cryptsetupRun          = harness.RunCryptsetup
+	formatWithLibraryCheap = harness.FormatWithLibraryCheap
+
+	activationImage = harness.CreateImage
+	attachLoop      = harness.AttachLoop
+	activationLoop  = harness.CreateLoop
+	deviceDigest    = harness.DeviceDigest
+)
+
 func runVolume(t *testing.T, base string) string {
 	t.Helper()
-	if runSuite == nil {
-		t.Fatalf("runVolume(%q): TestMain did not register the suite, so this name would be "+
-			"host-global and could collide with a concurrent run.", base)
-	}
-	name, err := runSuite.VolumeName(base)
-	if err != nil {
-		t.Fatalf("runVolume(%q): %v", base, err)
-	}
-	return name
-}
-
-// releaseVolume closes volumeName through pkg/dmcrypt.Deactivate and fails the test if a mapping is left behind.
-func releaseVolume(t *testing.T, volumeName string) {
-	t.Helper()
-
-	const timeout = 10 * time.Second
-	var last error
-	deadline := time.Now().Add(timeout)
-	for {
-		if err := dmcrypt.Deactivate(context.Background(), volumeName); err != nil && !errors.Is(err, dmcrypt.ErrNotActive) {
-			last = err
-		}
-		if mappingConfirmedGone(volumeName) {
-			return
-		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Errorf("device-mapper mapping %q is STILL PRESENT after %s. Last error from Deactivate: %v", volumeName, timeout, last)
-}
-
-func mappingConfirmedGone(volumeName string) bool {
-	out, err := exec.Command("dmsetup", "info", volumeName).CombinedOutput()
-	if err == nil {
-		return false
-	}
-	return strings.Contains(strings.ToLower(string(out)), "device does not exist")
-}
-
-func requireRoot(t *testing.T) {
-	t.Helper()
-	if uid := os.Getuid(); uid != 0 {
-		t.Fatalf("THIS INTEGRATION TEST REQUIRES ROOT -- running as uid %d.", uid)
-	}
-}
-
-func requireCryptsetupDeclared(t *testing.T) {
-	t.Helper()
-	if _, err := exec.LookPath("cryptsetup"); err != nil {
-		t.Fatalf("cryptsetup is not installed (%v). This tier DECLARES it.", err)
-	}
-}
-
-const canonicalPassphrase = "conformance-test-passphrase"
-
-func cryptsetupRun(t *testing.T, stdin string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("cryptsetup", args...) // #nosec G204 -- arguments are test constants and temp paths
-	cmd.Stdin = strings.NewReader(stdin)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("cryptsetup %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
-}
-
-// formatWithLibraryCheap formats path through pkg/luks2's own Format with
-// canonicalPassphrase, for a fixture that will be mutated and never
-// byte-compared.
-func formatWithLibraryCheap(t *testing.T, path string) {
-	t.Helper()
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, path)
-	if err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-	defer func() { _ = v.Close() }()
-	pass, err := enclave.NewMemoryCopy([]byte(canonicalPassphrase))
-	if err != nil {
-		t.Fatalf("NewMemoryCopy failed: %v", err)
-	}
-	defer func() { _ = pass.Destroy() }()
-	if err := v.Format(ctx, pass, luks2.FormatParams{
-		Cipher:     "aes-xts-plain64",
-		KeySize:    512,
-		Hash:       crypto.SHA512,
-		SectorSize: 512,
-		KDF:        luks2.KDFParams{Type: luks2.KDFPBKDF2, Hash: crypto.SHA512, Iterations: 210_000},
-	}); err != nil {
-		t.Fatalf("Format failed: %v", err)
-	}
+	return runSuite.RunVolume(t, base)
 }
 
 // blockNodeRdev reports the device number of the block special file at

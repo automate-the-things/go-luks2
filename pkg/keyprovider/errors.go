@@ -16,9 +16,10 @@ import (
 // internal package. See errs.Error for the fields.
 type Error = errs.Error
 
-// errAt is this package's boundary call into errs.At: every
-// exported entry point passes its error through it exactly once, with its
-// own pkg prefix, on the way out.
+// errAt is this package's boundary call into errs.At: every error passes
+// through it exactly once, with this package's prefix, on its way out of the
+// exported entry point that found it. An entry point that calls another returns
+// that one's error as it is.
 func errAt(op, path string, err error) error {
 	return errs.At("keyprovider", op, path, err)
 }

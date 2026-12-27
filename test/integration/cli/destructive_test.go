@@ -8,18 +8,13 @@ package cli_test
 
 import (
 	"bytes"
-	"context"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/jeremyhahn/go-enclave"
-
-	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
@@ -41,28 +36,6 @@ func blankLoop(t *testing.T) (string, string) {
 	}
 	t.Cleanup(func() { detachLoopDevicesBackedBy(t, image) })
 	return loop, image
-}
-
-// formatForTest formats path as a minimal PBKDF2 LUKS2 container, the way
-// the pre-redesign library's free function Format did
-// before B.6 moved Format behind (*luks2.Volume).Format.
-func formatForTest(path, passphrase string) error {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = v.Close() }()
-
-	pass, err := enclave.NewMemoryCopy([]byte(passphrase))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = pass.Destroy() }()
-
-	return v.Format(ctx, pass, luks2.FormatParams{
-		KDF: luks2.KDFParams{Type: luks2.KDFPBKDF2, IterTime: time.Millisecond},
-	})
 }
 
 // TestCLI_CreateOnABlockDeviceAsksAndRefusesData is #246 D10: create formatted
@@ -117,7 +90,7 @@ func TestCLI_RelativePathsWork(t *testing.T) {
 	if err := os.WriteFile(image, make([]byte, 32<<20), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := formatForTest(image, "lane-d-cli-passphrase"); err != nil {
+	if err := harness.FormatFast(image, "lane-d-cli-passphrase"); err != nil {
 		t.Fatal(err)
 	}
 

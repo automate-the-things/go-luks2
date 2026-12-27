@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// TestDropCache: a no-op in production usage here means it does not error on
-// an ordinary open file.
+// TestDropCache checks only that DropCache returns no error on an ordinary
+// open file, not that any page was evicted.
 func TestDropCache(t *testing.T) {
 	f, err := os.CreateTemp("", "luks-device-dropcache-*")
 	if err != nil {
