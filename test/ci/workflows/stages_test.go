@@ -57,7 +57,7 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 		// No "make test" stage: it re-ran the default-tag unit suite the
 		// unit legs run (TestImageJobRunsNoSeparateMakeTest).
 		network := where.network
-		name := stage + " (toolchain image)"
+		name := stage // the template's step name is the stage
 		jobText, jobSteps := image, steps
 		if where.job == "lint" {
 			jobText, jobSteps = lint, lintSteps
@@ -82,8 +82,8 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 	// after a failed one, so one run reports every stage (ci-template v1.21).
 	// v1.24 may narrow a step further: off on a docs-only change, or on the
 	// full tier only; never wider. The template may close the line with its
-	// version marker (`# v1.78 (pilot)`, `# v1.84.0`).
-	keepsRunning := regexp.MustCompile(`\n        if: \$\{\{ !cancelled\(\) && env\.TOOLCHAIN_IMAGE != ''( && [^\n]*)? \}\}(   # v1\.[0-9]+(\.[0-9]+)?( \(pilot\))?)?\n`) //nolint:misspell // the Actions function's spelling, not prose
+	// version marker (`# v1.78 (pilot)`, `# v1.84.0`, `# v1.85.0: <note>`).
+	keepsRunning := regexp.MustCompile(`\n        if: \$\{\{ !cancelled\(\) && env\.TOOLCHAIN_IMAGE != ''( && [^\n]*)? \}\}(   # v1\.[0-9]+(\.[0-9]+)?( \(pilot\)|: [^\n]*)?)?\n`) //nolint:misspell // the Actions function's spelling, not prose
 	for _, jobText := range []string{image, lint} {
 		built := false
 		for _, block := range strings.Split(jobText, "\n      - ")[1:] {
@@ -547,7 +547,7 @@ func TestSoakLoopsTheIntegrationSuite(t *testing.T) {
 	for _, want := range []string{
 		"SOAK_MINUTES: 30",
 		"SOAK_TARGET: integration-test",
-		"IT_PROJECT: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-soak",
+		"IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-soak",
 	} {
 		if !regexp.MustCompile(`(?m)^      ` + regexp.QuoteMeta(want) + `(\s+#.*)?$`).MatchString(soak) {
 			t.Errorf("the soak job's env lacks %q", want)
@@ -795,9 +795,10 @@ var toolchainJobs = []string{"lint", "image", "integration-image", "integration"
 
 // TestNoStepPrintsTheCredentials: ci-template v1.21.1 after a forge token
 // printed in a run. No step prints the credential file or the job
-// environment, and nothing traces the shell.
+// environment, and nothing traces the shell. Comment lines run nothing, and
+// the template's name what a step must not do, so they are dropped first.
 func TestNoStepPrintsTheCredentials(t *testing.T) {
-	ci := readFile(t, ".github/workflows/ci.yml")
+	ci := stripComments(readFile(t, ".github/workflows/ci.yml"))
 	for _, ban := range []*regexp.Regexp{
 		regexp.MustCompile(`(?m)^\s*(printenv|env)\s*($|[|>])`),
 		regexp.MustCompile(`(?m)\bset -[a-z]*x`),

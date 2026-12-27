@@ -3984,7 +3984,8 @@ jobs:
         # CUSTOMIZE (go-luks2, #211): a Makefile recipe; this repository ships no shell scripts.
         run: make ci-reap-stacks
 
-      - name: Wait for the freed disk (v1.86.0)   # CUSTOMIZE (go-luks2): started above
+      # CUSTOMIZE (go-luks2): the wait for the step started above.
+      - name: Wait for the freed disk (v1.86.0)
         run: make ci-free-disk FREE_DISK=wait
 
       # v1.85.0: this job no longer builds, names or leases the integration
@@ -5443,7 +5444,8 @@ jobs:
         # CUSTOMIZE (go-luks2, #211): a Makefile recipe; this repository ships no shell scripts.
         run: make ci-reap-stacks
 
-      - name: Wait for the freed disk (v1.86.0)   # CUSTOMIZE (go-luks2): started above
+      # CUSTOMIZE (go-luks2): the wait for the step started above.
+      - name: Wait for the freed disk (v1.86.0)
         run: make ci-free-disk FREE_DISK=wait
 
       # v1.29: the Alpine package index checksum. v1.85.0: the one the
