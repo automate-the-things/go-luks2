@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -280,6 +281,7 @@ type fakeMounter struct {
 	unmountErr       error
 	mountedErr       error
 	mounted          bool
+	mountTable       []string // targets isMounted reports besides mounted
 	deviceMountedErr error
 	deviceMounted_   bool
 	detectErr        error
@@ -304,8 +306,8 @@ func (f *fakeMounter) unmount(_ context.Context, target string, _ filesystem.Unm
 	return f.unmountErr
 }
 
-func (f *fakeMounter) isMounted(context.Context, string) (bool, error) {
-	return f.mounted, f.mountedErr
+func (f *fakeMounter) isMounted(_ context.Context, target string) (bool, error) {
+	return f.mounted || slices.Contains(f.mountTable, target), f.mountedErr
 }
 
 func (f *fakeMounter) deviceMounted(context.Context, uint32, uint32) (bool, error) {
