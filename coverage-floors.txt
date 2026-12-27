@@ -73,3 +73,4 @@ github.com/jeremyhahn/go-luks2/test/ci/workflows                 unit      none
 github.com/jeremyhahn/go-luks2/test/tools/docker-run              unit      90
 github.com/jeremyhahn/go-luks2/test/tools/consumercheck           unit      90
 github.com/jeremyhahn/go-luks2/test/tools/licencecheck            unit      90
+github.com/jeremyhahn/go-luks2/test/tools/sbomgen                 unit      90

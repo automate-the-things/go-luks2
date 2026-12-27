@@ -3,7 +3,8 @@
 > **Status: NORMATIVE** · Last verified: 2026-12-26 against bbacdcba
 > Conflicts with this document are defects. Fix them here first.
 
-This document covers the license check, the part of the feature that exists.
+This document covers the license check and the SBOM writer. Releases do not
+attach SBOMs yet: `make sbom` exists, and no release workflow runs it.
 
 ## Where the code is
 
@@ -13,9 +14,12 @@ This document covers the license check, the part of the feature that exists.
 | Allowlist and exception parsing | `test/tools/licencecheck/allowlist.go` |
 | Failure reasons | `test/tools/licencecheck/errors.go` |
 | Allowed licenses and exceptions | `docs/licence-allowlist` |
-| Targets `licence-check`, `lint-gates` | `Makefile` |
+| SBOM of a binary or of the module | `test/tools/sbomgen/main.go` |
+| CycloneDX document, serial number, package URLs | `test/tools/sbomgen/cyclonedx.go` |
+| Reasons no SBOM is written | `test/tools/sbomgen/errors.go` |
+| Targets `licence-check`, `lint-gates`, `sbom` | `Makefile` |
 
-## When it runs
+## When the license check runs
 
 - `make licence-check` runs it alone; `make ci` includes it.
 - `make lint-gates` runs it, and CI's Lint job runs that target in the
@@ -75,3 +79,45 @@ and one license. Remove it with the dependency: a stale one fails the check.
 Do not lower `minCoverage`, add a license to the list or add an exception
 without the maintainer's approval. Use another module, or ask with the module,
 version, id and coverage the check printed.
+
+## Writing SBOMs
+
+```sh
+make sbom SBOM_VERSION=v1.2.3 SBOM_DIR=out \
+  SBOM_BINARIES="luks-v1.2.3-linux-amd64 luks-v1.2.3-linux-arm64"
+```
+
+| Variable | Meaning |
+|---|---|
+| `SBOM_VERSION` | The release tag. Required. |
+| `SBOM_BINARIES` | The binaries to describe, separated by spaces. None gives the module SBOM alone. |
+| `SBOM_DIR` | Where the files go. It is created when missing; the default is the current directory. |
+
+The target writes `<binary>.cdx.json` for each binary and
+`luks-<tag>-module.cdx.json` for the module, in CycloneDX 1.6 JSON.
+
+| | Binary | Module |
+|---|---|---|
+| Subject | The file, with its SHA-256 and the tag | The module at the tag |
+| Components from | The build information in the file | `go list -m -json all` |
+| Components | The main module, every module linked in, and the standard library (`std`) at the build's Go version | Every module of the graph but the main one, those not built from included |
+| `dependencies` | The file on every component | The module on its direct dependencies |
+
+- The main module of a binary carries the version the build recorded. A build
+  that recorded none (`-buildvcs=false`) gets the tag.
+- A module replaced by another module is listed as the replacement. One
+  replaced by a directory is listed without a version.
+- Neither source says which dependency needs which. A component without a
+  `dependencies` entry has unknown dependencies, as CycloneDX defines it.
+- The output has no timestamp, and the serial number is a UUID derived from
+  the content, so the same input gives the same bytes. It is a version 8 UUID
+  over SHA-256: version 5 needs SHA-1, which FIPS mode refuses.
+
+A failure writes no file for that artifact and stops the target.
+
+| Error | Cause |
+|---|---|
+| `ErrNoVersion` | No version was given. `make sbom` refuses this itself, before it runs the tool. |
+| `ErrNoBuildInfo` | The file holds no Go build information. |
+| `ErrOtherModule` | The binary's main module is not this one. |
+| `ErrModuleList` | The go command listed no main module, or more than one. |

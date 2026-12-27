@@ -1,7 +1,7 @@
 # Makefile for go-luks2
 # LUKS2 encryption library and tools in pure Go
 
-.PHONY: api-dump api-diff api-baseline licence-check lint-gates coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish ci-image-cache-hash ci-free-disk ci-go-list ci-go-list-cmd
+.PHONY: api-dump api-diff api-baseline licence-check lint-gates sbom coverage-gate coverage-combined coverage-combined-gate changelog-assemble help build build-linux vet-32bit install test test-verbose test-coverage test-integration coverage coverage-report clean fmt vet lint gosec govulncheck vuln trivy-fs trivy-install trivy-sarif trivy-misconfig security ci ci-full fmt-check all check test-cli docker-run-bin releasability consumer-check integration-test-cli docker-build-integration print-itest-label test-calibration test-unit-norace seccomp-diff proto test-pkg docker-build docker-build-cli docker-run deps-check test-fips-mode assert-build-tags toolchain-image it-image apk-index-sum apt-index-sum docker-build-toolchain toolchain-run ci-toolchain-run ci-reap-stacks ci-trim-caches ci-mask-lan ci-image-history ci-image-cache-resolve ci-image-cache-pull ci-image-cache-save ci-image-cache-publish ci-image-cache-hash ci-free-disk ci-go-list ci-go-list-cmd
 
 # Default target
 .DEFAULT_GOAL := help
@@ -780,6 +780,17 @@ licence-check: ## Gate: every resolved dependency carries a license on docs/lice
 
 # CI's Lint job runs this target in the toolchain image on every non-draft PR.
 lint-gates: licence-check ## Run this repository's own gates of CI's Lint job
+
+# SBOM_VERSION is the release tag, SBOM_BINARIES the binaries built from it and
+# SBOM_DIR where the files go, the current directory when unset. The recipe
+# reads them from its environment, so their text is never shell code.
+sbom: ## Write the CycloneDX SBOM of the module and of each binary (SBOM_VERSION=<tag> [SBOM_BINARIES="<file>..."] [SBOM_DIR=<dir>])
+	@test -n "$$SBOM_VERSION" || { echo "usage: make sbom SBOM_VERSION=<tag> [SBOM_BINARIES=\"<file>...\"] [SBOM_DIR=<dir>]" >&2; exit 2; }
+	@set -e; dir="$${SBOM_DIR:-.}"; mkdir -p "$${dir:?}"; \
+	for binary in $$SBOM_BINARIES; do \
+		$(GO) run ./test/tools/sbomgen -version "$$SBOM_VERSION" -binary "$$binary" -o "$${dir:?}/$$(basename "$$binary").cdx.json"; \
+	done; \
+	$(GO) run ./test/tools/sbomgen -version "$$SBOM_VERSION" -module . -o "$${dir:?}/luks-$${SBOM_VERSION:?}-module.cdx.json"
 
 release-images: ## Write the golden PBKDF2 and Argon2id volumes of release TAG (REV=<commit> when the tag is not local) with that release's own code into pkg/luks2/testdata/releases
 	@test -n "$(TAG)" || { echo "usage: make release-images TAG=<tag> [REV=<commit>]" >&2; exit 2; }
