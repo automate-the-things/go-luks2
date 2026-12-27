@@ -42,6 +42,7 @@ WORKDIR /workspace
 
 # Fill the module cache at build time; private-module credentials and the build proxy arrive as optional BuildKit secrets, never ARG or ENV. GOSUMDB is never changed.
 # `go mod download` leaves out modules only a dependency's tests need; the second download takes every module go.sum has a source hash for, and go list the version record of every module in the graph, so `make licence-check` runs offline.
+# A pinned GOFIPS140 version is unpacked from GOROOT into the module cache at first use, and the image's user cannot write there: unpack every pinned version in the Makefile's FIPS_MODULES here.
 COPY go.mod go.sum ./
 RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     set -eu; \
@@ -51,6 +52,7 @@ RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     set --; while read -r m v _; do case "$v" in */go.mod) ;; *) set -- "$@" "$m@$v" ;; esac; done < go.sum; \
     go mod download "$@"; \
     go list -m -json all > /dev/null; \
+    GOFIPS140=v1.26.0 go list crypto/sha256; \
     chmod -R a+rX "$(go env GOMODCACHE)"
 
 # ---- tools (build-only) ----
