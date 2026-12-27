@@ -192,7 +192,8 @@ package documentation of `internal/secret`). The handoff to dm-crypt is the
 one place the key leaves this process, and it is by reference:
 
 - The key goes from its enclave into the kernel through `add_key`, borrowed
-  through `volkey.Borrow` for that one call. No userspace string holds it.
+  through `volkey.Borrow` until the entry is released after the resume. No
+  userspace string holds it.
 - The table carries only the keyring reference. This package never sets the
   device-mapper library's inline `Key` field, so the hex encoding of the key
   is structurally unreachable, not merely unused.
