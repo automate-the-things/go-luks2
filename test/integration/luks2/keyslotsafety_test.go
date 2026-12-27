@@ -50,7 +50,7 @@ func TestCryptsetupKeyfileVolumeWithAnUnboundKeyOnARealDevice(t *testing.T) {
 	requireRoot(t)
 	requireCryptsetupDeclared(t)
 
-	image := canonicalImage(t, "lane-a.img")
+	image := canonicalImage(t, "slot-safety.img")
 	keyFile := make([]byte, 4096)
 	if _, err := rand.Read(keyFile); err != nil {
 		t.Fatalf("rand: %v", err)
@@ -78,12 +78,12 @@ func TestCryptsetupKeyfileVolumeWithAnUnboundKeyOnARealDevice(t *testing.T) {
 		t.Fatalf("the unbound passphrase tested as opening the volume: %v", err)
 	}
 
-	ours := runVolume(t, "lane-a-ours")
+	ours := runVolume(t, "slot-safety-ours")
 	defer releaseVolume(t, ours, func() error { return Lock(ours) })
 	if err := Unlock(loop, keyFile, ours); err != nil {
 		t.Fatalf("Unlock with cryptsetup's 4 KiB key file failed: %v", err)
 	}
-	pattern := bytes.Repeat([]byte("lane-a plaintext "), 4096)
+	pattern := bytes.Repeat([]byte("key file plaintext "), 4096)
 	node := waitForNode(t, ours)
 	if err := os.WriteFile(node, pattern, 0o600); err != nil {
 		t.Fatalf("write through this package's mapping: %v", err)
@@ -92,7 +92,7 @@ func TestCryptsetupKeyfileVolumeWithAnUnboundKeyOnARealDevice(t *testing.T) {
 		t.Fatalf("Lock: %v", err)
 	}
 
-	theirs := runVolume(t, "lane-a-theirs")
+	theirs := runVolume(t, "slot-safety-theirs")
 	defer releaseVolume(t, theirs, func() error { return Lock(theirs) })
 	// Recorded before cryptsetup creates it.
 	theirsUUID, err := runSuite.Ledger.RecordMappingAhead(loop, theirs)

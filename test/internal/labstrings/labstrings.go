@@ -3,38 +3,30 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package labstrings is the release gate that keeps this repository publicly
-// releasable. It reports every tracked file that names a host, an address or a
-// filesystem path belonging to the private development fleet, and every
+// releasable. It reports every tracked file that names a private host, address,
+// filesystem path or account of the development environment, and every
 // tracked file the public release must not carry at all (published.go).
 //
-// WHY THIS IS A GATE AND NOT A CONVENTION. go-luks2 is published, and the
-// internal release tag is not what is published. That tag names a commit on
-// main, which still tracks the internal-only files. The public tree is that
-// commit's `git archive` output: the paths .gitattributes marks export-ignore
-// (the strip-at-publish set, published.go) are removed, and every other
-// tracked file is published byte-for-byte, as it stands at the tag. Nothing
-// rewrites a file on the way out, so a lab value has to be scrubbed in the
-// source before tagging. Publishing that tree and tagging it on the public
-// side are separate steps, each taken by a person. It mirrors go-quicbaas's
-// gate of the same name. This is what
-// prevents it here.
+// WHY THIS IS A GATE AND NOT A CONVENTION. The public release is the
+// `git archive` output of a commit: the paths .gitattributes marks
+// export-ignore (the strip-at-publish set, published.go) are removed, and
+// every other tracked file is published byte-for-byte. Nothing rewrites a
+// file on the way out, so a private value has to be removed from the source
+// before tagging.
 //
 // WHAT IS REPORTED, and why each class is a leak rather than a style problem:
 //
-//   - ClassLabAddress — an address on the fleet's subnet, or the private
-//     forge's web or ssh port. Unreachable for every
-//     public reader, so a copy-pasteable example containing one is broken
-//     documentation, and it publishes the operator's network layout.
-//   - ClassLabHost — a fleet hostname, of every host family the fleet runs:
-//     the agent workstations, the CI runners, the GPU and build hosts, the
-//     tunnel gateway, the mini nodes and the coordinator hosts. Same, plus it
-//     names the machines an attacker would go looking for.
-//   - ClassOwnerPath — a path under the owner's home directory or the lab's NFS
-//     mount. Meaningless off that one machine, and it leaks the account name.
-//   - ClassOwnerAccount — the owner's login on its own: an ssh target, an
+//   - ClassLabAddress — a private network address or service port. It is
+//     unreachable for a public reader, so an example containing one is broken
+//     documentation, and it publishes a private network layout.
+//   - ClassLabHost — the name of a private machine. The same, and it names a
+//     target.
+//   - ClassOwnerPath — a filesystem path that exists only on a private machine
+//     or mount. It is meaningless elsewhere, and can leak an account name.
+//   - ClassOwnerAccount — a personal login on its own: an ssh target, an
 //     author line, a mail address. Inside an owner path it is the same leak
-//     and reported once, as owner-path. The forge owner in the module path is
-//     a different, public name and does not match.
+//     and reported once, as owner-path. The repository owner in the module
+//     path is public and does not match.
 //
 // WHAT TO DO WITH A FINDING. In order of preference:
 //
@@ -43,7 +35,8 @@
 //     *.example, *.invalid), or a role rather than a machine — `ci-runner-01`,
 //     `*.internal` for an unrouted service.
 //   - Move the value out of the tree: a forge address belongs in a CI
-//     repository variable, a fleet address in the private infra repository.
+//     repository variable, any other private address in private
+//     infrastructure configuration.
 //   - If the value IS the point — provenance for a measurement, the host a
 //     captured log came from — waive the line in place (below).
 //
@@ -77,11 +70,11 @@
 //
 // Files tracked on main and stripped at publish, listed by
 // DefaultStripAtPublish: the agent files CLAUDE.md, AGENTS.md and `.claude/` at
-// any depth (standards project-scaffold.md §7; only the local tool state
+// any depth (only the local tool state
 // `.claude/settings.local.json` is gitignored), the code-analysis tool
 // configuration `.serena/` at any depth, the internal review workflow
 // .github/workflows/code-review.yml (that exact name; a `.yaml` variant or
-// nested copy fails), and the fleet pattern set test/internal/labstrings/fleet.go with its tests
+// nested copy fails), and the private pattern set test/internal/labstrings/fleet.go with its tests
 // fleet_test.go. Each is
 // export-ignored by .gitattributes, so `git archive` and a forge's tag tarball
 // leave it out, and listed in .dockerignore. The gate passes them and lists
@@ -104,15 +97,15 @@
 // The Go commands above replace shell scripts with the same behavior.
 //
 // Where the patterns live: fleet.go, returned by Fleet. A pattern is a shape
-// and a set of digests: the shape is a generic regexp that names no fleet
+// and a set of digests: the shape is a generic regexp that names no private
 // value (any IPv4 address, a port after a colon, a /home/<name> path
 // component, a <word>-<2 digits> host name, a bare word), and the digests are
-// the salted SHA-256 digests (Digest) of the fleet values that shape may
+// the salted SHA-256 digests (Digest) of the private values that shape may
 // match. A match of the
 // shape is a finding only when the digest of its key is in the set. The key
 // is the shape's first submatch -- for an address, its /24 prefix, the first
 // three octets -- folded to lower case (Digest). So the gate's source and its
-// tests spell no fleet value, and fleet_test.go proves each shape with
+// tests spell no private value, and fleet_test.go proves each shape with
 // placeholder values whose digests it computes at run time. The
 // salt (digestSalt) means a word list hashed with plain SHA-256 does not
 // reverse a digest; it is hygiene, and the salt is public. The published scanner

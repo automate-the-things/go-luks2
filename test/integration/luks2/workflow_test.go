@@ -47,9 +47,9 @@ func TestFullEndToEndWorkflow(t *testing.T) {
 		t.Fatalf("Format: %v", err)
 	}
 
-	info, err := harness.GetVolumeInfo(volumePath)
+	info, err := harness.VolumeInfo(volumePath)
 	if err != nil {
-		t.Fatalf("GetVolumeInfo: %v", err)
+		t.Fatalf("VolumeInfo: %v", err)
 	}
 	if info.Label != "integration-test" {
 		t.Errorf("Label mismatch: got %s, expected integration-test", info.Label)
