@@ -87,13 +87,6 @@ func formatForTest(path, passphrase, cipher string, keySize int) error {
 
 var cheapLUKS2 = []string{"luksFormat", "--type", "luks2", "--batch-mode", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000"}
 
-func requireCryptsetupDeclared(t *testing.T) {
-	t.Helper()
-	if _, err := exec.LookPath("cryptsetup"); err != nil {
-		t.Fatalf("cryptsetup is not installed (%v). This tier DECLARES it.", err)
-	}
-}
-
 func libraryAccepts(path string) error {
 	hdr, metadata, err := harness.ReadHeader(path)
 	if err != nil {
@@ -103,7 +96,7 @@ func libraryAccepts(path string) error {
 }
 
 func TestCryptsetupWrittenHeadersPassTheValidator(t *testing.T) {
-	requireCryptsetupDeclared(t)
+	harness.RequireCryptsetup(t)
 
 	for _, tc := range []struct {
 		name  string
@@ -167,24 +160,8 @@ func TestCryptsetupWrittenHeadersPassTheValidator(t *testing.T) {
 	}
 }
 
-func writeRawMetadata(t *testing.T, path string, hdr *header.BinaryHeader, metadata *header.Metadata) {
-	t.Helper()
-	jsonData, err := header.MarshalCanonicalJSON(metadata)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatalf("open %s: %v", path, err)
-	}
-	defer func() { _ = f.Close() }()
-	if err := header.WriteEncodedHeader(f, hdr, jsonData, int(hdr.HeaderSize), (*os.File).Sync); err != nil { // #nosec G115 -- read back from a header ReadHeader bounded
-		t.Fatalf("write: %v", err)
-	}
-}
-
 func TestHeadersCryptsetupRefusesAreRefused(t *testing.T) {
-	requireCryptsetupDeclared(t)
+	harness.RequireCryptsetup(t)
 
 	base := agreementImage(t, "refusal-base.img", 32<<20)
 	mustCryptsetup(t, append(cheapLUKS2, base)...)
@@ -261,7 +238,7 @@ func TestHeadersCryptsetupRefusesAreRefused(t *testing.T) {
 				}
 				tc.mutate(metadata)
 				hdr.SequenceID++
-				writeRawMetadata(t, path, hdr, metadata)
+				harness.WriteRawMetadata(t, path, hdr, metadata)
 			}
 
 			out, cryptsetupReads := cryptsetupAgrees(t, "luksDump", path)
@@ -283,7 +260,7 @@ func TestHeadersCryptsetupRefusesAreRefused(t *testing.T) {
 }
 
 func TestImportedTokensAreOnesCryptsetupReads(t *testing.T) {
-	requireCryptsetupDeclared(t)
+	harness.RequireCryptsetup(t)
 
 	path := agreementImage(t, "imported-token.img", 32<<20)
 	mustCryptsetup(t, append(cheapLUKS2, path)...)
@@ -305,8 +282,8 @@ func TestImportedTokensAreOnesCryptsetupReads(t *testing.T) {
 }
 
 func TestADetachedHeaderIsNeverActivated(t *testing.T) {
-	requireRoot(t)
-	requireCryptsetupDeclared(t)
+	harness.RequireRoot(t)
+	harness.RequireCryptsetup(t)
 
 	hdr := agreementImage(t, "detached-header.img", 17<<20)
 	data := agreementImage(t, "detached-data.img", 16<<20)
@@ -320,8 +297,8 @@ func TestADetachedHeaderIsNeverActivated(t *testing.T) {
 
 	name := runVolume(t, "detached")
 	err = Unlock(loop, []byte(agreementPassphrase), name)
-	if IsUnlocked(name) {
-		_ = Lock(name)
+	if harness.MappingActive(name) {
+		_ = harness.LockVolume(name)
 		t.Fatal("Unlock mapped a detached header's segment over the header itself")
 	}
 	detached := errors.Is(err, luks2.ErrInvalidHeader) && strings.Contains(err.Error(), "detached")
@@ -332,8 +309,8 @@ func TestADetachedHeaderIsNeverActivated(t *testing.T) {
 }
 
 func TestFormatRefusesADeviceInUse(t *testing.T) {
-	requireRoot(t)
-	requireCryptsetupDeclared(t)
+	harness.RequireRoot(t)
+	harness.RequireCryptsetup(t)
 
 	image := agreementImage(t, "in-use.img", 32<<20)
 	mustCryptsetup(t, append(cheapLUKS2, image)...)
@@ -349,14 +326,14 @@ func TestFormatRefusesADeviceInUse(t *testing.T) {
 	}
 	before, _, err := harness.ReadHeader(loop)
 	if err != nil {
-		_ = Lock(name)
+		_ = harness.LockVolume(name)
 		t.Fatalf("ReadHeader: %v", err)
 	}
 
 	formatCBC := func() error { return formatForTest(loop, "a-new-passphrase", "aes-cbc-essiv:sha256", 256) }
 	err = formatCBC()
 	after, _, readErr := harness.ReadHeader(loop)
-	if lockErr := Lock(name); lockErr != nil {
+	if lockErr := harness.LockVolume(name); lockErr != nil {
 		t.Fatalf("Lock: %v", lockErr)
 	}
 	if !errors.Is(err, luks2.ErrDeviceInUse) {
@@ -378,7 +355,7 @@ func TestFormatRefusesADeviceInUse(t *testing.T) {
 	if err := Unlock(loop, []byte("a-new-passphrase"), opened); err != nil {
 		t.Fatalf("dm-crypt does not set up the aes-cbc-essiv:sha256 volume Format wrote: %v", err)
 	}
-	if err := Lock(opened); err != nil {
+	if err := harness.LockVolume(opened); err != nil {
 		t.Fatalf("Lock: %v", err)
 	}
 	info, err := harness.VolumeInfo(loop)

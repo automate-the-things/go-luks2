@@ -10,4 +10,4 @@ import "errors"
 // programs are run from, or was found -- there, or at the absolute path Open
 // was given -- but could have been replaced by someone other than root or the
 // current user, or reached through a directory or symlink that could have.
-var ErrTool = errors.New("program is not available from a trusted location")
+var ErrTool = errors.New("luks2: program is not available from a trusted location")

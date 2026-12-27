@@ -14,20 +14,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// sysfsFixture builds a sysfs tree for one attached loop device.
-func sysfsFixture(t *testing.T, name, backing, autoclear string) string {
+// fakeLoopSysfs builds a sysfs root in which each named loop device is attached
+// to backing, with autoclear as its deferred-release flag, and returns the root.
+func fakeLoopSysfs(t *testing.T, backing, autoclear string, names ...string) string {
 	t.Helper()
 
 	root := t.TempDir()
-	dir := filepath.Join(root, name, "loop")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("failed to build the fixture: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "backing_file"), []byte(backing), 0o644); err != nil {
-		t.Fatalf("failed to build the fixture: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "autoclear"), []byte(autoclear), 0o644); err != nil {
-		t.Fatalf("failed to build the fixture: %v", err)
+	for _, name := range names {
+		dir := filepath.Join(root, name, "loop")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("failed to build the fixture: %v", err)
+		}
+		for attr, value := range map[string]string{"backing_file": backing, "autoclear": autoclear} {
+			if err := os.WriteFile(filepath.Join(dir, attr), []byte(value+"\n"), 0o600); err != nil {
+				t.Fatalf("failed to build the fixture: %v", err)
+			}
+		}
 	}
 	return root
 }
@@ -36,7 +38,7 @@ func sysfsFixture(t *testing.T, name, backing, autoclear string) string {
 // reader: without it the negative tests below would also pass against a
 // reader that reported an error for everything.
 func TestReadLoopStateInReportsAnAttachedDevice(t *testing.T) {
-	root := sysfsFixture(t, "loop0", "/tmp/volume.img\n", "0\n")
+	root := fakeLoopSysfs(t, "/tmp/volume.img", "0", "loop0")
 
 	st, err := readLoopStateIn(root, "/dev/loop0")
 	if err != nil {
@@ -53,7 +55,7 @@ func TestReadLoopStateInReportsAnAttachedDevice(t *testing.T) {
 // TestReadLoopStateInReportsAutoclear pins the flag the deferred-release
 // case depends on.
 func TestReadLoopStateInReportsAutoclear(t *testing.T) {
-	root := sysfsFixture(t, "loop0", "/tmp/volume.img\n", "1\n")
+	root := fakeLoopSysfs(t, "/tmp/volume.img", "1", "loop0")
 
 	st, err := readLoopStateIn(root, "/dev/loop0")
 	if err != nil {

@@ -93,13 +93,7 @@ func TestFindPropagatesASearchFailure(t *testing.T) {
 }
 
 func TestLookupReportsAnUnidentifiableBackingFile(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "loop0", "loop"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "loop0", "loop", "backing_file"), []byte("/img\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root := fakeLoopSysfs(t, "/img", "0", "loop0")
 	s := defaultSys()
 	s.sysBlockRoot = root
 	s.loopBackingIdentity = func(string) (uint64, uint64, error) { return 0, 0, unix.EIO }

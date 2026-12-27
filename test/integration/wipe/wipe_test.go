@@ -14,9 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/jeremyhahn/go-enclave"
 	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-luks2/internal/header"
@@ -51,67 +49,9 @@ func formatTmp(t *testing.T, path string, size int64) {
 	}
 	f.Close()
 
-	if err := formatForTest(path, "test-password"); err != nil {
+	if err := harness.FormatFast(path, "test-password"); err != nil {
 		t.Fatalf("Format failed: %v", err)
 	}
-}
-
-// formatForTest formats path as a minimal PBKDF2 LUKS2 container, the way
-// the pre-redesign library's free function Format did
-// before B.6 moved Format behind (*luks2.Volume).Format.
-func formatForTest(path, passphrase string) error {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = v.Close() }()
-
-	pass, err := enclave.NewMemoryCopy([]byte(passphrase))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = pass.Destroy() }()
-
-	return v.Format(ctx, pass, luks2.FormatParams{
-		KDF: luks2.KDFParams{Type: luks2.KDFPBKDF2, IterTime: time.Millisecond},
-	})
-}
-
-// addKeyForTest adds a PBKDF2 keyslot, the way the pre-redesign library's
-// free function AddKey did before B.6 moved AddKey behind
-// (*luks2.Volume).AddKeyslot.
-func addKeyForTest(path, existing, newPassphrase string) error {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = v.Close() }()
-
-	pass, err := enclave.NewMemoryCopy([]byte(existing))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = pass.Destroy() }()
-
-	key, err := v.Unlock(ctx, pass)
-	if err != nil {
-		return err
-	}
-	defer key.Destroy()
-
-	newCred, err := enclave.NewMemoryCopy([]byte(newPassphrase))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = newCred.Destroy() }()
-
-	_, err = v.AddKeyslot(ctx, key, newCred, luks2.KeyslotParams{
-		Priority: luks2.PriorityNormal,
-		KDF:      luks2.KDFParams{Type: luks2.KDFPBKDF2, IterTime: time.Millisecond},
-	})
-	return err
 }
 
 func TestWipeHeader(t *testing.T) {
@@ -207,9 +147,8 @@ func TestWipeKeyslot(t *testing.T) {
 	defer os.Remove(tmpfile)
 	formatTmp(t, tmpfile, 50*1024*1024)
 
-	// See wipe_integration_test.go (now moved): WipeKeyslot must refuse to
-	// destroy a volume's only keyslot, the same last-keyslot
-	// guard KillKeyslot already has.
+	// WipeKeyslot must refuse to destroy a volume's only keyslot, the way
+	// RemoveKeyslot refuses to remove the last one with ErrLastKeyslot.
 	if err := harness.WipeKeyslot(tmpfile, 0); err == nil {
 		t.Fatal("WipeKeyslot destroyed the only keyslot that can open this volume, and reported success")
 	} else if !errors.Is(err, luks2.ErrLastKeyslot) {
@@ -224,14 +163,14 @@ func TestWipeKeyslot(t *testing.T) {
 		defer func() { _ = harness.DetachLoopDevice(loopDev) }()
 
 		vol := runVolume(t, "test-wipe-keyslot")
-		defer releaseVolume(t, vol)
+		defer harness.CloseVolume(t, vol)
 
 		if err := Unlock(loopDev, []byte("test-password"), vol); err != nil {
 			t.Fatalf("the volume no longer unlocks after a REFUSED WipeKeyslot: %v", err)
 		}
 	}()
 
-	if err := addKeyForTest(tmpfile, "test-password", "second-password"); err != nil {
+	if err := harness.AddKeyFast(tmpfile, "test-password", "second-password"); err != nil {
 		t.Fatalf("AddKey failed: %v", err)
 	}
 	if err := harness.WipeKeyslot(tmpfile, 1); err != nil {
@@ -309,7 +248,7 @@ func TestWipeWithTrimOnLoopDevice(t *testing.T) {
 		}
 	}()
 
-	if err := formatForTest(loopDev, "test-password"); err != nil {
+	if err := harness.FormatFast(loopDev, "test-password"); err != nil {
 		t.Fatalf("Format failed: %v", err)
 	}
 	if err := wipe.Sanitize(context.Background(), loopDev, wipe.Params{Patterns: patternsOf(1, true), Discard: true}); err != nil {
@@ -383,7 +322,7 @@ func TestWipeWithTrimOnBlockDevice(t *testing.T) {
 	}
 	defer harness.DetachLoopDevice(loopDev)
 
-	if err := formatForTest(loopDev, "test-password"); err != nil {
+	if err := harness.FormatFast(loopDev, "test-password"); err != nil {
 		t.Fatalf("Format failed: %v", err)
 	}
 
@@ -521,7 +460,7 @@ func TestWipeKeyslotWithTrim(t *testing.T) {
 		t.Fatal("WipeKeyslot was refused AND the keyslot was removed anyway")
 	}
 
-	if err := addKeyForTest(tmpfile, "test-password", "second-password"); err != nil {
+	if err := harness.AddKeyFast(tmpfile, "test-password", "second-password"); err != nil {
 		t.Fatalf("AddKey failed: %v", err)
 	}
 	if err := harness.WipeKeyslot(tmpfile, 1); err != nil {

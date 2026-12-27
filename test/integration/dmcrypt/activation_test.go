@@ -10,9 +10,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -35,69 +33,11 @@ import (
 
 // Activation safety against the real kernel and cryptsetup: rollback, keyring release, readiness, busy handling and mapping-name scope.
 
-func activationImage(t *testing.T, name string, sizeMiB int, fill []byte) string {
-	t.Helper()
-
-	image := filepath.Join(t.TempDir(), name)
-	f, err := os.Create(image) // #nosec G304 -- under t.TempDir()
-	if err != nil {
-		t.Fatalf("creating %s failed: %v", image, err)
-	}
-	if err := f.Truncate(int64(sizeMiB) << 20); err != nil {
-		t.Fatalf("sizing %s failed: %v", image, err)
-	}
-	if fill != nil {
-		if _, err := f.WriteAt(fill, 0); err != nil {
-			t.Fatalf("filling %s failed: %v", image, err)
-		}
-	}
-	if err := f.Close(); err != nil {
-		t.Fatalf("closing %s failed: %v", image, err)
-	}
-	return image
-}
-
-func attachLoop(t *testing.T, image string) string {
-	t.Helper()
-	loopDev, err := harness.SetupLoopDevice(image)
-	if err != nil {
-		t.Fatalf("attaching %s failed: %v", image, err)
-	}
-	t.Cleanup(func() {
-		if err := harness.DetachLoopDevice(loopDev); err != nil {
-			t.Errorf("detaching %s failed: %v", loopDev, err)
-		}
-	})
-	return loopDev
-}
-
-func activationLoop(t *testing.T, name string, sizeMiB int, fill []byte) (loopDev, image string) {
-	t.Helper()
-	image = activationImage(t, name, sizeMiB, fill)
-	return attachLoop(t, image), image
-}
-
 func libraryVolumeLoop(t *testing.T, name string) string {
 	t.Helper()
 	image := activationImage(t, name, 64, nil)
 	formatWithLibraryCheap(t, image)
 	return attachLoop(t, image)
-}
-
-func deviceDigest(t *testing.T, device string, n int64) [32]byte {
-	t.Helper()
-	f, err := os.Open(device) // #nosec G304 -- a loop device this test attached
-	if err != nil {
-		t.Fatalf("opening %s failed: %v", device, err)
-	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.CopyN(h, f, n); err != nil {
-		t.Fatalf("reading %s failed: %v", device, err)
-	}
-	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
-	return sum
 }
 
 // openAndUnlock opens device and derives its master key with passphrase.
@@ -131,39 +71,8 @@ func openAndUnlock(t *testing.T, device string, passphrase []byte) (*luks2.Volum
 // refuses the activation; a mapping live under an identity other than the
 // recorded one is deactivated rather than left unattributable.
 func activateRecorded(v *luks2.Volume, key *luks2.Key, name string) error {
-	_, err := activateRecordedMapping(v, key, name)
+	_, err := runSuite.ActivateRecorded(context.Background(), v, key, name)
 	return err
-}
-
-// activateRecordedMapping is activateRecorded that also returns the Mapping
-// Activate reported.
-func activateRecordedMapping(v *luks2.Volume, key *luks2.Key, name string) (*dmcrypt.Mapping, error) {
-	ctx := context.Background()
-	var mapping *dmcrypt.Mapping
-	err := runSuite.Ledger.ActivateRecordedAhead(runSuite.Remover, v.Path(), name, func() error {
-		var err error
-		mapping, err = dmcrypt.Activate(ctx, v, key, name)
-		return err
-	})
-	if err != nil && mapping != nil {
-		_ = dmcrypt.Deactivate(ctx, name)
-	}
-	return mapping, err
-}
-
-// mappedPath resolves name's mapping to its device-mapper path through pkg/dmcrypt.Lookup.
-func mappedPath(t *testing.T, name string) (string, error) {
-	t.Helper()
-	m, err := dmcrypt.Lookup(context.Background(), name)
-	if err != nil {
-		return "", err
-	}
-	return m.Path(), nil
-}
-
-func isActive(name string) bool {
-	_, err := dmcrypt.Lookup(context.Background(), name)
-	return err == nil
 }
 
 func TestMappingNameTraversalIsRefusedOnTheRealKernel(t *testing.T) {
@@ -181,7 +90,7 @@ func TestMappingNameTraversalIsRefusedOnTheRealKernel(t *testing.T) {
 	if isActive(name) {
 		t.Errorf("Lookup(%q) reports a live mapping", name)
 	}
-	if path, err := mappedPath(t, name); !errors.Is(err, dmcrypt.ErrInvalidName) {
+	if path, err := mappedPath(name); !errors.Is(err, dmcrypt.ErrInvalidName) {
 		t.Errorf("Lookup(%q) = %q, %v; want ErrInvalidName", name, path, err)
 	}
 	if err := harness.MakeFilesystem(name, "ext4", "pwned"); !errors.Is(err, dmcrypt.ErrInvalidName) {
@@ -206,7 +115,7 @@ func TestMappingNameTraversalIsRefusedOnTheRealKernel(t *testing.T) {
 
 func writeThroughMapping(t *testing.T, name string, data []byte) {
 	t.Helper()
-	path, err := mappedPath(t, name)
+	path, err := mappedPath(name)
 	if err != nil {
 		t.Fatalf("Lookup failed: %v", err)
 	}
@@ -225,7 +134,7 @@ func writeThroughMapping(t *testing.T, name string, data []byte) {
 
 func readThroughMapping(t *testing.T, name string, n int) []byte {
 	t.Helper()
-	path, err := mappedPath(t, name)
+	path, err := mappedPath(name)
 	if err != nil {
 		t.Fatalf("Lookup failed: %v", err)
 	}
@@ -345,7 +254,7 @@ func TestActivateDeactivateLookupRoundTrip(t *testing.T) {
 	v, key := openAndUnlock(t, loopDev, []byte(canonicalPassphrase))
 
 	defer releaseVolume(t, name)
-	mapping, err := activateRecordedMapping(v, key, name)
+	mapping, err := runSuite.ActivateRecorded(context.Background(), v, key, name)
 	if err != nil {
 		t.Fatalf("Activate failed: %v", err)
 	}
@@ -442,7 +351,7 @@ func TestTheActiveTableNamesTheKeyByItsLogonReference(t *testing.T) {
 	uuid := mappingUUIDFor(t, loopDev, name)
 
 	defer releaseVolume(t, name)
-	mapping, err := activateRecordedMapping(v, key, name)
+	mapping, err := runSuite.ActivateRecorded(context.Background(), v, key, name)
 	if err != nil {
 		t.Fatalf("Activate failed: %v", err)
 	}
@@ -611,7 +520,7 @@ func TestAStaleMapperNodeIsNotTrusted(t *testing.T) {
 	if isActive(name) {
 		t.Error("Lookup trusted the stale node")
 	}
-	if path, err := mappedPath(t, name); !errors.Is(err, dmcrypt.ErrNotActive) {
+	if path, err := mappedPath(name); !errors.Is(err, dmcrypt.ErrNotActive) {
 		t.Errorf("Lookup = %q, %v; want ErrNotActive", path, err)
 	}
 	if err := harness.MakeFilesystem(name, "ext4", "pwned"); !errors.Is(err, dmcrypt.ErrNotActive) {
@@ -631,7 +540,7 @@ func TestAStaleMapperNodeIsNotTrusted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dm lookup failed: %v", err)
 	}
-	path, err := mappedPath(t, name)
+	path, err := mappedPath(name)
 	if err != nil {
 		t.Fatalf("Lookup after the activation failed: %v", err)
 	}

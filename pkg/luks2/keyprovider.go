@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/jeremyhahn/go-enclave"
 
@@ -156,7 +157,8 @@ type OrphanedKeyslotError struct {
 
 func (e *OrphanedKeyslotError) Error() string {
 	return fmt.Sprintf("%s: keyslot %d holds a credential no token describes: the token write failed (%v) and the keyslot could not be removed (%v). Remove it with: luks2 killslot <device> %d",
-		ErrOrphanedKeyslot.Error(), e.Keyslot, e.Err, e.Cause, e.Keyslot)
+		ErrOrphanedKeyslot.Error(), e.Keyslot, strings.TrimPrefix(fmt.Sprint(e.Err), "luks2: "),
+		strings.TrimPrefix(fmt.Sprint(e.Cause), "luks2: "), e.Keyslot)
 }
 
 // Unwrap reports an OrphanedKeyslotError as both ErrOrphanedKeyslot and

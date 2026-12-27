@@ -24,7 +24,8 @@ const (
 	FAT32 Type = "vfat"
 )
 
-// supported is the single source of the supported set; TestSupportedFilesystemsCanBeCreatedAndChecked keeps it matched to the dispatch table.
+// supported lists, in the order Supported returns them, the types dispatch
+// implements; TestSupportedCanBeCreatedAndChecked keeps the two matched.
 var supported = []Type{Ext4, XFS, ZFS, FAT32}
 
 // Supported returns the filesystem types this package can create and check.
@@ -34,14 +35,4 @@ func Supported() []Type {
 	out := make([]Type, len(supported))
 	copy(out, supported)
 	return out
-}
-
-// isSupported reports whether t is in Supported().
-func isSupported(t Type) bool {
-	for _, s := range supported {
-		if s == t {
-			return true
-		}
-	}
-	return false
 }

@@ -42,12 +42,6 @@ const (
 	MaxKeyslotsSize   = 0x8000000 // 128 MiB - maximum keyslots area size
 	MaxKeyslots       = 32        // Maximum number of keyslots
 
-	// DefaultKeyslotsSize is the default keyslots area size (matching
-	// cryptsetup).
-	// Formula: HeaderDefaultSize - 2 * metadata_size
-	// With 16 KiB metadata: 16 MiB - 32 KiB ~= 16 MiB
-	DefaultKeyslotsSize = HeaderDefaultSize - 2*HeaderMinSize
-
 	// PrimaryHeaderOffset is where the first header copy starts.
 	PrimaryHeaderOffset int64 = 0
 
@@ -200,7 +194,7 @@ type Keyslot struct {
 	// Earlier releases wrote the nulls described below. The reasoning was that a nil AF is a caller bug and
 	// `"af": null` makes it visible. The goal was right and the place was
 	// wrong. Serialization describes what IS there; asserting what OUGHT
-	// to be there is validateKeyslot's job, and it already does exactly this
+	// to be there is ValidateKeyslot's job, and it already does exactly this
 	// -- it refuses a luks2 keyslot with no kdf or no af as ErrInvalidKeyslot,
 	// while deliberately exempting other types (keyslot.go). That
 	// check is louder than a null member and reaches every path that acts on a
@@ -218,10 +212,7 @@ type Keyslot struct {
 	// omitempty is not justified by a claim that it does. Measured: a
 	// container carrying a reencrypt keyslot is refused earlier, for
 	// "Missing reencryption requirement flag", with and without the null
-	// members alike -- so the af/kdf check is never reached. This package
-	// cannot currently produce -- or even read -- a container that gets past
-	// that point: LUKS2 spells config.requirements as an object with a
-	// mandatory array and Config models it as []string. The
+	// members alike -- so the af/kdf check is never reached. The
 	// justification is fidelity: an object this package did not create goes
 	// back the way it came.
 	AF   *AntiForensic `json:"af,omitempty"`
@@ -403,26 +394,33 @@ type segmentIntegrityJSON struct {
 // non-empty string, or a key_size that is not an integer -- is ErrInvalidHeader,
 // the same checks header validation applies.
 func (x *Segment) Integrity() (integrity SegmentIntegrity, ok bool, err error) {
+	return x.integrity("the segment")
+}
+
+// integrity is Integrity with the name the errors give the segment.
+func (x *Segment) integrity(label string) (integrity SegmentIntegrity, ok bool, err error) {
 	raw, present := x.unknown["integrity"]
 	if !present {
 		return SegmentIntegrity{}, false, nil
 	}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &members); err != nil || members == nil {
-		return SegmentIntegrity{}, true, headerStructureError("the segment declares an integrity member that is not an object")
+		return SegmentIntegrity{}, true, headerStructureError("%s declares an integrity member that is not an object", label)
 	}
 	strs := make([]string, 0, 3)
 	for _, member := range []string{"type", "journal_encryption", "journal_integrity"} {
 		var s string
 		if err := json.Unmarshal(members[member], &s); err != nil || s == "" {
-			return SegmentIntegrity{}, true, headerStructureError("the segment integrity must declare %s", member)
+			return SegmentIntegrity{}, true, headerStructureError("%s integrity must declare %s", label, member)
 		}
 		strs = append(strs, s)
 	}
 	integrity = SegmentIntegrity{Type: strs[0], JournalEncryption: strs[1], JournalIntegrity: strs[2]}
 	if keySize, declared := members["key_size"]; declared {
 		if !isJSONInteger(keySize) {
-			return SegmentIntegrity{}, true, headerStructureError("the segment integrity must declare an integer key_size when it declares one")
+			// LUKS2 On-Disk Format 1.1.4: key_size [integer,optional]. The text
+			// gives the type and no range.
+			return SegmentIntegrity{}, true, headerStructureError("%s integrity must declare an integer key_size when it declares one", label)
 		}
 		size, _ := strconv.ParseInt(string(keySize), 10, 64) // isJSONInteger parsed it already
 		integrity.KeySize = &size
@@ -544,7 +542,7 @@ type Config struct {
 // does NOT stop a read -- ReadHeader parses the container and exposes the
 // requirement, because a flag whose purpose is to warn is useless if reading it
 // is what fails, and an operator diagnosing an interrupted reencryption needs to
-// see it. It stops every WRITE: encodeMetadataForHeader refuses with an
+// see it. It stops every WRITE: EncodeMetadata refuses with an
 // UnsupportedRequirementError before anything touches the device, and that is
 // the one chokepoint every mutation in this package passes through. Corruption
 // happens on write, so that is where the refusal belongs.

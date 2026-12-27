@@ -1,6 +1,6 @@
 # Public-surface stability — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against 0d996bb
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 >
 > **This folder is not complete.** It holds this page only: the surfaces, the
@@ -42,7 +42,7 @@ cryptsetup and the reverse, and breaking that is a defect, not a version bump
 
 Each listing is the package's exported API in the format `apidump dump`
 writes: one fact per line, as kind, name, declaring file. A line of kind
-`func`, `method`, `type`, `iface`, `var` or `const` names an exported
+`func`, `method`, `type`, `iface`, `alias`, `var` or `const` names an exported
 identifier. The other kinds describe what an identifier stands for, one line
 each, so a failing check names what changed:
 
@@ -60,8 +60,7 @@ each, so a failing check names what changed:
 - `vartype`: a variable's type; `constval`: a constant's type and exact value,
   with `iota` resolved (`constval DefaultKeySize untyped int = 512`).
 - `fields KDFParams{Type,Hash,...}` and `ifacemethods KeyProvider{...}` list a
-  struct's field names and an interface's method names on one line, as
-  before.
+  struct's field names and an interface's method names on one line.
 
 A type from another package is written with its import path (`time.Duration`,
 `github.com/jeremyhahn/go-enclave.ByteAccess`), so renaming an import changes
@@ -141,8 +140,9 @@ aliases, no upgrade path. The cleanest API wins.
 
 - no removal or incompatible change within a major version;
 - additive change only (a new export, verb, flag or token type);
-- a deprecation period, stated in the release notes, before anything is
-  removed, and the removal waits for a new major version;
+- a deprecated name keeps working until the next major version, and through
+  at least two minor releases after the one that deprecates it; the release
+  notes state the period;
 - an upgrade from the previous release tested in CI.
 
 What counts as incompatible is the list in the [versioning

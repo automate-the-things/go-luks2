@@ -150,19 +150,34 @@ func enclavesEqual(a, b enclave.ByteAccess) (bool, error) {
 
 // readKeyFile reads r to EOF into locked memory, trailing newline included, refusing anything over limit.
 func readKeyFile(custody secret.Custody, r io.Reader, source string, limit int) (enclave.ByteAccess, error) {
-	buf := newEnclaveBuffer(custody, "read key file", 64)
+	return readKeyMaterial(custody, r, "read key file", source, limit, false)
+}
+
+// readKeyLine reads one line from r into locked memory, refusing anything over limit.
+func readKeyLine(custody secret.Custody, r io.Reader, limit int) (enclave.ByteAccess, error) {
+	return readKeyMaterial(custody, r, "read passphrase", "standard input", limit, true)
+}
+
+// readKeyMaterial reads r into locked memory up to EOF, or up to the first
+// newline when line is set, refusing anything over limit. The newline is
+// checked before the size, so a line of exactly limit bytes is accepted.
+func readKeyMaterial(custody secret.Custody, r io.Reader, op, source string, limit int, line bool) (enclave.ByteAccess, error) {
+	buf := newEnclaveBuffer(custody, op, 64)
 	one := make([]byte, 1)
 	defer enclave.Wipe(one)
 
 	for {
 		n, err := r.Read(one)
 		if n > 0 {
+			if line && one[0] == '\n' {
+				break
+			}
 			if buf.len() >= limit {
 				buf.release()
-				return nil, &KeyInputError{Op: "read key file", Source: source, Err: &Error{Kind: ErrKeyFileTooLarge}}
+				return nil, &KeyInputError{Op: op, Source: source, Err: &Error{Kind: ErrKeyFileTooLarge}}
 			}
 			if aerr := buf.append(one[0]); aerr != nil {
-				return nil, &KeyInputError{Op: "read key file", Source: source, Err: aerr}
+				return nil, &KeyInputError{Op: op, Source: source, Err: aerr}
 			}
 		}
 		if err == io.EOF {
@@ -170,51 +185,13 @@ func readKeyFile(custody secret.Custody, r io.Reader, source string, limit int) 
 		}
 		if err != nil {
 			buf.release()
-			return nil, &KeyInputError{Op: "read key file", Source: source, Err: err}
+			return nil, &KeyInputError{Op: op, Source: source, Err: err}
 		}
 	}
 
 	result, err := buf.finish()
 	if err != nil {
-		return nil, &KeyInputError{Op: "read key file", Source: source, Err: err}
+		return nil, &KeyInputError{Op: op, Source: source, Err: err}
 	}
 	return result, nil
-}
-
-// readKeyLine reads one line from r into locked memory, refusing anything over limit.
-func readKeyLine(custody secret.Custody, r io.Reader, limit int) (enclave.ByteAccess, error) {
-	buf := newEnclaveBuffer(custody, "read passphrase", 64)
-	one := make([]byte, 1)
-	defer enclave.Wipe(one)
-
-	for {
-		n, err := r.Read(one)
-		if n > 0 {
-			if one[0] == '\n' {
-				result, ferr := buf.finish()
-				if ferr != nil {
-					return nil, &KeyInputError{Op: "read passphrase", Source: "standard input", Err: ferr}
-				}
-				return result, nil
-			}
-			if buf.len() >= limit {
-				buf.release()
-				return nil, &KeyInputError{Op: "read passphrase", Source: "standard input", Err: &Error{Kind: ErrKeyFileTooLarge}}
-			}
-			if aerr := buf.append(one[0]); aerr != nil {
-				return nil, &KeyInputError{Op: "read passphrase", Source: "standard input", Err: aerr}
-			}
-		}
-		if err == io.EOF {
-			result, ferr := buf.finish()
-			if ferr != nil {
-				return nil, &KeyInputError{Op: "read passphrase", Source: "standard input", Err: ferr}
-			}
-			return result, nil
-		}
-		if err != nil {
-			buf.release()
-			return nil, &KeyInputError{Op: "read passphrase", Source: "standard input", Err: err}
-		}
-	}
 }

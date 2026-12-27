@@ -1,6 +1,6 @@
 # Recovery keys — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. go-luks2 is an embedded Go
@@ -22,10 +22,13 @@ recovery-key API is in `pkg/luks2/recovery.go`.
 
 | Error | Returned when |
 |---|---|
-| `ErrInvalidArgument` | An unknown format, a length outside the bounds above, or a nil `key` or `rk` to `AddRecoveryKey` |
+| `ErrInvalidArgument` | An unknown format, a length outside the bounds above, or, to `AddRecoveryKey`, a nil `key` or `rk`, a `Slot` already in use, an invalid `Priority` or a KDF cost out of range (`*KDFCostError`) |
+| `ErrKeyslotNotFound` | `KeyslotParams.Slot` is outside 0–31 |
+| `ErrWrongKey` | `AddRecoveryKey`'s `key` matches no digest in the volume's header |
+| `ErrFIPSNotApproved` | A KDF, hash or keyslot cipher that FIPS 140-3 mode refuses |
 | `ErrInvalidCredential` | `ParseRecoveryKey` got empty input or more than one line |
 | `ErrReadOnly` | `AddRecoveryKey` on a volume opened `WithReadOnly()` |
-| `ErrNoSpace` | No free token slot (checked before the keyslot is written) |
+| `ErrNoSpace` | No free token slot, no free keyslot or no room in the keyslots area (checked before the keyslot is written) |
 | `ErrIO` | `WriteTo`'s writer failed; also the default kind when the token write failed and the keyslot was removed again |
 | `ErrProtectedMemory` | `WriteTo` could not reach the locked memory holding the key |
 | `*OrphanedKeyslotError`, `ErrOrphanedKeyslot` | The token write failed and the keyslot it would have named could not be removed |

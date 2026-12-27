@@ -62,7 +62,7 @@ func findLoopDeviceIn(root, file string, s sys) (path, backing string, ident bac
 
 	for _, entry := range entries {
 		name := entry.Name()
-		if len(name) < 4 || name[:4] != "loop" {
+		if !isLoopNodeName(name) {
 			continue
 		}
 

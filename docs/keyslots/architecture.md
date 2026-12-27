@@ -1,6 +1,6 @@
 # Keyslots — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 A LUKS2 volume has up to 32 keyslots (0–31). Each normally wraps the same
@@ -45,7 +45,8 @@ chosen when a caller does not set one (see
   attacker's, so a hardware-independent floor applies too
   (`PBKDF2FloorFor` in `internal/kdf/cost.go`).
 - **Authenticating `RemoveKeyslot` with a credential.** Rejected: removal is
-  guarded (`ErrLastKeyslot`, `ErrKeyslotAreaOverlap`), not authenticated;
+  guarded (`ErrLastKeyslot`, `ErrKeyslotAreaOverlap`, `ErrDeviceInUse`), not
+  authenticated;
   authorization belongs to the caller, such as the CLI's prompt or a
   platform's IAM. `RemoveKeyslot(ctx, slot)` (`pkg/luks2/keyslot_v2.go`)
   takes no credential.

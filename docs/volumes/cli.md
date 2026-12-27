@@ -1,6 +1,6 @@
 # Volumes — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 `luks2` creates, opens, mounts and closes LUKS2 volumes. It is a thin layer
@@ -278,6 +278,7 @@ device or a loop device; for a file, attach one first with
 
 `<name>` starts with a letter or digit, continues with letters, digits and
 `_ . + -`, and is at most 127 bytes (123 for a volume made with `--integrity`).
+`control` is refused.
 
 ```bash
 sudo luks2 open /dev/sdb1 backup
@@ -296,12 +297,12 @@ that needs a seccomp profile allowing the keyring syscalls; see
 | `master key verification failed` | A keyslot was tried and the key did not match, or the passphrase opens only an unbound keyslot. Usually a wrong passphrase, but damaged key material looks the same. |
 | `no valid keyslots` | Nothing in the header can be tried. No passphrase will help. |
 | `mandatory requirement` | The header declares a feature this tool does not implement, such as `online-reencrypt-v2` from an interrupted `cryptsetup reencrypt`. Finish it with `cryptsetup reencrypt --resume-only <device>`. |
-| `select the segment to activate` | The header has more than one segment, or no crypt segment. |
+| `select the segment to activate` | The header does not have exactly one segment, that segment is not a crypt segment, or its dm-integrity combination is unsupported or, in FIPS mode, not approved. |
 | `identify the device to map` | `<device>` is a file; attach a loop device first. |
 | `invalid keyslot`, `invalid LUKS header` | The header or a keyslot is malformed. The passphrase may be correct. |
 | `mapping is already active` | `<name>` is in use; close it or pick another. |
-| `could not resolve the session keyring`, `could not search the session keyring`, `could not add the volume key to the session keyring` | The keyring syscalls are blocked or unsupported, or the key quota is exhausted; the text before `could not` names which. The message ends with the remedy. |
-| `may still be live` | The open failed and its cleanup did not finish; run `luks2 close <name>`. |
+| `could not resolve the session keyring`, `could not search the session keyring`, `could not add the volume key to the session keyring` | The keyring syscalls are blocked or unsupported, the key quota is exhausted, or the kernel refused the operation; the text before `could not` names which. The message ends with the remedy. |
+| `may still be live` | The open failed and its cleanup did not finish; run `luks2 close <name>`. If the message names `<name>_dif`, run `dmsetup remove <name>_dif`. |
 
 ## close
 
@@ -323,6 +324,9 @@ with the mounts in `/proc/self/mountinfo`. If that cannot be read, it refuses
 to close. A holder it cannot see, such as a ZFS pool, makes device-mapper
 report the target busy; `close` retries for 3 seconds and then fails with
 `device-mapper target is held open` and hints for finding the holder.
+
+If `close` fails because the dm-integrity device `<name>_dif` could not be
+removed, `/dev/mapper/<name>` is already gone; run `dmsetup remove <name>_dif`.
 
 A name with no mapping fails with `mapping is not active` (`dmcrypt.ErrNotActive`).
 

@@ -1,6 +1,6 @@
 # Kernel keyring — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 The implementation contract for the keyring path. Design and rejected
@@ -60,7 +60,7 @@ foreign type, and `Remedy` is a method callers need. `Activate` and
   commands that remove the entry, followed by the remedy for the errno.
 - **Release always completes.** It runs regardless of context cancellation: a
   key already in the kernel must not stay there because its caller was
-  cancelled.
+  canceled.
 - **Cancellation.** `CheckKeyring` and the add return early with the
   context's error if the context is already done. Nothing is added then.
 - **Idempotence.** `CheckKeyring` leaves nothing behind and may be called any
@@ -132,10 +132,13 @@ loaded and the target resumed. Nothing is written to the volume or to disk.
   broken release path; `KeyringError` formats with the remedy and its
   `Is`/`Unwrap` match the sentinel family; `classifyKeyringErr` translates
   `UnavailableError`.
+- **Unit, `internal/keyring/keyring_test.go`:** the add, the collision guard and
+  the verified release; errno classification and remedies; the description and
+  the table reference; the discarded thread carries errors and panics back.
 - **Unit, `pkg/dmcrypt/activate_test.go`:** the table carries a reference and no
   key; the keyring being unavailable fails closed; an existing entry is refused;
   the entry is released when the load fails; an unreleasable entry is reported;
-  the entry is released on a panic; a cancelled context is honoured.
+  the entry is released on a panic; a canceled context is honored.
 - **Fault injection:** `internal/keyring.Syscalls` is a value of five function
   fields (`SessionRing`, `Add`, `Search`, `Revoke`, `Unlink`) that tests
   substitute. A seccomp block, a release that does not take and a pre-existing

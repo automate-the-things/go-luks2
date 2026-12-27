@@ -1,6 +1,6 @@
 # Tokens — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ```
@@ -14,8 +14,8 @@ luks2 token exists <device> <id>
 luks2 token count  <device>
 ```
 
-Tokens are header metadata saying what opens a keyslot. They hold no key
-material. `<id>` is a whole number 0–31; anything else is a usage error
+Tokens are header metadata saying what opens a keyslot. The tokens luks2 writes
+itself hold no key material; `import` stores a token as given. `<id>` is a whole number 0–31; anything else is a usage error
 before the device is opened. Format and types:
 [engineering.md](engineering.md#token-types). The verbs are in
 `internal/cli/token.go`.
@@ -46,7 +46,8 @@ Slot  Type                 Keyslots
   with `token <id> not found` (`ErrTokenNotFound`).
 - `import` reads at most 64 KiB; larger input is refused. Input that is not a
   token JSON object is a usage error. A token with no `type` is refused
-  (`ErrInvalidArgument`). The token replaces any token with that id, and the
+  (`ErrInvalidArgument`), and so is one naming a keyslot the header does not
+  have (`ErrInvalidHeader`). The token replaces any token with that id, and the
   command prints `Token <id> stored on <device>`.
 - `remove` deletes the token only. **The keyslot still opens the volume**; to
   revoke the credential use [`killslot`](../keyslots/cli.md#removekey-and-killslot).
@@ -56,7 +57,9 @@ Slot  Type                 Keyslots
   are used. `count` prints how many tokens there are. Both print a bare number.
 - `exists` prints `Token <id> is present on <device>` or `... is not present
   ...`, and answers in its exit status: 0 present, 1 absent. Other failures
-  keep their own [exit status](../volumes/cli.md#exit-status).
+  keep their own [exit status](../volumes/cli.md#exit-status), which is also 1
+  for a usage error and for any error with no status of its own; only an absent
+  token prints the `is not present` line.
 
 ```bash
 sudo luks2 token export --file token0.json /dev/sdb1 0

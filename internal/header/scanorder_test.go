@@ -71,11 +71,11 @@ func TestVolumeKeyDigestsViewKeepsOnlyDigestsBindingEverySegment(t *testing.T) {
 }
 
 func TestDigestCovers(t *testing.T) {
-	if digestCovers(nil, "0") {
+	if DigestCovers(nil, "0") {
 		t.Error("nil digest covers nothing")
 	}
 	d := &Digest{Keyslots: []string{"0", "1"}}
-	if !digestCovers(d, "1") || digestCovers(d, "2") {
-		t.Error("digestCovers disagrees with the Keyslots list")
+	if !DigestCovers(d, "1") || DigestCovers(d, "2") {
+		t.Error("DigestCovers disagrees with the Keyslots list")
 	}
 }

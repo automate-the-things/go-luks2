@@ -1,6 +1,6 @@
 # Wipe — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. go-luks2 is an embedded Go
@@ -28,11 +28,13 @@ takes a mode flag that selects the other. `Erase` on a volume opened with
 | `VerifyMode`, `VerifyDefault`, `VerifyAlways`, `VerifyNever` | Read-back verification: the standard's default (on for `DoD3Pass` and `DoD7Pass`), always, never |
 | `ErrVerification` | The medium does not hold what the last pass wrote |
 | `ErrDeviceInUse`, `ErrDeviceChanged`, `ErrPermissionDenied`, `ErrLockContended`, `LockTimeoutError` | The device is held, was replaced, may not be opened, or its lock is taken |
-| `Error` | The typed error every failure is (`errors.Is` against the sentinels above) |
+| `Error` | The typed error every failure is (`errors.Is` against the sentinels above and `pkg/luks2`'s `ErrInvalidArgument`, `ErrUnsupported`, `ErrDeviceNotFound` and `ErrIO`) |
 
-An unknown `Standard` or `Pattern` value fails before the device is opened.
-The sentinels are the same values as `pkg/luks2`'s of the same name, so
-`errors.Is` matches either.
+An unknown `Standard` or `Pattern` value fails with
+`luks2.ErrInvalidArgument` before the device is opened. `ErrDeviceInUse`,
+`ErrDeviceChanged`, `ErrPermissionDenied` and `ErrLockContended` are the same
+values as `pkg/luks2`'s of the same name, so `errors.Is` matches either.
+`ErrVerification` exists only in `pkg/wipe`.
 
 No request/response schema, status code mapping or `scp` permission applies.
 See [volumes/api.md](../volumes/api.md) for the transport statement this
