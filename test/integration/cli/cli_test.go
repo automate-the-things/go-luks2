@@ -456,18 +456,12 @@ func TestCLI_UnmountNotMounted(t *testing.T) {
 	}
 }
 
+// TestCLI_OpenAndClose: `luks2 open` maps the volume, `luks2 close` removes the
+// mapping, and closing it again fails.
 func TestCLI_OpenAndClose(t *testing.T) {
+	const passphrase = "testpass"
 	tmpfile := harness.CreateImage(t, "test-cli-open-close.img", 50, nil)
-	volumeName := runVolume(t, "test-cli-open")
-
-	defer func() {
-		runCLI("close", volumeName)
-
-		detachLoopDevicesBackedBy(t, tmpfile)
-		os.Remove(tmpfile)
-	}()
-
-	if err := harness.FormatFast(tmpfile, "testpass"); err != nil {
+	if err := harness.FormatFast(tmpfile, passphrase); err != nil {
 		t.Fatalf("Failed to format: %v", err)
 	}
 
@@ -476,26 +470,46 @@ func TestCLI_OpenAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to setup loop device: %v", err)
 	}
+	t.Cleanup(func() { detachLoopDevicesBackedBy(t, tmpfile) })
 
-	t.Logf("Loop device: %s", loopDev)
-
-	// Test info on loop device
 	stdout, _, err := runCLI("info", loopDev)
 	if err != nil {
 		t.Fatalf("info command failed: %v", err)
 	}
-
 	if !strings.Contains(stdout, "UUID:") {
 		t.Error("Expected UUID in info output")
 	}
 
-	t.Log("Info command works on loop device")
+	keyFile := cliKeyFile(t, passphrase)
+	volumeName := runVolume(t, "test-cli-open")
+	// Registered after the loop device's cleanup, so it runs first.
+	t.Cleanup(func() { closeVolume(t, volumeName) })
+	if err := runSuite.Ledger.ActivateRecordedAhead(runSuite.Remover, loopDev, volumeName, func() error {
+		_, stderr, err := runCLI("open", "--key-file", keyFile, loopDev, volumeName)
+		if err != nil {
+			t.Logf("open: %s", stderr)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, present, err := runSuite.Remover.MappingIdentity(volumeName); err != nil || !present {
+		t.Fatalf("after open, mapping %q present = %v (%v), want it present", volumeName, present, err)
+	}
 
-	// Close should fail since it's not open
+	if _, stderr, err := runCLI("close", volumeName); err != nil {
+		t.Fatalf("close: %v\n%s", err, stderr)
+	}
+	if _, present, err := runSuite.Remover.MappingIdentity(volumeName); err != nil || present {
+		t.Fatalf("after close, mapping %q present = %v (%v), want it gone", volumeName, present, err)
+	}
+
+	// The volume is closed now, so a second close is refused.
 	_, stderr, err := runCLI("close", volumeName)
 	if err == nil {
-		t.Log("Close correctly fails for non-opened volume")
-	} else if !strings.Contains(stderr, "Failed to lock") {
+		t.Fatal("closing a volume that is not open succeeded")
+	}
+	if !strings.Contains(stderr, "Failed to lock") {
 		t.Errorf("Expected 'Failed to lock' error, got: %s", stderr)
 	}
 }
