@@ -62,8 +62,10 @@ func (s *Suite) RunVolume(t *testing.T, base string) string {
 // ActivateRecorded is dmcrypt.Activate with the mapping in the run ledger
 // before it is created, so a run that dies at any point after leaves an entry a
 // later run's reaper can remove. A record failure refuses the activation. A live
-// mapping that does not carry its recorded identity is removed here, because the
-// reaper would leave it.
+// mapping that does not carry its recorded identity, or whose identity cannot be
+// read, is removed here, because the reaper might leave it. That removal is best
+// effort: its own error is dropped. The mapping is then returned together with
+// the error and must not be used.
 func (s *Suite) ActivateRecorded(ctx context.Context, v *luks2.Volume, key *luks2.Key, name string) (*dmcrypt.Mapping, error) {
 	var mapping *dmcrypt.Mapping
 	err := s.Ledger.ActivateRecordedAhead(s.Remover, v.Path(), name, func() error {
@@ -92,7 +94,8 @@ func LockVolume(name string) error {
 	return dmcrypt.Deactivate(context.Background(), name)
 }
 
-// MappingActive reports whether pkg/dmcrypt finds the mapping name.
+// MappingActive reports whether pkg/dmcrypt finds the mapping name. Any lookup
+// error counts as not active; use MappingConfirmedGone to prove absence.
 func MappingActive(name string) bool {
 	_, err := MappingPath(name)
 	return err == nil
@@ -107,7 +110,8 @@ func MappingPath(name string) (string, error) {
 	return m.Path(), nil
 }
 
-// WaitForMapping returns the path of the mapping name once it is active.
+// WaitForMapping returns the path of the mapping name once it is active. It
+// fails the test if that takes longer than mappingWait.
 func WaitForMapping(t *testing.T, name string) string {
 	t.Helper()
 	for deadline := time.Now().Add(mappingWait); time.Now().Before(deadline); time.Sleep(mappingPoll) {
@@ -126,7 +130,7 @@ func CloseVolume(t *testing.T, name string) {
 }
 
 // ReleaseMapping retries lock until dmsetup confirms the mapping name is gone,
-// and fails the test if it remains.
+// and marks the test failed if it remains after releaseTimeout.
 func ReleaseMapping(t *testing.T, name string, lock func() error) {
 	t.Helper()
 	var last error
