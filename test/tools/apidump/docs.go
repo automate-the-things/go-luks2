@@ -31,7 +31,8 @@ type FeatureDoc struct {
 }
 
 // DumpTree dumps every package directory under root (one holding a non-test
-// .go file), keyed by its path relative to root.
+// .go file), keyed by its path relative to root. One package that Dump refuses,
+// a package without an exported name included, fails the whole tree.
 func DumpTree(root string) (map[string][]Entry, error) {
 	out := map[string][]Entry{}
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error { // #nosec G703 -- a source tree the operator names on the command line

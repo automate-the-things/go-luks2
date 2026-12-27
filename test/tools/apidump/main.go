@@ -8,8 +8,12 @@
 //	apidump diff <baseline> <dir>             print what dir removed (-) and added (+) since baseline
 //	apidump check <baseline> <dispositions>   fail unless every baseline identifier has exactly one disposition
 //	apidump honor <baseline> <dispositions> <dir>        fail unless dir's API honors every disposition
-//	apidump documented <exceptions> <docs> <pkg-root>    fail unless every export under pkg-root is named in a feature doc
+//	apidump documented <exceptions> <docs> <pkg-root>    fail unless every export under pkg-root is named in a feature doc or excepted
 //	apidump surface <listing-dir> <pkg-root>             fail unless every package under pkg-root matches its listing exactly
+//
+// It exits 1 when a check fails, an input cannot be read or the command line is
+// wrong, and 0 otherwise. diff only prints: it exits 0 when it finds
+// differences.
 //
 // surface/ holds the current exported API of every pkg/ package, one listing
 // per package (luks2.tsv, wipe.tsv, ...): every exported name, its signature,
