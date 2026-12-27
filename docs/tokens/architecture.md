@@ -1,6 +1,6 @@
 # Tokens — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 A token is a JSON object in the header that records what opens a keyslot: a
@@ -84,8 +84,9 @@ and `fido2-assert` from libfido2 as external helpers, from absolute paths
 `Command`, must pass the trusted-executable checks every system tool does
 (`internal/command`'s `Open`): a regular executable file owned by root or the
 caller, not group- or world-writable, reached only through directories owned
-the same way or sticky and through symlinks owned the same way, each judged
-by the descriptor the walk opened rather than by name. One that fails is
+the same way and not group- or world-writable unless sticky, and through
+symlinks owned the same way, each judged by the descriptor the walk opened
+rather than by name. One that fails is
 refused with `ErrHelperFailed` and never run, and one that passes runs from
 that same descriptor, so a path swapped after the check cannot substitute
 another file. It runs
