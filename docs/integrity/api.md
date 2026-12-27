@@ -41,8 +41,8 @@ Volume key sizes that result, in bytes:
 
 `Activate` on an authenticated segment creates `<name>_dif` (dm-integrity)
 and then `<name>` (dm-crypt over it). `<name>_dif` must also pass
-`ValidateName`: a name within four bytes of `MaxNameLength` (127) is
-refused. `Deactivate` removes `<name>`, then `<name>_dif` when its UUID
+`ValidateName`: a name longer than 123 bytes (`MaxNameLength`, 127, less
+the four of `_dif`) is refused. `Deactivate` removes `<name>`, then `<name>_dif` when its UUID
 names the same volume.
 
 ## Errors
@@ -54,7 +54,7 @@ names the same volume.
 | `luks2.ErrInvalidArgument` | `KeySize` other than 0, 256 or 512; a label or subsystem too long |
 | `luks2.ErrInvalidHeader` | The dm-integrity superblock is damaged (bad magic, unknown version, a size past the segment) or records a tag or block size other than the segment's |
 | `dmcrypt.ErrActive` | `<name>_dif` is taken by another activation |
-| `dmcrypt.ErrStillLive` | `<name>_dif` could not be removed; the message names the `dmsetup remove` command |
+| `dmcrypt.ErrStillLive` | `Deactivate` could not remove `<name>_dif`; the message names the `dmsetup remove` command. Or a failed `Activate` or `Format` could not confirm that a device it created is gone; the message names `dmcrypt.Deactivate` or `dmsetup info` |
 
 `Format` refuses with `ErrUnsupported` or `ErrFIPSNotApproved` before the
 device is locked or written. A failure in the data-area pass leaves the header written;
