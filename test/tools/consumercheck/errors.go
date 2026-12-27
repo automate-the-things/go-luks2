@@ -49,6 +49,9 @@ func (e *StepError) Error() string {
 
 func (e *StepError) Unwrap() error { return e.Err }
 
+// indent prefixes every line of s with four spaces and adds no final newline:
+// a step's output ends its error message. The indent of test/tools/require-tool
+// differs on purpose; it ends its quote with a newline.
 func indent(s string) string {
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
