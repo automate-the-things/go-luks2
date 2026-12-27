@@ -32,30 +32,34 @@ func KeyslotIDsInScanOrder(keyslots map[string]*Keyslot) []string {
 		ids = append(ids, id)
 	}
 
-	slices.SortFunc(ids, func(a, b string) int {
-		na, errA := strconv.Atoi(a)
-		nb, errB := strconv.Atoi(b)
-		switch {
-		case errA == nil && errB == nil:
-			// Equal numbers break ties on the raw string, since SortFunc is not stable.
-			if c := cmp.Compare(na, nb); c != 0 {
-				return c
-			}
-			return cmp.Compare(a, b)
-		case errA == nil:
-			return -1
-		case errB == nil:
-			return 1
-		default:
-			return cmp.Compare(a, b)
-		}
-	})
+	slices.SortFunc(ids, compareIDs)
 
 	return ids
 }
 
-// dataSegmentIDs returns every segment id the header declares, sorted.
-func dataSegmentIDs(metadata *Metadata) []string {
+// compareIDs orders object ids: ascending numeric order, with ids that do not
+// parse as a number after those in lexical order.
+func compareIDs(a, b string) int {
+	na, errA := strconv.Atoi(a)
+	nb, errB := strconv.Atoi(b)
+	switch {
+	case errA == nil && errB == nil:
+		// Equal numbers break ties on the raw string, since SortFunc is not stable.
+		if c := cmp.Compare(na, nb); c != 0 {
+			return c
+		}
+	case errA == nil:
+		return -1
+	case errB == nil:
+		return 1
+	}
+	return cmp.Compare(a, b)
+}
+
+// DataSegmentIDs returns every segment id the header declares, sorted. A
+// volume's data is reachable only through a key some digest binds to each of
+// them.
+func DataSegmentIDs(metadata *Metadata) []string {
 	ids := make([]string, 0, len(metadata.Segments))
 	for id, segment := range metadata.Segments {
 		if segment != nil {
@@ -66,9 +70,8 @@ func dataSegmentIDs(metadata *Metadata) []string {
 	return ids
 }
 
-// digestCovers reports whether digest attests keyslotID. Private copy of
-// pkg/luks2/keyslotscreen.go's helper; see dataSegmentIDs.
-func digestCovers(digest *Digest, keyslotID string) bool {
+// DigestCovers reports whether digest attests keyslotID.
+func DigestCovers(digest *Digest, keyslotID string) bool {
 	return digest != nil && slices.Contains(digest.Keyslots, keyslotID)
 }
 
@@ -76,11 +79,11 @@ func digestCovers(digest *Digest, keyslotID string) bool {
 func keyslotDeclaredForAllSegments(metadata *Metadata, id string) bool {
 	var bound []string
 	for _, digest := range metadata.Digests {
-		if digestCovers(digest, id) {
+		if DigestCovers(digest, id) {
 			bound = append(bound, digest.Segments...)
 		}
 	}
-	for _, segment := range dataSegmentIDs(metadata) {
+	for _, segment := range DataSegmentIDs(metadata) {
 		if !slices.Contains(bound, segment) {
 			return false
 		}
@@ -92,7 +95,7 @@ func keyslotDeclaredForAllSegments(metadata *Metadata, id string) bool {
 // bind EVERY data segment -- the view the keyslot scan reasons about when
 // deciding whether a keyslot holds the whole-volume key.
 func VolumeKeyDigestsView(metadata *Metadata) *Metadata {
-	segments := dataSegmentIDs(metadata)
+	segments := DataSegmentIDs(metadata)
 	view := *metadata
 	view.Digests = make(map[string]*Digest, len(metadata.Digests))
 	for id, digest := range metadata.Digests {
