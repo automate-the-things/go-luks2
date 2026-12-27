@@ -19,11 +19,10 @@ import (
 
 // Remover is the seam between the reaper and the kernel.
 //
-// It exists for the same reason devicemapper.go's deviceMapper does: the
-// behavior that has to be right here -- removing exactly the recorded
-// resource, and refusing when the live one is not it -- cannot be exercised
-// against a real kernel outside a privileged container, and a decision that
-// only ever runs there is a decision nothing checks.
+// It exists because the behavior that has to be right here -- removing exactly
+// the recorded resource, and refusing when the live one is not it -- cannot be
+// exercised against a real kernel outside a privileged container, and a
+// decision that only ever runs there is a decision nothing checks.
 type Remover interface {
 	// MappingIdentity returns the dm UUID of the live mapping called name.
 	// It reports ok=false when no mapping by that name exists, which is the
@@ -98,6 +97,20 @@ type Report struct {
 	// ledger is kept and a later run retries. It is REPORTED, never fatal --
 	// see the exit-code policy in Reap.
 	Unremoved []ReapFailure
+}
+
+// add records what became of entry. It takes no notice of outcomeDirLeft: a
+// directory left behind also decides whether the ledger is kept, so reapLedger
+// handles that outcome itself.
+func (r *Report) add(res outcome, entry Entry) {
+	switch res {
+	case outcomeRemoved:
+		r.Removed = append(r.Removed, entry)
+	case outcomeAlreadyGone:
+		r.AlreadyGone = append(r.AlreadyGone, entry)
+	case outcomeNotOurs:
+		r.NotOurs = append(r.NotOurs, entry)
+	}
 }
 
 // Reap removes host state recorded by previous runs of this suite.
@@ -202,18 +215,13 @@ func reapLedger(sd *trustedDir, name string, rm Remover, w io.Writer, report *Re
 			clean = false
 			continue
 		}
-		switch res {
-		case outcomeRemoved:
-			report.Removed = append(report.Removed, entry)
-		case outcomeAlreadyGone:
-			report.AlreadyGone = append(report.AlreadyGone, entry)
-		case outcomeNotOurs:
-			report.NotOurs = append(report.NotOurs, entry)
-		case outcomeDirLeft:
+		if res == outcomeDirLeft {
 			// Not a failure -- but the ledger stays, so a later run retries.
 			report.DirsLeft = append(report.DirsLeft, entry)
 			clean = false
+			continue
 		}
+		report.add(res, entry)
 	}
 
 	if !clean {
@@ -246,7 +254,7 @@ func reapLedger(sd *trustedDir, name string, rm Remover, w io.Writer, report *Re
 // present, and only a ledger with nothing left outstanding may be discarded.
 //
 // There is no liveness check here, and there must not be: the caller IS the
-// owner and holds the lock, so TryLock would refuse its own ledger.
+// owner and holds the lock, so tryLockIn would refuse its own ledger.
 func ReapOwn(ledger *Ledger, rm Remover, w io.Writer) (Report, error) {
 	var report Report
 
@@ -267,14 +275,7 @@ func ReapOwn(ledger *Ledger, rm Remover, w io.Writer) (Report, error) {
 			failures = append(failures, ReapFailure{Entry: entry, Err: err})
 			continue
 		}
-		switch out {
-		case outcomeRemoved:
-			report.Removed = append(report.Removed, entry)
-		case outcomeAlreadyGone:
-			report.AlreadyGone = append(report.AlreadyGone, entry)
-		case outcomeNotOurs:
-			report.NotOurs = append(report.NotOurs, entry)
-		}
+		report.add(out, entry)
 	}
 
 	if len(report.Removed) > 0 {

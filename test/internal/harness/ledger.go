@@ -149,7 +149,7 @@ type Entry struct {
 // and nothing stops two of them creating a mapping at once.
 //
 // A ledger holds an exclusive advisory LOCK on its own file for the whole life
-// of the run, and that lock is what makes a later reap safe. See TryLock.
+// of the run, and that lock is what makes a later reap safe. See tryLockIn.
 type Ledger struct {
 	mu    sync.Mutex
 	f     *os.File
@@ -193,7 +193,9 @@ func OpenLedger(dir, runID string) (*Ledger, error) {
 	return &Ledger{f: f, path: path, name: name, runID: runID, dir: sd}, nil
 }
 
-// TryLock reports whether the run that owns the ledger at path is GONE.
+// tryLockIn reports whether the run that owns the ledger called name is GONE.
+// name is inside the validated state directory and is opened through its
+// handle.
 //
 // It is the answer to the one question a reaper must get right, and the reason
 // it is asked this way rather than any other: on a shared runner several jobs
@@ -211,16 +213,6 @@ func OpenLedger(dir, runID string) (*Ledger, error) {
 // FAILING TO CLEAN IS RECOVERABLE. Removing a live job's device is not: it
 // fails a different run, in a way that reads as a flaky test, on a host that
 // looks clean. Every uncertain case therefore resolves to "leave it".
-func TryLock(path string) (locked bool, release func(), err error) {
-	f, err := os.OpenFile(path, os.O_RDONLY, 0) // #nosec G304 -- path comes from a directory listing of the configured state dir
-	if err != nil {
-		return false, nil, err
-	}
-	return tryLockFile(f)
-}
-
-// tryLockIn is TryLock for a ledger named inside the validated state directory,
-// opened through its handle.
 func tryLockIn(d *trustedDir, name string) (locked bool, release func(), err error) {
 	f, err := d.root.OpenFile(name, os.O_RDONLY, 0)
 	if err != nil {
