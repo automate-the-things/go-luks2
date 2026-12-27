@@ -1,6 +1,6 @@
 # cryptsetup interop — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3 and cryptsetup 2.7.5
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against da60691e and cryptsetup 2.7.5
 > Conflicts with this document are defects. Fix them here first.
 
 go-luks2 does not define its own on-disk format: the format is cryptsetup's,
@@ -51,8 +51,8 @@ incompatible header acceptable.
 The [interop matrix](engineering.md#the-interop-matrix) is measured against cryptsetup 2.7.5 and the Linux kernel in
 the integration container ([test strategy](engineering.md#test-strategy)).
 The cryptsetup/systemd two-way tests (`compatmatrix`, `fipsimport`,
-`headercopies`, `keyslotparams`, `luks114`, `reencrypt`, `sha1af`) live in
-`test/integration/interop/`: cryptsetup and
+`headercopies`, `keyslotparams`, `luks114`, `reencrypt`, `reencrypt_finish`,
+`sha1af`) live in `test/integration/interop/`: cryptsetup and
 systemd are the real peer, so these tests drive the real binaries in both
 directions. `zeropassfailure`, which drives no cryptsetup, lives there too.
 Four white-box integration files stay in `pkg/luks2` instead,
@@ -63,7 +63,8 @@ under `//go:build integration`: `canonicalconformance_integration_test.go`,
 needs a seam the public API must never expose:
 
 - `cryptoRand`, `newUUID` and `digestIterationsFor` (determinism: a
-  byte-for-byte comparison against a cryptsetup-written golden image);
+  byte-for-byte comparison against a container cryptsetup writes in the same
+  test);
 - `calibratedCountFloor` (a cheap KDF cost, so a real-cryptsetup lock test
   runs in budget);
 - `lockHeld` (a lock already held, to drive the wait);
