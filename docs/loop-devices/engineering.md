@@ -154,7 +154,8 @@ any other failure means the state could not be read.
   `find_test.go`, `loop_test.go`, `state_test.go`).
 - **Integration** (`test/integration/loop`, root, real loop devices): attach,
   find (including through a symlink), detach, several devices at once,
-  cleanup, and a deferred release against an immediate one. It runs in the
+  concurrent attaches, cleanup, a deferred release against an immediate one, and
+  the refusal to detach a reassigned device. It runs in the
   devcontainer under `make coverage-combined`, which `make integration-test`
   reaches; the container needs `/dev/loop-control` and the loop
   device-cgroup rule ([volumes/engineering.md](../volumes/engineering.md)).
