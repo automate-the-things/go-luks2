@@ -23,8 +23,8 @@ import (
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
-// patternsOf returns passes copies of p, the shape wipe.Params.Patterns
-// wants for what WipeOptions{Passes, Random} used to spell.
+// patternsOf returns a wipe.Params.Patterns value of the given number of
+// passes: all wipe.Random if random is set, all wipe.Zeros otherwise.
 func patternsOf(passes int, random bool) []wipe.Pattern {
 	p := wipe.Zeros
 	if random {
@@ -147,8 +147,8 @@ func TestWipeKeyslot(t *testing.T) {
 	defer os.Remove(tmpfile)
 	formatTmp(t, tmpfile, 50*1024*1024)
 
-	// WipeKeyslot must refuse to destroy a volume's only keyslot, the way
-	// RemoveKeyslot refuses to remove the last one with ErrLastKeyslot.
+	// harness.WipeKeyslot calls (*luks2.Volume).RemoveKeyslot, which must refuse
+	// to remove a volume's last keyslot with ErrLastKeyslot.
 	if err := harness.WipeKeyslot(tmpfile, 0); err == nil {
 		t.Fatal("WipeKeyslot destroyed the only keyslot that can open this volume, and reported success")
 	} else if !errors.Is(err, luks2.ErrLastKeyslot) {
