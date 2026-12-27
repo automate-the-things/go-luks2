@@ -73,8 +73,8 @@ type listing struct {
 // clock a release's age is measured against.
 type host struct {
 	readFile func(name string) ([]byte, error)
-	// list answers `go list -m -json module@query`; query is "latest" or a
-	// tag.
+	// list answers `go list -m -json module@query`; query is a tag or
+	// "latest", which also asks for every tagged version (-versions).
 	list func(module, query string) (listing, error)
 	now  func() time.Time
 }
@@ -205,8 +205,9 @@ func systemHost() host {
 type runner func(dir string, env []string, args ...string) ([]byte, error)
 
 func runCommand(dir string, env []string, args ...string) ([]byte, error) {
-	// The only variable argument is a module path read from this
-	// repository's own go.mod, not untrusted input.
+	// The only variable argument is module@query: a path read from this
+	// repository's own go.mod, and "latest" or a tag of that module that
+	// parsed as a version. No shell reads it.
 	cmd := exec.Command("go", args...) // #nosec G204 -- module path from this repository's go.mod
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
