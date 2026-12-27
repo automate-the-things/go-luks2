@@ -20,7 +20,9 @@ const (
 	// fourth random pass, then the three again.
 	DoD7Pass
 
-	// NIST is NIST SP 800-88 Rev 1's single pass of random data.
+	// NIST is a single pass of random data, for the overwrite NIST SP
+	// 800-88 Rev 1 describes. The last pass is not verified unless
+	// Params.Verify is VerifyAlways.
 	NIST
 )
 
@@ -40,7 +42,8 @@ func (s Standard) String() string {
 	}
 }
 
-// Patterns returns the pass sequence s names, or nil for NoStandard.
+// Patterns returns the pass sequence s names, or nil for NoStandard
+// and for a value this package does not know.
 func (s Standard) Patterns() []Pattern {
 	switch s {
 	case NIST:

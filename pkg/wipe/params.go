@@ -38,7 +38,8 @@ type Params struct {
 
 	// Discard issues TRIM/DISCARD for the whole device once every pass (and
 	// any verification) has completed. Best effort: a device that does not
-	// support it has already been overwritten.
+	// support it has already been overwritten, and Sanitize does not report
+	// the failure.
 	Discard bool
 
 	// Progress, if not nil, is called after every chunk a pass or a
@@ -56,7 +57,9 @@ type Progress struct {
 
 	// Written is how many bytes a pass has written, or a verification has
 	// read, so far: it is reported after each chunk, in (0, Total], and
-	// equals Total at the end of the pass or the verification.
+	// equals Total at the end of the pass or the verification. Verifying a
+	// loop device reads the device and then what backs it, and Written
+	// starts again for each of them.
 	Written, Total int64
 
 	// Pattern is the current pass's pattern.
