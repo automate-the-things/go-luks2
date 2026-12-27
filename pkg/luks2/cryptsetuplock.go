@@ -4,5 +4,7 @@
 
 package luks2
 
+import "github.com/jeremyhahn/go-luks2/internal/device"
+
 // cryptsetupLockDir is cryptsetup's default locking directory; a variable only for tests.
-var cryptsetupLockDir = "/run/cryptsetup"
+var cryptsetupLockDir = device.DefaultCryptsetupLockDir
