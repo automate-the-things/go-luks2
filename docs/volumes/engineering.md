@@ -804,6 +804,10 @@ zone still holds the old ciphertext; cryptsetup
 journal and none resilience, and a fresh checksum run is refused with the
 volume unchanged; and a finished rotation with a cipher change and two rebound
 keyslots opens in cryptsetup under both passphrases.
+`test/integration/dmcrypt/reencrypt_online_test.go` kills a rotation of a
+mounted volume under write load, started by each tool, drops its mappings as a
+power cut would, lets the other tool finish it on the inactive volume and
+checks the files synced before through a fresh mapping by each tool.
 
 ### Data path
 

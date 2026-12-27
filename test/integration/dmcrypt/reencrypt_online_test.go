@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -277,11 +278,9 @@ func unmount(t *testing.T, dir string) {
 	}
 }
 
-// verifyUnderNewKey maps the rotated volume afresh from its header and the
-// passphrase through cryptsetup, checks the filesystem and every file.
-func verifyUnderNewKey(t *testing.T, loopDev string, hashes map[string][sha256.Size]byte) {
+// activateCryptsetup maps the volume on loopDev as name through cryptsetup.
+func activateCryptsetup(t *testing.T, loopDev, name string) {
 	t.Helper()
-	name := runVolume(t, "online-verify")
 	// cryptsetup creates this mapping, so it is recorded in the run ledger
 	// before the open: a run killed while it is mapped leaves it to the reaper.
 	if err := runSuite.Ledger.ActivateRecordedAhead(runSuite.Remover, loopDev, name, func() error {
@@ -292,8 +291,16 @@ func verifyUnderNewKey(t *testing.T, loopDev string, hashes map[string][sha256.S
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("mapping the rotated volume through cryptsetup: %v", err)
+		t.Fatalf("mapping the volume through cryptsetup: %v", err)
 	}
+}
+
+// verifyUnderNewKey maps the rotated volume afresh from its header and the
+// passphrase through cryptsetup, checks the filesystem and every file.
+func verifyUnderNewKey(t *testing.T, loopDev string, hashes map[string][sha256.Size]byte) {
+	t.Helper()
+	name := runVolume(t, "online-verify")
+	activateCryptsetup(t, loopDev, name)
 	defer releaseVolume(t, name)
 	path := "/dev/mapper/" + name
 	if err := harness.CheckFilesystem(path, harness.FilesystemExt4, false); err != nil {
@@ -309,9 +316,15 @@ func verifyUnderNewKey(t *testing.T, loopDev string, hashes map[string][sha256.S
 // and mounts it; it returns the loop device, mapping name and mount point.
 func newOnlineVolume(t *testing.T, base string) (string, string, string) {
 	t.Helper()
+	return newOnlineVolumeBy(t, base, activateLibrary)
+}
+
+// newOnlineVolumeBy is newOnlineVolume with the mapping made by activate.
+func newOnlineVolumeBy(t *testing.T, base string, activate func(t *testing.T, device, name string)) (string, string, string) {
+	t.Helper()
 	loopDev := libraryVolumeLoop(t, base+".img")
 	name := runVolume(t, base)
-	activateLibrary(t, loopDev, name)
+	activate(t, loopDev, name)
 	t.Cleanup(func() { releaseVolume(t, name) })
 	if err := harness.MakeFilesystem(name, "ext4", "online"); err != nil {
 		t.Fatalf("mkfs: %v", err)
@@ -427,19 +440,10 @@ func TestOnlineReencryptUnderLoad(t *testing.T) {
 	verifyUnderNewKey(t, loopDev, hashes)
 }
 
-// TestOnlineReencryptCrashResume kills the rotating process mid-run, leaving
-// the mapping as the crash left it (possibly suspended), then resumes the
-// rotation online over the still-active mapping: no data is lost, and
-// cryptsetup opens the volume under the new key.
-func TestOnlineReencryptCrashResume(t *testing.T) {
-	requireRoot(t)
-	requireCryptsetupDeclared(t)
-	loopDev, name, dir := newOnlineVolume(t, "online-crash")
-
-	w := startFileWriter(t, dir, "f")
-	w.waitFor(t, 16)
-	before := w.finish(t)
-
+// killRotatingChild starts this library's rotation of the volume mapped as
+// name in another process and kills that after its first committed hot zone.
+func killRotatingChild(t *testing.T, loopDev, name string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0]) // #nosec G204 -- this test binary, re-executed
@@ -487,6 +491,25 @@ func TestOnlineReencryptCrashResume(t *testing.T) {
 	if len(metadata.Segments) < 2 {
 		t.Fatalf("the killed rotation left %d segment(s); it was not mid-run", len(metadata.Segments))
 	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatal("the child ran into its timeout")
+	}
+}
+
+// TestOnlineReencryptCrashResume kills the rotating process mid-run, leaving
+// the mapping as the crash left it (possibly suspended), then resumes the
+// rotation online over the still-active mapping: no data is lost, and
+// cryptsetup opens the volume under the new key.
+func TestOnlineReencryptCrashResume(t *testing.T) {
+	requireRoot(t)
+	requireCryptsetupDeclared(t)
+	loopDev, name, dir := newOnlineVolume(t, "online-crash")
+
+	w := startFileWriter(t, dir, "f")
+	w.waitFor(t, 16)
+	before := w.finish(t)
+
+	killRotatingChild(t, loopDev, name)
 
 	pass, err := enclave.NewMemoryCopy([]byte(canonicalPassphrase))
 	if err != nil {
@@ -516,7 +539,232 @@ func TestOnlineReencryptCrashResume(t *testing.T) {
 	checkFiles(t, dir, before)
 	closeOnline(t, name, dir)
 	verifyUnderNewKey(t, loopDev, before)
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		t.Fatal("the child ran into its timeout")
+}
+
+// killCryptsetupRotation starts cryptsetup's online rotation of the volume
+// mapped as name and kills it once its header records rewritten data. helpers
+// are the mappings cryptsetup stacks under name; each is recorded in the run
+// ledger as soon as it is seen.
+func killCryptsetupRotation(t *testing.T, loopDev, name, resilience string, helpers []string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	// Small hot zones make the run long enough to be killed in the middle.
+	cmd := exec.CommandContext(ctx, "cryptsetup", "reencrypt", "--batch-mode", "--active-name", name, // #nosec G204 -- test device and run-scoped name
+		"--resilience", resilience, "--hotzone-size", "64k", "--sector-size", "512",
+		"--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "210000", loopDev)
+	cmd.Stdin = strings.NewReader(canonicalPassphrase)
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting cryptsetup reencrypt: %v", err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		_ = cmd.Wait()
+	}()
+	kill := func() {
+		_ = cmd.Process.Kill()
+		<-exited
+	}
+	recorded := map[string]bool{}
+	for !rotationMidRun(loopDev) {
+		recordHelpers(t, helpers, recorded, kill)
+		select {
+		case <-exited:
+			t.Fatalf("cryptsetup ended before it could be killed:\n%s", out.String())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	kill()
+	recordHelpers(t, helpers, recorded, kill)
+	if !rotationMidRun(loopDev) {
+		t.Fatalf("the killed cryptsetup was not mid-run; the test would measure nothing\n%s", out.String())
+	}
+}
+
+// recordHelpers records each live mapping of names not in recorded yet,
+// ending the run that makes them if that fails.
+func recordHelpers(t *testing.T, names []string, recorded map[string]bool, kill func()) {
+	t.Helper()
+	for _, name := range names {
+		if recorded[name] {
+			continue
+		}
+		uuid, present, err := runSuite.Remover.MappingIdentity(name)
+		if err == nil && present {
+			err = runSuite.Ledger.Record(harness.KindMapping, name, uuid)
+			recorded[name] = true
+		}
+		if err != nil {
+			kill()
+			t.Fatalf("recording the mapping %s: %v", name, err)
+		}
+	}
+}
+
+// rotationMidRun reports whether the header on loopDev records a rotation
+// with some data rewritten and some not. A header that cannot be read, as
+// while its owner rewrites it, reports false.
+func rotationMidRun(loopDev string) bool {
+	_, m, err := harness.ReadCurrentHeader(loopDev)
+	if err != nil {
+		return false
+	}
+	st, in, err := m.ReencryptState()
+	if err != nil || !in {
+		return false
+	}
+	p, err := st.Progress(m)
+	return err == nil && p.Done.Length > 0 && !p.Complete
+}
+
+// cutPower drops the mappings names, lowest first, and the filesystem on dir
+// as a power loss would: every write not yet on the loop device fails, and
+// the filesystem gets no clean unmount. names that do not exist are skipped.
+func cutPower(t *testing.T, dir string, writer *fileWriter, names ...string) {
+	t.Helper()
+	present := func(name string) bool {
+		_, ok, err := runSuite.Remover.MappingIdentity(name)
+		if err != nil {
+			t.Errorf("looking up the mapping %s: %v", name, err)
+		}
+		return ok
+	}
+	for _, name := range names {
+		if !present(name) {
+			continue
+		}
+		// A suspended mapping holds its writes back, and an unmount would
+		// wait for them: the error table fails them instead.
+		if out, err := exec.Command("dmsetup", "wipe_table", "--force", "--noflush", "--nolockfs", name).CombinedOutput(); err != nil { // #nosec G204 -- run-scoped name
+			t.Errorf("dmsetup wipe_table %s: %v\n%s", name, err, out)
+		}
+	}
+	writer.halt()
+	select {
+	case <-writer.done:
+	case <-time.After(2 * time.Minute):
+		t.Fatal("the file writer did not stop: I/O on the mapping is stuck")
+	}
+	unmountAtCleanup(t, dir)
+	for i := len(names) - 1; i >= 0; i-- {
+		if !present(names[i]) {
+			continue
+		}
+		var err error
+		for range 50 {
+			if err = runSuite.Remover.RemoveMapping(names[i]); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err != nil {
+			t.Errorf("removing the mapping %s: %v", names[i], err)
+		}
+	}
+}
+
+// verifyAfterCrash maps the rotated volume afresh through each tool and
+// checks every file. The first mount replays the journal of the filesystem
+// the crash cut off, so the filesystem is checked after it.
+func verifyAfterCrash(t *testing.T, loopDev string, hashes map[string][sha256.Size]byte) {
+	t.Helper()
+	for tool, activate := range map[string]func(*testing.T, string, string){
+		"cryptsetup": activateCryptsetup, "library": activateLibrary,
+	} {
+		func() {
+			name := runVolume(t, "cross-verify-"+tool)
+			activate(t, loopDev, name)
+			defer releaseVolume(t, name)
+			path := "/dev/mapper/" + name
+			dir := t.TempDir()
+			mountMapping(t, path, dir)
+			defer unmountAtCleanup(t, dir)
+			checkFiles(t, dir, hashes)
+			unmount(t, dir)
+			if err := harness.CheckFilesystem(path, harness.FilesystemExt4, false); err != nil {
+				t.Fatalf("fsck through %s after the rotation: %v", tool, err)
+			}
+		}()
+	}
+}
+
+// requireRotated fails unless the header on loopDev is out of reencryption.
+func requireRotated(t *testing.T, loopDev, who string) {
+	t.Helper()
+	_, m, err := harness.ReadCurrentHeader(loopDev)
+	if err != nil {
+		t.Fatalf("ReadCurrentHeader: %v", err)
+	}
+	if _, in, err := m.ReencryptState(); err != nil || in {
+		t.Fatalf("%s left the volume in reencryption (%v)", who, err)
+	}
+}
+
+// TestOnlineReencryptCrashFinishedByCryptsetup: this library's rotation of a
+// mounted volume under load is killed and the power cut; cryptsetup finishes
+// it, and every file synced before the rotation is intact.
+func TestOnlineReencryptCrashFinishedByCryptsetup(t *testing.T) {
+	requireRoot(t)
+	requireCryptsetupDeclared(t)
+	loopDev, name, dir := newOnlineVolume(t, "cross-ours")
+	w := startFileWriter(t, dir, "f")
+	w.waitFor(t, writerFiles)
+	before := w.finish(t)
+
+	load := startFileWriter(t, dir, "load-f")
+	load.waitFor(t, 1)
+	t.Cleanup(func() { cutPower(t, dir, load, name) })
+	killRotatingChild(t, loopDev, name)
+	cutPower(t, dir, load, name)
+
+	cryptsetupRun(t, canonicalPassphrase, "reencrypt", "--resume-only", "--batch-mode", loopDev)
+	requireRotated(t, loopDev, "cryptsetup")
+	verifyAfterCrash(t, loopDev, before)
+}
+
+// TestOnlineReencryptCryptsetupCrashFinishedHere: cryptsetup's rotation of a
+// mounted volume under load is killed and the power cut; this library
+// finishes it, and every file synced before the rotation is intact.
+func TestOnlineReencryptCryptsetupCrashFinishedHere(t *testing.T) {
+	requireRoot(t)
+	requireCryptsetupDeclared(t)
+	for _, resilience := range []string{luks2.ReencryptResilienceChecksum, luks2.ReencryptResilienceJournal} {
+		t.Run(resilience, func(t *testing.T) {
+			loopDev, name, dir := newOnlineVolumeBy(t, "cross-cs-"+resilience, activateCryptsetup)
+			w := startFileWriter(t, dir, "f")
+			w.waitFor(t, writerFiles)
+			before := w.finish(t)
+
+			load := startFileWriter(t, dir, "load-f")
+			load.waitFor(t, 1)
+			// cryptsetup stacks these under name for the time of its run.
+			helpers := []string{name + "-hotzone-forward", name + "-overlay"}
+			stack := append(slices.Clone(helpers), name)
+			t.Cleanup(func() { cutPower(t, dir, load, stack...) })
+			killCryptsetupRotation(t, loopDev, name, resilience, helpers)
+			cutPower(t, dir, load, stack...)
+
+			v, err := luks2.Open(context.Background(), loopDev)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer func() { _ = v.Close() }()
+			pass, err := enclave.NewMemoryCopy([]byte(canonicalPassphrase))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = pass.Destroy() }()
+			nk, err := v.ResumeReencrypt(context.Background(), pass, luks2.ReencryptParams{})
+			if err != nil {
+				t.Fatalf("ResumeReencrypt of cryptsetup's run: %v", err)
+			}
+			nk.Destroy()
+			_ = v.Close()
+			requireRotated(t, loopDev, "this library")
+			verifyAfterCrash(t, loopDev, before)
+		})
 	}
 }
