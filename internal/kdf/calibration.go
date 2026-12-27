@@ -33,8 +33,9 @@ const (
 	DigestCalibrationKeyLen = 64
 )
 
-// PBKDF2RecommendedIterations are OWASP's current PBKDF2-HMAC recommended
-// counts at a 2-second budget, keyed by lowercase hash name.
+// PBKDF2RecommendedIterations are the PBKDF2-HMAC counts OWASP recommends,
+// keyed by lowercase hash name. OWASP ties them to no time budget; this module
+// takes them as the floor at PBKDF2ReferenceTargetMs.
 var PBKDF2RecommendedIterations = map[string]int{
 	"sha1":   1_300_000,
 	"sha256": 600_000,
@@ -60,7 +61,9 @@ func WallClockPBKDF2(hashFunc func() hash.Hash, iterations, keySize int) (time.D
 }
 
 // Calibrate estimates the PBKDF2 iteration count for hashAlgo that costs
-// targetMs on this hardware, timed by WallClockPBKDF2.
+// targetMs on this hardware, timed by WallClockPBKDF2. A target out of range,
+// or a clock that shows no elapsed time, is a *CalibrationError; an ended ctx is
+// returned as ctx's own error.
 func (d Deriver) Calibrate(ctx context.Context, hashAlgo string, keySize, targetMs int) (int, error) {
 	return d.CalibrateWithTimer(ctx, hashAlgo, keySize, targetMs, WallClockPBKDF2)
 }

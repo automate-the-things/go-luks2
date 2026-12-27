@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Sentinels. Re-exported by value from pkg/luks2 (errors.md §4): they carry
+// Sentinels. pkg/luks2 reports them to callers: they carry
 // the module-wide "luks2: " prefix, which the calling package's errs.Error
 // drops when its own message already names the package.
 var (
@@ -22,8 +22,8 @@ var (
 	ErrCalibrationImmeasurable  = errors.New("luks2: no probe ran long enough to be timed; the clock is not advancing")
 )
 
-// CalibrationError reports why CalibratePBKDF2 could not produce an
-// iteration count.
+// CalibrationError reports why CalibratePBKDF2 or Deriver.SHA1Iterations could
+// not produce an iteration count. SHA1Iterations sets only Hash and Err.
 type CalibrationError struct {
 	// Hash is the hash algorithm the calibration was for, as the caller
 	// spelled it.
@@ -33,7 +33,8 @@ type CalibrationError struct {
 	TargetMs int
 
 	// Probe is the largest iteration count that was actually run, or 0 when
-	// the request was rejected before any probe ran.
+	// the request was rejected before any probe ran or came from
+	// SHA1Iterations.
 	Probe int
 
 	// Elapsed is how long that probe took. It is the value that was too small

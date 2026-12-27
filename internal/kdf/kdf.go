@@ -38,8 +38,8 @@ import (
 // fields left as the optional pointers the JSON gives them as.
 type Params struct {
 	// Type is the on-disk KDF type string ("pbkdf2", "argon2i", "argon2id",
-	// ...), exactly as stored. Callers that dispatch on it normalize their own
-	// copy; this field is never mutated.
+	// ...), exactly as stored. DerivePlain matches it exactly; ValidateCost and
+	// DerivationWork ignore case and surrounding space. It is never mutated.
 	Type string
 
 	// Hash is the PBKDF2 hash algorithm name, as stored. Unused for argon2.
@@ -63,9 +63,10 @@ type Deriver struct {
 }
 
 // Derive runs the KDF named by p against passphrase and adopts the result
-// into an enclave. custody.Adopt wipes the intermediate key on every path, so
-// there is no window in which the derived key outlives this call in the
-// clear.
+// into an enclave, which the caller owns and releases. Custody.Adopt wipes the
+// intermediate key on every path, so the slice the KDF returned does not
+// outlive this call in the clear. It fails as DerivePlain does, or with
+// secret.ErrProtectedMemory when the enclave is refused.
 func (d Deriver) Derive(ctx context.Context, passphrase []byte, p Params, keySize int) (enclave.ByteAccess, error) {
 	key, err := d.DerivePlain(ctx, passphrase, p, keySize)
 	if err != nil {
@@ -75,8 +76,9 @@ func (d Deriver) Derive(ctx context.Context, passphrase []byte, p Params, keySiz
 }
 
 // DeriveFromSecret runs Derive with passphrase material borrowed from an
-// enclave, for the two callers whose "passphrase" is the volume master key
-// (digest verification and digest creation).
+// enclave, for the two callers whose "passphrase" is digested rather than
+// typed: digest verification and digest creation. That is the volume master
+// key, or reencryption's verification data.
 func (d Deriver) DeriveFromSecret(ctx context.Context, material enclave.ByteAccess, p Params, keySize int) (enclave.ByteAccess, error) {
 	var derived enclave.ByteAccess
 	err := secret.Borrow("derive from secret", material, func(b []byte) error {
@@ -93,6 +95,13 @@ func (d Deriver) DeriveFromSecret(ctx context.Context, material enclave.ByteAcce
 // DerivePlain runs the KDF named by p against passphrase and returns the raw
 // derived bytes, before any enclave custody. Most callers want Derive;
 // DerivePlain exists for the callers that compare or test the bytes directly.
+// The caller wipes the returned slice.
+//
+// A bad key length, salt or cost is errs.ErrInvalidArgument, an unknown KDF
+// type ErrUnsupportedKDF, an unknown PBKDF2 hash errs.ErrUnsupportedHash, and
+// an algorithm FIPS mode refuses fips.ErrNotApproved. An ended ctx is returned
+// as ctx's own error. The cost ceilings are ValidateCost's to check, not this
+// function's.
 func (d Deriver) DerivePlain(ctx context.Context, passphrase []byte, p Params, keySize int) ([]byte, error) {
 	// A panic guard for a non-positive key length, not a policy ceiling.
 	if keySize <= 0 {
@@ -250,9 +259,9 @@ func PBKDF2Hash(hashAlgo string) (crypto.Hash, error) {
 //
 // PBKDF2-HMAC-SHA1 is needed to open LUKS headers written by cryptsetup
 // releases that defaulted to SHA-1, but the Go Cryptographic Module permits
-// PBKDF2 only with SHA-2/SHA-3 and panics on SHA-1 under GODEBUG=fips140=only.
-// Refuse it here so a FIPS build reports a typed error instead of crashing,
-// and so the call never reaches the module. See docs/fips/architecture.md.
+// PBKDF2 only with SHA-2/SHA-3 and returns an error for SHA-1 under
+// GODEBUG=fips140=only. Refuse it here so every FIPS mode reports the same
+// typed error, and so the call never reaches the module. See docs/fips/architecture.md.
 func PBKDF2HashFunc(mode fips.Mode, hashAlgo string) (func() hash.Hash, error) {
 	h, err := PBKDF2Hash(hashAlgo)
 	if err != nil {
