@@ -539,8 +539,7 @@ func (p FormatParams) toFormatOptions(device string, fipsMode fips.Mode) (opts, 
 	return opts, kdfOpts
 }
 
-// Format creates a new LUKS2 container on v's device,
-// writing exactly what the package-level Format writes, through v's own
+// Format creates a new LUKS2 container on v's device, through v's own
 // pinned descriptor and exclusive lock rather than reopening the path a
 // second time. pass is the caller's enclave and stays the caller's: it is
 // only ever borrowed, for the passphrase derivation.
