@@ -27,7 +27,8 @@ const (
 	// container formatted for mutation (never byte-compared) can carry.
 	CheapIterations = 210_000
 
-	// anyKeyslot makes unlockKeyslot try every keyslot.
+	// anyKeyslot makes unlockKeyslot try every keyslot except those with
+	// PriorityIgnore.
 	anyKeyslot = -1
 )
 
@@ -209,8 +210,8 @@ func AddKeyFast(path, existing, newPassphrase string) error {
 }
 
 // KeyslotParams converts opts, resolving only the spellings the fixtures pass.
-// Priority is always PriorityNormal: KeyslotParams's zero value is
-// PriorityIgnore, and no caller expects a silently ignored slot.
+// Priority is always PriorityNormal, which is also what the zero value,
+// PriorityDefault, gives a new keyslot.
 func KeyslotParams(opts *AddKeyOptions) luks2.KeyslotParams {
 	if opts == nil {
 		return luks2.KeyslotParams{Priority: luks2.PriorityNormal}
