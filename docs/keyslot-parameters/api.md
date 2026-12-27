@@ -1,6 +1,6 @@
 # Keyslot parameters — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ## Keyslot-area cipher
@@ -61,8 +61,10 @@ The CLI flags are in [cli.md](cli.md).
 digest, PBKDF2 at a hash other than SHA-256, SHA-384 or SHA-512, or a salt
 under 128 bits or a digest value under 112 bits) as PBKDF2
 at `MigrateParams.KDF`'s hash, and gives the new PBKDF2 keyslot the same
-hash. An approved digest is left as it is. `Migration.MigratedDigests` lists
-the digests it rewrote. A `MigrateParams.KDF` that names Argon2 is refused
+hash. An approved digest is left as it is. A digest that is not approved and
+does not match the volume key stops the migration with `ErrFIPSMigration`
+before anything is written. `Migration.MigratedDigests` lists the digests it
+rewrote. A `MigrateParams.KDF` that names Argon2 is refused
 with `ErrFIPSNotApproved` before anything is written.
 
 ```go
