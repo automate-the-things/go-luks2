@@ -186,7 +186,7 @@ a volume must be imported, or opened by a non-FIPS process.
 
 No partial acceptance: a keyslot or digest the policy does not approve
 is never silently accepted in FIPS mode, only refused with a typed error
-naming `MigrateToFIPS`. No build-tag-gated FIPS behaviour — the check is a
+naming `MigrateToFIPS`. No build-tag-gated FIPS behavior — the check is a
 runtime probe so it covers every deployment.
 
 ## References
