@@ -45,7 +45,8 @@ func createPathKind(path string) (pathKind, error) {
 	return pathOther, nil
 }
 
-// claimDevice opens path read-only and exclusively and names the first LUKS, filesystem or partition signature; the claim holds until release.
+// claimDevice opens path read-only and exclusively and names the first known signature on it, or ""; the claim holds until release.
+// A device something else holds is luks2.ErrDeviceInUse. On an error there is nothing to release.
 func claimDevice(path string) (string, func(), error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_EXCL|unix.O_CLOEXEC, 0) // #nosec G304 -- the operator's own device argument
 	if errors.Is(err, unix.EBUSY) {
@@ -70,7 +71,8 @@ type signature struct {
 }
 
 // knownSignatures are what create refuses to format over without --force:
-// a LUKS header, a filesystem, a RAID or LVM member, a partition table.
+// a LUKS header, a filesystem, swap space, a BitLocker volume, a RAID, LVM or
+// ZFS member, a partition table.
 // The offsets and magics are those blkid's probes use.
 var knownSignatures = []signature{
 	{"a LUKS header", 0, []byte("LUKS\xba\xbe")},
@@ -128,6 +130,7 @@ func findSignature(r io.ReaderAt) (string, error) {
 }
 
 // removeCreatedFile renames path aside atomically, unlinks it only if it is the held file, and otherwise renames it back with RENAME_NOREPLACE.
+// A file put back is reported as os.ErrNotExist: the file this run created is no longer at path.
 func removeCreatedFile(path string, created *os.File) error {
 	aside := path + ".luks2-cleanup-" + strconv.Itoa(os.Getpid())
 	if err := unix.Renameat2(unix.AT_FDCWD, path, unix.AT_FDCWD, aside, unix.RENAME_NOREPLACE); err != nil {
