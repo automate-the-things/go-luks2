@@ -176,7 +176,7 @@ func attach(ctx context.Context, file string, s sys) (*Device, error) {
 	// LOOP_CTL_GET_FREE does not reserve the device, so EBUSY means ask for another, as losetup does.
 	var lastErr error
 	for range s.attachAttempts {
-		// Outside the retry: EBUSY from LOOP_CTL_GET_FREE is not a lost race.
+		// A failure here is returned, not retried: EBUSY from LOOP_CTL_GET_FREE is not a lost race.
 		devNum, err := s.getFree(loopControl)
 		if err != nil {
 			return nil, &errs.Error{Kind: errs.ErrIO, Detail: "LOOP_CTL_GET_FREE failed", Err: err}

@@ -92,7 +92,7 @@ func TestFIDO2EncodingNameDescribesTheAlphabet(t *testing.T) {
 
 // TestChangingTheEncodingChangesWhatIsEnrolled is the point of taking the
 // encoding as a parameter: if hardware ever disproves the standard-padded
-// inference, swapping it in NewFIDO2 is the whole change.
+// inference, changing fido2SecretEncoding is the whole change.
 func TestChangingTheEncodingChangesWhatIsEnrolled(t *testing.T) {
 	secret := make([]byte, SecretLength)
 	for i := range secret {
@@ -312,13 +312,26 @@ func TestFromTokenReadsAnAbsentRequirementAsFalse(t *testing.T) {
 	params.UserPresence, params.UserVerification, params.ClientPIN = true, true, true
 	members := []string{"fido2-up-required", "fido2-uv-required", "fido2-clientPin-required"}
 
-	for _, absent := range members {
-		t.Run(absent, func(t *testing.T) {
+	tests := []struct {
+		name   string
+		absent []string
+	}{{name: "all three", absent: members}}
+	for _, m := range members {
+		tests = append(tests, struct {
+			name   string
+			absent []string
+		}{name: m, absent: []string{m}})
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			token := fido2Token(params)
-			if _, ok := token.Members[absent]; !ok {
-				t.Fatalf("fido2Token wrote no %s member", absent)
+			for _, m := range tt.absent {
+				if _, ok := token.Members[m]; !ok {
+					t.Fatalf("fido2Token wrote no %s member", m)
+				}
+				delete(token.Members, m)
 			}
-			delete(token.Members, absent)
 
 			round, err := fido2ParamsFromToken(token)
 			if err != nil {
@@ -330,7 +343,7 @@ func TestFromTokenReadsAnAbsentRequirementAsFalse(t *testing.T) {
 				"fido2-clientPin-required": round.ClientPIN,
 			}
 			for _, m := range members {
-				if want := m != absent; got[m] != want {
+				if want := !slices.Contains(tt.absent, m); got[m] != want {
 					t.Errorf("%s = %v, want %v", m, got[m], want)
 				}
 			}
@@ -375,34 +388,14 @@ func TestFromTokenKeepsTheTokensKeyslots(t *testing.T) {
 	}
 }
 
-// TestFIDO2TokenWritesFalseRequirementsAndReadsAbsentOnesAsFalse pins the
-// requirement members: a requirement that is off is written as an explicit
-// false, as systemd-cryptenroll writes it, and a token that lacks a member
-// reads it back as false.
-func TestFIDO2TokenWritesFalseRequirementsAndReadsAbsentOnesAsFalse(t *testing.T) {
-	members := []string{"fido2-up-required", "fido2-clientPin-required", "fido2-uv-required"}
-
+// TestFIDO2TokenWritesFalseRequirements: a requirement that is off is written
+// as an explicit false, as systemd-cryptenroll writes it.
+func TestFIDO2TokenWritesFalseRequirements(t *testing.T) {
 	token := fido2Token(FIDO2Params{CredentialID: []byte("c"), Salt: []byte("s")})
-	for _, name := range members {
+	for _, name := range []string{"fido2-up-required", "fido2-clientPin-required", "fido2-uv-required"} {
 		if got := string(token.Members[name]); got != "false" {
 			t.Errorf("member %s = %q, want false", name, got)
 		}
-	}
-
-	absent := fido2Token(FIDO2Params{CredentialID: []byte("c"), Salt: []byte("s"), UserPresence: true, ClientPIN: true, UserVerification: true})
-	stripped := luks2.Token{Type: absent.Type, Keyslots: absent.Keyslots, Members: map[string]json.RawMessage{}}
-	for name, value := range absent.Members {
-		stripped.Members[name] = value
-	}
-	for _, name := range members {
-		delete(stripped.Members, name)
-	}
-	round, err := fido2ParamsFromToken(stripped)
-	if err != nil {
-		t.Fatalf("fido2ParamsFromToken() error = %v", err)
-	}
-	if round.UserPresence || round.ClientPIN || round.UserVerification {
-		t.Fatalf("a token without requirement members read as %+v, want every requirement false", round)
 	}
 }
 

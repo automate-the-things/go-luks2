@@ -95,7 +95,7 @@ type FIDO2Params struct {
 	UserPresence bool
 
 	// UserVerification requires the authenticator to verify the user, by
-	// biometric or on-device PIN (`-t uv=true`).
+	// biometric or on-device PIN (`-v`).
 	UserVerification bool
 
 	// ClientPIN requires a PIN typed to the helper (`-t pin=true`). The
@@ -104,9 +104,12 @@ type FIDO2Params struct {
 	ClientPIN bool
 }
 
-func (p FIDO2Params) relyingParty() string {
-	if p.RelyingParty != "" {
-		return p.RelyingParty
+func (p FIDO2Params) relyingParty() string { return relyingPartyOrDefault(p.RelyingParty) }
+
+// relyingPartyOrDefault returns rp, or DefaultRelyingParty when rp is empty.
+func relyingPartyOrDefault(rp string) string {
+	if rp != "" {
+		return rp
 	}
 	return DefaultRelyingParty
 }
@@ -184,7 +187,7 @@ func (o fido2Options) resolvedDevice() (string, error) {
 //
 // It WRAPS Command rather than reimplementing it. There is one exec path in
 // this package and this is not a second one -- what is added here is the
-// base64 round trip and nothing else.
+// base64 round trip and the check that the secret is SecretLength bytes long.
 type FIDO2 struct {
 	cmd      *Command
 	encoding *base64.Encoding
@@ -281,7 +284,7 @@ func NewFIDO2(p FIDO2Params, opts ...FIDO2Option) (*FIDO2, error) {
 		WithToken(fido2Token(p)),
 	)
 	if err != nil {
-		return nil, errAt(op, "", err)
+		return nil, err
 	}
 
 	return &FIDO2{cmd: cmd, encoding: fido2SecretEncoding}, nil
@@ -347,10 +350,6 @@ func NewFIDO2Credential(ctx context.Context, p FIDO2CredentialParams, opts ...FI
 			return nil, errAt(op, "", err)
 		}
 	}
-	rp := p.RelyingParty
-	if rp == "" {
-		rp = DefaultRelyingParty
-	}
 	userName := p.UserName
 	if userName == "" {
 		userName = "luks2"
@@ -360,7 +359,7 @@ func NewFIDO2Credential(ctx context.Context, p FIDO2CredentialParams, opts ...FI
 	// reads them: client data hash, rp id, user name, user id.
 	stdin := fido2Lines(
 		base64.StdEncoding.EncodeToString(clientData),
-		rp,
+		relyingPartyOrDefault(p.RelyingParty),
 		userName,
 		base64.StdEncoding.EncodeToString(userID),
 	)
@@ -376,12 +375,12 @@ func NewFIDO2Credential(ctx context.Context, p FIDO2CredentialParams, opts ...FI
 
 	cred, err := NewCommand(o.resolvedCredPath(), WithArgs(args...), WithStdin(stdin), WithLine(fido2CredIDLine))
 	if err != nil {
-		return nil, errAt(op, "", err)
+		return nil, err
 	}
 
 	encoded, err := cred.Passphrase(ctx)
 	if err != nil {
-		return nil, errAt(op, "", err)
+		return nil, err
 	}
 	defer secret.System().Release(encoded)
 
@@ -421,7 +420,7 @@ func FromToken(t luks2.Token, opts ...FIDO2Option) (luks2.KeyProvider, error) {
 		}
 		p, err := NewFIDO2(params, opts...)
 		if err != nil {
-			return nil, errAt(op, "", err)
+			return nil, err
 		}
 		// The rebuilt provider names the source token's keyslots, in a copy the caller cannot change.
 		p.cmd.token.Keyslots = slices.Clone(t.Keyslots)
@@ -462,8 +461,7 @@ func mustJSONBool(b bool) json.RawMessage {
 }
 
 // fido2Member reads a string member out of a token's Members, or "" if it is
-// absent -- the same default the old typed string fields gave an absent
-// member.
+// absent.
 func fido2Member(members map[string]json.RawMessage, key string) (string, error) {
 	raw, ok := members[key]
 	if !ok {
