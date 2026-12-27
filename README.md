@@ -9,7 +9,7 @@ cryptsetup. Volumes interoperate with cryptsetup in both directions.
 ## Status
 
 The project has only pre-releases (`vX.Y.Z-alpha` or `vX.Y.Z-rc.N`) and no
-final release. Until `1.0.0`, the API, the CLI and the on-disk choices can
+final release. Until `1.1.0`, the API, the CLI and the on-disk choices can
 change between any two releases, with no compatibility code.
 
 Releases are listed on the project's
