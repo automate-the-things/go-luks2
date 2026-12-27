@@ -539,18 +539,11 @@ func commentOrBlank(s string) bool {
 // quotedEnd returns the index of the quote closing the scalar opened at
 // v[i], or -1 when it does not close on this line.
 func quotedEnd(v string, i int) int {
-	q := v[i]
-	for j := i + 1; j < len(v); j++ {
-		switch {
-		case q == '"' && v[j] == '\\':
-			j++
-		case v[j] == q && q == '\'' && j+1 < len(v) && v[j+1] == '\'':
-			j++
-		case v[j] == q:
-			return j
-		}
+	end := closingQuote(v[i+1:], v[i])
+	if end < 0 {
+		return -1
 	}
-	return -1
+	return i + 1 + end
 }
 
 // flowClosed returns "" when the flow collection opening v closes on this

@@ -136,27 +136,6 @@ func findMissingKind(t *testing.T, dir string) []errKindFinding {
 	return findings
 }
 
-// errKindDirs lists every package directory under pkg/ and internal/, one
-// level deep, mirroring seamDirs: each is checked independently.
-func errKindDirs(t *testing.T, root string) []string {
-	t.Helper()
-
-	var dirs []string
-	for _, top := range []string{"pkg", "internal"} {
-		entries, err := os.ReadDir(filepath.Join(root, top))
-		if err != nil {
-			t.Fatalf("reading %s: %v", top, err)
-		}
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			dirs = append(dirs, filepath.Join(root, top, e.Name()))
-		}
-	}
-	return dirs
-}
-
 // TestKindIsNeverNil enforces that Kind is never nil: every errs.Error literal
 // in production code (pkg/ and internal/) sets Kind. There is no allowlist --
 // a nil Kind is always a defect, fixed by classifying that site, not by a
@@ -168,7 +147,7 @@ func TestKindIsNeverNil(t *testing.T) {
 		rel string
 		errKindFinding
 	}
-	for _, dir := range errKindDirs(t, root) {
+	for _, dir := range packageDirs(t, root) {
 		rel, err := filepath.Rel(root, dir)
 		if err != nil {
 			t.Fatalf("relativizing %s: %v", dir, err)

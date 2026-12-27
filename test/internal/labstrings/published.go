@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"path"
 	"strings"
 )
 
@@ -44,9 +43,9 @@ const workflowDir = ".github/workflows/"
 
 // PublishedWorkflows is every workflow file the public release carries, by
 // exact name under workflowDir. It is an allow-list, not a deny-list: a
-// deny-list of the internal factory workflows is defeated by a `.yaml`
-// extension or a rename, and anything the factory adds later would ship by
-// default. Everything else under workflowDir fails the gate.
+// deny-list is defeated by a `.yaml` extension or a rename, and a workflow
+// added later would ship by default. Everything else under workflowDir fails
+// the gate.
 // signatures.yml is the commit signature gate: it runs on
 // pull_request_target from the base branch, so the public repository's
 // pull requests are judged by the base's verifier and registry.
@@ -105,8 +104,9 @@ var DefaultStripAtPublish = []Unpublishable{
 	{Path: "docs/plans/**", Reason: "working plans: tracked on main and not part of the published library"},
 }
 
-// fleetPatterns and fleetTests are the only files that spell the fleet's
-// values. Both are stripped at publish, and DefaultAllowList accepts them.
+// fleetPatterns and fleetTests are the private pattern set and its tests. They
+// hold shapes and salted digests, never a private value, so neither needs an
+// entry in DefaultAllowList. Both are stripped at publish.
 const (
 	fleetPatterns = "test/internal/labstrings/fleet.go"
 	fleetTests    = "test/internal/labstrings/fleet_test.go"
@@ -156,16 +156,8 @@ func ValidateUnpublishable(rules []Unpublishable) error {
 		case strings.TrimSpace(r.Reason) == "":
 			return &AllowRuleError{Index: i, Path: r.Path, Problem: "no reason given"}
 		}
-		// Every segment is tried on its own: matching the whole pattern
-		// against a probe stops at the first segment that differs, and would
-		// never reach a malformed one behind it.
-		for _, segment := range strings.Split(r.Path, "/") {
-			if segment == "**" {
-				continue
-			}
-			if _, err := path.Match(segment, "probe"); err != nil {
-				return &AllowRuleError{Index: i, Path: r.Path, Problem: "malformed path pattern: " + err.Error()}
-			}
+		if err := validatePathPattern(i, r.Path); err != nil {
+			return err
 		}
 	}
 	return nil

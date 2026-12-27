@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/anatol/devmapper.go v0.0.0-20260315162726-c47dfb6cf674
+	github.com/google/licensecheck v0.3.1
 	github.com/google/uuid v1.6.0
 	github.com/jeremyhahn/go-enclave v0.13.25-alpha
 	golang.org/x/crypto v0.62.0

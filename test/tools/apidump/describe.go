@@ -38,6 +38,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/jeremyhahn/go-luks2/test/internal/gomod"
 )
 
 // predeclared names the predeclared types, which are never qualified.
@@ -131,7 +133,7 @@ func newLoader(dir string) (*loader, error) {
 	for d := abs; ; d = filepath.Dir(d) {
 		data, err := readGoMod(d)
 		if err == nil {
-			if path := modulePath(data); path != "" {
+			if path, _ := gomod.Parse(data); path != "" {
 				l.modRoot, l.modPath = d, path
 			}
 			break
@@ -152,17 +154,6 @@ func readGoMod(dir string) ([]byte, error) {
 	}
 	defer func() { _ = root.Close() }()
 	return root.ReadFile("go.mod")
-}
-
-// modulePath is the module path a go.mod declares, or "".
-func modulePath(data []byte) string {
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[0] == "module" {
-			return strings.Trim(fields[1], `"`)
-		}
-	}
-	return ""
 }
 
 func (l *loader) inModule(path string) bool {

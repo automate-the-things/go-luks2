@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -248,35 +247,9 @@ func TestToolsRequiredTurnsAMissingScannerIntoAFailure(t *testing.T) {
 	}
 }
 
-// systemPathWithout returns a PATH holding links to every executable in the
-// standard system directories except the named ones. The first directory that
-// provides a name wins, as it would on the real PATH.
+// systemPathWithout is the standard system directories as one PATH, with the
+// excluded names masked.
 func systemPathWithout(t *testing.T, exclude ...string) string {
 	t.Helper()
-	dir := t.TempDir()
-	for _, sys := range []string{"/usr/local/bin", "/usr/bin", "/bin"} {
-		entries, err := os.ReadDir(sys)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			name := e.Name()
-			if slices.Contains(exclude, name) {
-				continue
-			}
-			link := filepath.Join(dir, name)
-			if _, err := os.Lstat(link); err == nil {
-				continue
-			}
-			if err := os.Symlink(filepath.Join(sys, name), link); err != nil {
-				t.Fatalf("link %s: %v", name, err)
-			}
-		}
-	}
-	for _, name := range exclude {
-		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
-			t.Fatalf("%s is still on the test PATH", name)
-		}
-	}
-	return dir
+	return linkedPath(t, []string{"/usr/local/bin", "/usr/bin", "/bin"}, exclude...)
 }

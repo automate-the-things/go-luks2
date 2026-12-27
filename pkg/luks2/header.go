@@ -119,7 +119,7 @@ func restorePrimaryHeaderCore(f *os.File, path string, force bool, sync func(*os
 	hdr.SequenceID = sequence + 1
 
 	// The restore reproduces a copy already on the medium, so only header-wide rules apply.
-	jsonData, area, err := header.EncodeMetadata(hdr, metadata)
+	jsonData, area, err := encodeMetadata(hdr, metadata)
 	if err != nil {
 		return err
 	}
@@ -265,9 +265,9 @@ func repairSecondaryHeader(ctx context.Context, dev *keyslotDevice, hdr *header.
 	}
 	f := dev.file
 
-	jsonData, area, err := header.EncodeMetadataForHeader(hdr, metadata)
+	jsonData, area, err := encodeMetadataForHeader(hdr, metadata)
 	if err != nil {
-		return reclassifyMetadataTooLarge(err)
+		return err
 	}
 
 	// The primary is durable before any secondary byte is written.

@@ -30,9 +30,9 @@ func imageDigest(t *testing.T, image string) [32]byte {
 
 // TestWipeKeyslotRefusesAnActiveDeviceDespiteARetarget: the claim reopens the locked descriptor, so busy A is refused with ErrDeviceInUse and both devices are untouched.
 func TestWipeKeyslotRefusesAnActiveDeviceDespiteARetarget(t *testing.T) {
-	loopA, imageA := laneDLoop(t)
-	loopB, imageB := laneDLoop(t)
-	if _, err := addKeyForTest(loopA, []byte(laneDPassphrase), []byte("a-second-passphrase"), &addKeyOptionsForTest{KDFType: kdfTypePBKDF2, PBKDFIterTime: 1}); err != nil {
+	loopA, imageA := formattedLoop(t)
+	loopB, imageB := formattedLoop(t)
+	if _, err := addKeyForTest(loopA, []byte(formattedLoopPassphrase), []byte("a-second-passphrase"), &addKeyOptionsForTest{KDFType: kdfTypePBKDF2, PBKDFIterTime: 1}); err != nil {
 		t.Fatalf("AddKey: %v", err)
 	}
 
@@ -96,8 +96,8 @@ func TestWipeAndTokenWritesStayOnTheLockedLoopDevice(t *testing.T) {
 		}},
 	} {
 		t.Run(op.name, func(t *testing.T) {
-			loopA, imageA := laneDLoop(t)
-			loopB, imageB := laneDLoop(t)
+			loopA, imageA := formattedLoop(t)
+			loopB, imageB := formattedLoop(t)
 			beforeA, beforeB := imageDigest(t, imageA), imageDigest(t, imageB)
 
 			link := filepath.Join(t.TempDir(), "device")

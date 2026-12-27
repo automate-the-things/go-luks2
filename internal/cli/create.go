@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -153,7 +154,10 @@ func createBlockDevice(ctx context.Context, e *env, device string, key keySource
 		return err
 	}
 	defer e.custody.Release(pass)
-	label := promptLabel(e, key)
+	label, err := promptLabel(e, key)
+	if err != nil {
+		return err
+	}
 
 	// The exclusive claim is held through the confirmation and the
 	// passphrase prompt, and given up just before Format, which opens the
@@ -221,7 +225,11 @@ func createFile(ctx context.Context, e *env, path string, rest []string, key key
 		return err
 	}
 	defer e.custody.Release(pass)
-	label := promptLabel(e, key)
+	label, err := promptLabel(e, key)
+	if err != nil {
+		cleanup()
+		return err
+	}
 
 	v, err := luks2.Open(ctx, path)
 	if err != nil {
@@ -314,15 +322,18 @@ func detachAndReport(ctx context.Context, e *env, d loopDevice, path string, cau
 
 // promptLabel asks for an optional volume label, only when the credential
 // came from a terminal: there is nobody to answer it otherwise, and
-// reading a line would consume whatever a script piped next.
-func promptLabel(e *env, key keySource) string {
+// reading a line would consume whatever a script piped next. The label is
+// the whole line less surrounding white space; end of input is no label.
+func promptLabel(e *env, key keySource) (string, error) {
 	if key.path != "" || !stdinIsTerminal(e) {
-		return ""
+		return "", nil
 	}
 	_, _ = fmt.Fprint(e.stdout, "Enter volume label (optional, press Enter to skip): ")
-	var label string
-	_, _ = fmt.Fscanln(e.stdin, &label)
-	return label
+	line, err := readConfirmation(e.stdin)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return "", &errs.Error{Kind: errs.ErrIO, Detail: "failed to read the volume label", Err: err}
+	}
+	return strings.TrimSpace(line), nil
 }
 
 // isCreateFilesystem reports whether create will build name's filesystem.

@@ -122,13 +122,13 @@ func addKeyForTest(path, existing, newPassphrase string) error {
 
 // Wipe verification past the page cache, wipe refusal on a device in use, and the lock excluding cryptsetup, on the real kernel.
 
-const laneDPassphrase = "lane-d-passphrase"
+const formattedLoopPassphrase = "lane-d-passphrase"
 
-func laneDLoop(t *testing.T) (loop, image string) {
+func formattedLoop(t *testing.T) (loop, image string) {
 	t.Helper()
 	requireRoot(t)
 
-	image = filepath.Join(t.TempDir(), "lane-d.img")
+	image = filepath.Join(t.TempDir(), "formatted-loop.img")
 	if err := os.WriteFile(image, bytes.Repeat([]byte{0xAA}, 32<<20), 0o600); err != nil {
 		t.Fatalf("writing the image: %v", err)
 	}
@@ -137,7 +137,7 @@ func laneDLoop(t *testing.T) (loop, image string) {
 		t.Fatalf("SetupLoopDevice: %v", err)
 	}
 	t.Cleanup(func() { _ = harness.DetachLoopDevice(loop) })
-	if err := formatForTest(loop, laneDPassphrase); err != nil {
+	if err := formatForTest(loop, formattedLoopPassphrase); err != nil {
 		t.Fatalf("Format: %v", err)
 	}
 	return loop, image
@@ -169,7 +169,7 @@ func keyslotsAreaBounds(t *testing.T, hdr *header.BinaryHeader, metadata *header
 }
 
 func TestWipeIsVerifiedOnTheMedium(t *testing.T) {
-	loop, image := laneDLoop(t)
+	loop, image := formattedLoop(t)
 
 	var verified int64
 	err := wipe.Sanitize(context.Background(), loop, wipe.Params{
@@ -204,7 +204,7 @@ func TestWipeIsVerifiedOnTheMedium(t *testing.T) {
 
 func TestHeaderOnlyWipeIsACryptoEraseOnTheMedium(t *testing.T) {
 	requireCryptsetupDeclared(t)
-	loop, image := laneDLoop(t)
+	loop, image := formattedLoop(t)
 
 	hdr, metadata, err := harness.ReadHeader(loop)
 	if err != nil {
@@ -239,20 +239,20 @@ func TestHeaderOnlyWipeIsACryptoEraseOnTheMedium(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("cryptsetup", "open", "--test-passphrase", loop) // #nosec G204 -- a loop device this test made
-	cmd.Stdin = strings.NewReader(laneDPassphrase)
+	cmd.Stdin = strings.NewReader(formattedLoopPassphrase)
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("cryptsetup opened the restored pre-wipe header after a header-only wipe:\n%s", out)
 	}
 }
 
 func TestWipeRefusesADeviceInUse(t *testing.T) {
-	loop, _ := laneDLoop(t)
-	if err := addKeyForTest(loop, laneDPassphrase, "a-second-passphrase"); err != nil {
+	loop, _ := formattedLoop(t)
+	if err := addKeyForTest(loop, formattedLoopPassphrase, "a-second-passphrase"); err != nil {
 		t.Fatalf("AddKey: %v", err)
 	}
 
-	name := runVolume(t, "lane-d-busy")
-	if err := Unlock(loop, []byte(laneDPassphrase), name); err != nil {
+	name := runVolume(t, "wipe-in-use")
+	if err := Unlock(loop, []byte(formattedLoopPassphrase), name); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
 	defer releaseVolume(t, name)
@@ -366,7 +366,7 @@ func flockWaiterOn(t *testing.T, ino uint64) bool {
 
 func TestCryptsetupWaitsForTheDeviceLock(t *testing.T) {
 	requireCryptsetupDeclared(t)
-	loop, _ := laneDLoop(t)
+	loop, _ := formattedLoop(t)
 
 	lock, err := acquireFileLockForTest(context.Background(), loop, device.DefaultLockWait)
 	if err != nil {
@@ -415,7 +415,7 @@ func TestCryptsetupWaitsForTheDeviceLock(t *testing.T) {
 }
 
 func TestTheDeviceLockWaitsForCryptsetupsLockFile(t *testing.T) {
-	loop, _ := laneDLoop(t)
+	loop, _ := formattedLoop(t)
 
 	if err := os.MkdirAll("/run/cryptsetup", 0o700); err != nil {
 		t.Fatal(err)

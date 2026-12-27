@@ -23,18 +23,6 @@ func stepBlocks(text string) []string {
 	return strings.Split(text, "\n      - ")[1:]
 }
 
-// stepNamed returns the text of the step called name in jobText.
-func stepNamed(t *testing.T, jobText, name string) string {
-	t.Helper()
-	for _, block := range stepBlocks(jobText) {
-		if strings.HasPrefix(block, "name: "+name+"\n") {
-			return block
-		}
-	}
-	t.Fatalf("no step %q", name)
-	return ""
-}
-
 var coverageArtifact = regexp.MustCompile(`(?m)^          (?:name|pattern): (coverage-unit|coverage-integration-\S*)`)
 
 // TestCoverageArtifactsTravelOnlyOnGitHub: every upload or download of
@@ -75,11 +63,11 @@ func TestIntegrationCoverageOnTheForgeRequiresTheIntegrationLeg(t *testing.T) {
 		"Download the shard profiles",
 		"Combined coverage gate, unit and three shards (toolchain image)",
 	} {
-		if !strings.Contains(stepNamed(t, cov, name), "        "+onGitHub) {
+		if !strings.Contains(stepBlock(t, cov, name), "        "+onGitHub) {
 			t.Errorf("integration-coverage's %q is not gated on github.com", name)
 		}
 	}
-	forge := stepNamed(t, cov, "Combined coverage gate ran in the integration container (forge)")
+	forge := stepBlock(t, cov, "Combined coverage gate ran in the integration container (forge)")
 	for _, want := range []string{
 		"        if: github.server_url != 'https://github.com'\n",
 		"          INTEGRATION_RESULT: ${{ needs.integration.result }}\n",

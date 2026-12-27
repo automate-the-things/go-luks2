@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -135,6 +136,44 @@ func TestRunUnmount(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "Unmounted") {
 		t.Errorf("stdout = %q, want it to report success", stdout.String())
+	}
+}
+
+// TestRunUnmountMakesTheTargetAbsolute: unmount resolves its mountpoint as
+// mount does, so the spelling that mounted a filesystem also unmounts it.
+func TestRunUnmountMakesTheTargetAbsolute(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	want := filepath.Join(wd, "mnt")
+
+	for _, arg := range []string{"./a/../mnt", "mnt/", want + "/"} {
+		e, _, mnt, _, _ := newTestEnv(&bytes.Buffer{})
+		mnt.mounted = true
+		if err := runUnmount(context.Background(), e, []string{arg}); err != nil {
+			t.Fatalf("runUnmount %q: %v", arg, err)
+		}
+		if len(mnt.unmountCalls) != 1 || mnt.unmountCalls[0] != want {
+			t.Errorf("runUnmount %q: unmountCalls = %v, want [%s]", arg, mnt.unmountCalls, want)
+		}
+	}
+}
+
+// TestRunUnmountRefusesAnEmptyPath: an empty argument names no mountpoint,
+// and must not resolve to the working directory.
+func TestRunUnmountRefusesAnEmptyPath(t *testing.T) {
+	e, _, mnt, _, _ := newTestEnv(&bytes.Buffer{})
+	mnt.mounted = true
+
+	var usage *UsageError
+	if err := runUnmount(context.Background(), e, []string{""}); !errors.As(err, &usage) {
+		t.Fatalf("runUnmount: got %v, want a *UsageError", err)
+	}
+	if len(mnt.unmountCalls) != 0 {
+		t.Error("unmount should not have been called")
 	}
 }
 

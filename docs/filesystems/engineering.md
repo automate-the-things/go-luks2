@@ -62,7 +62,9 @@ Each `Make` option appears only when its `MakeParams` field is set; with no
 options the command is the program and `-- device` (vfat keeps `-F 32`).
 `Ext4Params.InodesPerGroup` and `XFSParams.RealTime` are accepted and ignored.
 `Make` for ZFS requires `MakeParams.ZFS` with a `PoolName`. `DatasetName` empty or
-`root` creates the pool only. `Force` reaches `mkfs.ext4`, `mkfs.xfs` and
+`root` creates the pool only. When `zfs create` fails, the pool `zpool create`
+made stays on the device: the error says so and still matches `*CommandError`.
+Create the dataset by hand, or destroy the pool. `Force` reaches `mkfs.ext4`, `mkfs.xfs` and
 `zpool create`; `mkfs.fat` gets no force flag. vfat uses only `Label`.
 
 ## Invariants
@@ -106,7 +108,7 @@ options the command is the program and `-- device` (vfat keeps `-F 32`).
 | `ErrNotDetected` | `Detect`, or `Mount` with no type, found no signature, more than one, or one that is not a filesystem. The message names what was found. |
 | `ErrTool` | A program is not in the fixed directories, or it or a directory above it is owned by another user or writable by group or others. |
 | `ErrNotMounted` | `Unmount`'s target is not a mount point. |
-| `*CommandError` | A creator, checker or `blkid` ran and exited unsuccessfully, or could not be started. `ExitCode` is -1 when it did not start or did not exit normally. `Output` is its combined stdout and stderr, except for `blkid` in `Detect` and type-detecting `Mount`, where it is stdout only. `Command` is the program, or `zpool create` / `zfs create` for ZFS `Make`. `Unwrap` reaches the run error, so a program that was not found also matches `ErrTool`. |
+| `*CommandError` | A creator, checker or `blkid` ran and exited unsuccessfully, or could not be started. `ExitCode` is -1 when it did not start or did not exit normally. `Output` is its combined stdout and stderr, except for `blkid` in `Detect` and type-detecting `Mount`, where it is stdout only. `Command` is the program, or `zpool create` / `zfs create` for ZFS `Make`; a `zfs create` failure arrives inside an `Error` that says the pool was created. `Unwrap` reaches the run error, so a program that was not found also matches `ErrTool`. |
 | `Error` with an I/O kind | Any failed `mount(2)`, a failed `umount2(2)` other than `EINVAL`, or an unreadable mount table. |
 
 `Inspect` reports a `blkid` failure as an `Error` whose detail is `blkid failed`;

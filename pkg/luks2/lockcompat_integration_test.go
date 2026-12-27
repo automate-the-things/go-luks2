@@ -657,8 +657,8 @@ func TestCompatMetadataLockDirectoryStates(t *testing.T) {
 		t.Run(sc.name, func(t *testing.T) {
 			defer parallel(t)()
 
-			loop, _ := laneDLoop(t)
-			if _, err := addKeyForTest(loop, []byte(laneDPassphrase), []byte("lock-compat-slot-one"), &addKeyOptionsForTest{KDFType: kdfTypePBKDF2, PBKDFIterTime: 1}); err != nil {
+			loop, _ := formattedLoop(t)
+			if _, err := addKeyForTest(loop, []byte(formattedLoopPassphrase), []byte("lock-compat-slot-one"), &addKeyOptionsForTest{KDFType: kdfTypePBKDF2, PBKDFIterTime: 1}); err != nil {
 				t.Fatalf("AddKey: %v", err)
 			}
 			before := deviceDigest(t, loop, 16<<20)
@@ -667,7 +667,7 @@ func TestCompatMetadataLockDirectoryStates(t *testing.T) {
 			for i, c := range sc.cases {
 				steps[i] = c.step
 			}
-			report := runLockScenario(t, disk, lockScenarioSpec{Scenario: sc.name, Device: loop, Passphrase: laneDPassphrase, Steps: steps})
+			report := runLockScenario(t, disk, lockScenarioSpec{Scenario: sc.name, Device: loop, Passphrase: formattedLoopPassphrase, Steps: steps})
 
 			for i, c := range sc.cases {
 				assertLockStep(t, c, report.Steps[i])
@@ -682,8 +682,8 @@ func TestCompatMetadataLockDirectoryStates(t *testing.T) {
 			}
 
 			// Whatever happened, the volume is intact for both tools.
-			mustCryptsetupPassphrase(t, laneDPassphrase, "open", "--test-passphrase", loop)
-			if err := testKeyForTest(loop, []byte(laneDPassphrase)); err != nil {
+			mustCryptsetupPassphrase(t, formattedLoopPassphrase, "open", "--test-passphrase", loop)
+			if err := testKeyForTest(loop, []byte(formattedLoopPassphrase)); err != nil {
 				t.Errorf("TestKey afterwards: %v", err)
 			}
 			if sc.writes {
