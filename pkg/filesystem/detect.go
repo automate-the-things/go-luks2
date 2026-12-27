@@ -37,6 +37,15 @@ func probeOutputRunner(ctx context.Context, name string, args ...string) ([]byte
 // signature, or a signature that is not a filesystem (another LUKS
 // container, swap, a RAID or LVM member) is an error matching
 // ErrNotDetected, naming what was found.
+//
+// The Type is blkid's own name for the filesystem and need not be one in
+// Supported(): ext2 and btrfs are reported as such, and a member of a ZFS
+// pool is "zfs_member", not ZFS.
+//
+// Any other blkid failure, such as a device that cannot be opened, is a
+// *CommandError (match it with errors.As). It also matches ErrTool when blkid
+// is not available from a trusted location, and ctx's error when ctx ended
+// the run. Reading the device needs read access to it, in practice root.
 func Detect(ctx context.Context, device string) (Type, error) {
 	if err := ctx.Err(); err != nil {
 		return "", errs.At("filesystem", "Detect", device, &Error{Kind: err})
