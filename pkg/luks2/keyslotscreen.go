@@ -398,7 +398,7 @@ func recoveredKeyBoundToSegment(metadata *header.Metadata, keyslotID, segmentID 
 	return false
 }
 
-// keyslotCanOpenVolume reports whether a keyslot could yield the volume key: screened, at a canonical id, bound to every segment, and confined to the keyslots area.
+// keyslotCanOpenVolume reports whether a keyslot could yield the volume key: screened, at a canonical id, bound to every data segment, and confined to the keyslots area.
 func keyslotCanOpenVolume(f *os.File, hdr *header.BinaryHeader, metadata *header.Metadata, id string, measureDeviceSize func(*os.File) (int64, error)) bool {
 	if _, ok := header.CanonicalKeyslotID(id); !ok {
 		return false
