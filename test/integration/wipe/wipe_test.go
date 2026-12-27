@@ -207,9 +207,8 @@ func TestWipeKeyslot(t *testing.T) {
 	defer os.Remove(tmpfile)
 	formatTmp(t, tmpfile, 50*1024*1024)
 
-	// See wipe_integration_test.go (now moved): WipeKeyslot must refuse to
-	// destroy a volume's only keyslot, the same last-keyslot
-	// guard KillKeyslot already has.
+	// WipeKeyslot must refuse to destroy a volume's only keyslot, the way
+	// RemoveKeyslot refuses to remove the last one with ErrLastKeyslot.
 	if err := harness.WipeKeyslot(tmpfile, 0); err == nil {
 		t.Fatal("WipeKeyslot destroyed the only keyslot that can open this volume, and reported success")
 	} else if !errors.Is(err, luks2.ErrLastKeyslot) {

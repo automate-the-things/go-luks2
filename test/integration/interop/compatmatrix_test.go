@@ -267,7 +267,7 @@ func AddKey(device string, existing, newPassphrase []byte, opts *AddKeyOptions) 
 
 // changeKeyForTest unlocks slot with oldPass and replaces its credential
 // with newPass, the way the pre-redesign library's
-// changeKeyForTest(device, oldPass, newPass, slot) did before B.6 moved it
+// luks2.ChangeKey(device, oldPass, newPass, slot) did before B.6 moved it
 // behind (*luks2.Volume).ChangeKeyslot.
 func changeKeyForTest(device string, oldPass, newPass []byte, slot int) error {
 	ctx := context.Background()
@@ -299,7 +299,7 @@ func changeKeyForTest(device string, oldPass, newPass []byte, slot int) error {
 }
 
 // removeKeyForTest unlocks slot with passphrase and removes it, the way
-// the pre-redesign library's removeKeyForTest(device, passphrase, slot) did
+// the pre-redesign library's luks2.RemoveKey(device, passphrase, slot) did
 // before B.6 deleted it: credential checks are CLI policy now
 // (Unlock/UnlockKeyslot, then RemoveKeyslot).
 func removeKeyForTest(device string, passphrase []byte, slot int) error {
@@ -326,7 +326,7 @@ func removeKeyForTest(device string, passphrase []byte, slot int) error {
 
 // killSlotForTest authenticates with passphrase against ANY bound keyslot
 // and then removes targetSlot regardless of which slot verified it, the
-// way the pre-redesign library's killSlotForTest(device, passphrase,
+// way the pre-redesign library's luks2.KillSlot(device, passphrase,
 // targetSlot) did before B.6 deleted it.
 func killSlotForTest(device string, passphrase []byte, targetSlot int) error {
 	ctx := context.Background()
