@@ -141,6 +141,61 @@ func checkLive(ctx context.Context, name, headerUUID string, t reencryptlive.Tar
 	return nil
 }
 
+// CheckDestination loads the table of a finished rotation, the whole segment
+// under the new key, into the mapping's inactive slot and clears it. The load
+// is where the kernel sets the cipher up with the real key; the live table and
+// the mapping's I/O are not touched. The slot is cleared whatever the load
+// returned: a later resume of the mapping, by anyone, would activate it.
+func (m *liveMapping) CheckDestination(ctx context.Context) error {
+	const op = "Reencrypt"
+	info, err := m.verify()
+	if err == nil {
+		err = m.discardOwnPendingTable(info)
+	}
+	if err != nil {
+		return errs.At(pkgName, op, "", err)
+	}
+	if _, err = m.load(ctx, m.layout.Length); err != nil {
+		err = &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "the kernel does not accept the destination table", Err: err}
+	}
+	if cerr := m.clearDestination(); cerr != nil {
+		err = errors.Join(err, cerr)
+	}
+	if err != nil {
+		return errs.At(pkgName, op, "", err)
+	}
+	return nil
+}
+
+// clearDestination clears the table CheckDestination loaded. A table of any
+// other shape is another manager's: it is refused and left in place.
+func (m *liveMapping) clearDestination() error {
+	info, err := m.verify()
+	if err != nil || checkNoPendingTable(m.name, info) == nil {
+		return err
+	}
+	own, err := ownPendingTable(m.name, info, layoutTarget(m.layout), &m.layout.Length)
+	if err != nil {
+		return err
+	}
+	if !own {
+		return checkNoPendingTable(m.name, info)
+	}
+	return m.clearPending()
+}
+
+// clearPending clears the mapping's inactive slot and checks it is empty.
+func (m *liveMapping) clearPending() error {
+	if err := sys.clearDev(m.devNo); err != nil {
+		return &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "discard the pending table a rotation loaded", Err: err}
+	}
+	after, err := m.verify()
+	if err != nil {
+		return err
+	}
+	return checkNoPendingTable(m.name, after)
+}
+
 // openLive is the reencryptlive driver: it checks the mapping as checkLive
 // does and returns it for the run to suspend and reload. It changes nothing:
 // the pending table of an interrupted run is only checked here, and
@@ -181,10 +236,10 @@ func openLive(ctx context.Context, name, headerUUID string, l reencryptlive.Layo
 	return m, nil
 }
 
-// discardOwnPendingTable clears, on the recovery of an interrupted run, a
-// pending table of the run's own layout: the run died between its
-// DM_TABLE_LOAD and the resume, and the recovery loads the table its
-// checkpoint calls for. Clearing activates nothing; a pending table of any
+// discardOwnPendingTable clears a pending table checkPendingTable accepts:
+// the run that loaded it died between its DM_TABLE_LOAD and the resume, and
+// the recovery loads the table its checkpoint calls for, or between the load
+// and the clear of CheckDestination. Clearing activates nothing; a pending table of any
 // other shape is refused and left in place.
 func (m *liveMapping) discardOwnPendingTable(info *devmapper.DeviceInfo) error {
 	if checkNoPendingTable(m.name, info) == nil {
@@ -193,14 +248,7 @@ func (m *liveMapping) discardOwnPendingTable(info *devmapper.DeviceInfo) error {
 	if err := checkPendingTable(m.name, info, layoutTarget(m.layout), &m.layout.Done); err != nil {
 		return err
 	}
-	if err := sys.clearDev(m.devNo); err != nil {
-		return &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "discard the table the interrupted rotation loaded", Err: err}
-	}
-	after, err := m.verify()
-	if err != nil {
-		return err
-	}
-	return checkNoPendingTable(m.name, after)
+	return m.clearPending()
 }
 
 // Close releases the pin; the mapping's device number is free to be
@@ -272,20 +320,27 @@ func checkNoPendingTable(name string, info *devmapper.DeviceInfo) error {
 	return nil
 }
 
-// checkPendingTable is checkNoPendingTable, except on the recovery of an
-// interrupted run: there a pending table of the run's own layout is the one
-// the run loaded before it died between DM_TABLE_LOAD and the resume, and
-// the first Suspend discards it before the recovery loads its own. A pending
-// table of any other shape is still refused.
+// checkPendingTable is checkNoPendingTable, except for a table only a
+// rotation that died can have left, which the next one discards before it
+// loads its own. On the recovery of an interrupted run a suspended mapping may
+// carry the run's own table for the recorded prefix: the run died between
+// DM_TABLE_LOAD and the resume. A running mapping, or one under recovery, may
+// carry the table CheckDestination loads, the whole segment under the new key:
+// that run died before it cleared the slot. A pending table of any other
+// shape is still refused.
 func checkPendingTable(name string, info *devmapper.DeviceInfo, t reencryptlive.Target, done *uint64) error {
 	err := checkNoPendingTable(name, info)
-	// The run loads its table only into a mapping it suspended, and dies,
-	// if at all, before the resume: a table pending on a running mapping
-	// is not one it left.
-	if err == nil || !t.Resume || info.Flags&unix.DM_SUSPEND_FLAG == 0 {
+	if err == nil {
+		return nil
+	}
+	suspended := info.Flags&unix.DM_SUSPEND_FLAG != 0
+	if suspended && !t.Resume {
 		return err
 	}
-	own, terr := ownPendingTable(name, info, t, done)
+	own, terr := ownPendingTable(name, info, t, &t.Length)
+	if terr == nil && !own && suspended {
+		own, terr = ownPendingTable(name, info, t, done)
+	}
 	if terr != nil {
 		return errors.Join(err, terr)
 	}

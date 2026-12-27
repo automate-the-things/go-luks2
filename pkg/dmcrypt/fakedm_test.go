@@ -72,6 +72,10 @@ type fakeDeviceMapper struct {
 	removed  []string
 	inspects int
 
+	// refuseCipher makes loadDev fail for a table with that cipher, as a
+	// kernel without it does.
+	refuseCipher string
+
 	// loaded records the tables handed to load.
 	loaded []devmapper.Table
 
@@ -365,6 +369,11 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 				SectorSize: c.SectorSize, Flags: c.Flags})
 		}
 		f.loaded = append(f.loaded, tables...)
+		for _, c := range targets {
+			if f.refuseCipher != "" && c.Cipher == f.refuseCipher {
+				return os.NewSyscallError("dm ioctl DM_TABLE_LOAD", unix.ENOENT)
+			}
+		}
 		if f.loadErr == nil {
 			f.pend(name, targets)
 		}

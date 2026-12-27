@@ -1110,3 +1110,120 @@ func TestOnlineRotationRefusesAnUnpinnableMapping(t *testing.T) {
 		}
 	})
 }
+
+// TestOnlineRotationChecksTheDestinationTable: the check has the kernel load
+// the whole segment under the new key and leaves the mapping as it was,
+// running on its live table with an empty inactive slot and no key in the
+// ring, whether or not the kernel took the table.
+func TestOnlineRotationChecksTheDestinationTable(t *testing.T) {
+	ctx := context.Background()
+	for name, refuse := range map[string]bool{"accepted": false, "refused": true} {
+		t.Run(name, func(t *testing.T) {
+			f, k := liveFakes(t, "vol")
+			l := liveLayout(t)
+			if refuse {
+				f.refuseCipher = l.New.Cipher
+			}
+			m, err := openLive(ctx, "vol", liveHeaderUUID, l)
+			if err != nil {
+				t.Fatalf("openLive: %v", err)
+			}
+			t.Cleanup(func() { _ = m.Close() })
+			ring := 0
+			f.onLoad = func(string, string, []devmapper.Table) { ring = k.session }
+			if err := m.CheckDestination(ctx); errors.Is(err, unix.ENOENT) != refuse || (err != nil) != refuse {
+				t.Fatalf("CheckDestination = %v, want the kernel's refusal: %v", err, refuse)
+			}
+			if len(f.loaded) != 1 {
+				t.Fatalf("loaded %d targets, want the destination alone", len(f.loaded))
+			}
+			if got := f.loaded[0].(devmapper.CryptTable); got.Encryption != l.New.Cipher || got.Start != 0 || got.Length != l.Length || got.BackendOffset != l.Offset {
+				t.Fatalf("loaded %+v, want the whole segment under the new key", got)
+			}
+			if len(f.suspended)+len(f.resumed) != 0 || f.infoFlags["vol"] != 0 || len(f.inactive) != 0 {
+				t.Fatalf("suspended %v, resumed %v, flags %#x, pending %d; want the mapping as it was", f.suspended, f.resumed, f.infoFlags["vol"], len(f.inactive))
+			}
+			if n := k.linkedKeys(ring); n != 0 {
+				t.Fatalf("the check left %d keys in the ring of the load", n)
+			}
+			// The table for the old key alone still loads: only the
+			// destination was refused.
+			if err := m.Suspend(ctx); err != nil {
+				t.Fatalf("Suspend: %v", err)
+			}
+			if err := m.Reload(ctx, 0); err != nil {
+				t.Fatalf("Reload(0): %v", err)
+			}
+		})
+	}
+}
+
+// TestOnlineRotationDiscardsADestinationCheckLeftPending: a run that died
+// before it cleared the table it checked leaves it on the running mapping. The
+// next run discards exactly that table; the same table with another boundary,
+// or on a mapping an administrator suspended, is refused and stays.
+func TestOnlineRotationDiscardsADestinationCheckLeftPending(t *testing.T) {
+	ctx := context.Background()
+	l := liveLayout(t)
+	for name, c := range map[string]struct {
+		flags  uint32
+		done   uint64
+		resume bool
+		ok     bool
+	}{
+		"fresh":                 {done: l.Length, ok: true},
+		"recovery":              {done: l.Length, resume: true, ok: true},
+		"suspended recovery":    {flags: unix.DM_SUSPEND_FLAG, done: l.Length, resume: true, ok: true},
+		"fresh, part of a run":  {done: 1 << 20},
+		"fresh, suspended":      {flags: unix.DM_SUSPEND_FLAG, done: l.Length},
+		"recovery, part of one": {done: 2 << 20, resume: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := liveFakes(t, "vol")
+			f.infoFlags = map[string]uint32{"vol": c.flags | unix.DM_INACTIVE_PRESENT_FLAG}
+			f.inactive = map[string]dmpkg.LiveTable{"vol": livePendingTable(t, c.done)}
+			l := liveLayout(t)
+			l.Resume, l.Done = c.resume, 1<<20
+			cerr := checkLive(ctx, "vol", liveHeaderUUID, layoutTarget(l))
+			m, err := openLive(ctx, "vol", liveHeaderUUID, l)
+			if !c.ok {
+				if !errors.Is(cerr, ErrBusy) || !errors.Is(err, ErrBusy) || len(f.cleared) != 0 {
+					t.Fatalf("checkLive = %v, openLive = %v, cleared %v; want ErrBusy with the table left", cerr, err, f.cleared)
+				}
+				return
+			}
+			if cerr != nil || err != nil {
+				t.Fatalf("checkLive = %v, openLive = %v", cerr, err)
+			}
+			t.Cleanup(func() { _ = m.Close() })
+			if len(f.cleared) != 0 {
+				t.Fatal("opening the mapping discarded the table")
+			}
+			if err := m.CheckDestination(ctx); err != nil {
+				t.Fatalf("CheckDestination: %v", err)
+			}
+			if len(f.cleared) != 2 || len(f.inactive) != 0 || len(f.resumed) != 0 {
+				t.Fatalf("cleared %v, pending %d, resumed %v; want the old table and the check's own cleared", f.cleared, len(f.inactive), f.resumed)
+			}
+		})
+	}
+}
+
+// TestOnlineRotationDestinationCheckKeepsAnotherManagersTable: a table loaded
+// after the check's own is not cleared for it.
+func TestOnlineRotationDestinationCheckKeepsAnotherManagersTable(t *testing.T) {
+	ctx := context.Background()
+	f, _ := liveFakes(t, "vol")
+	m, err := openLive(ctx, "vol", liveHeaderUUID, liveLayout(t))
+	if err != nil {
+		t.Fatalf("openLive: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	f.onLoad = func(string, string, []devmapper.Table) { f.inactive["vol"] = foreignTable(t) }
+	if err := m.CheckDestination(ctx); !errors.Is(err, ErrBusy) {
+		t.Fatalf("CheckDestination over another manager's load = %v, want ErrBusy", err)
+	}
+	if got, ok := f.inactive["vol"]; !ok || !slices.Equal(refs(got), refs(foreignTable(t))) || len(f.cleared) != 0 {
+		t.Fatalf("pending %v (%v), cleared %v; want the other manager's table left", refs(got), ok, f.cleared)
+	}
+}

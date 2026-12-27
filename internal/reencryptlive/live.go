@@ -49,6 +49,11 @@ type Layout struct {
 
 // Mapping is a live dm-crypt mapping an online rotation drives.
 type Mapping interface {
+	// CheckDestination has the kernel build the table that maps the whole
+	// segment under the new key, and discards it: nothing is suspended or
+	// resumed, and the live table stays. A run calls it before it commits,
+	// so a destination the kernel cannot serve changes nothing.
+	CheckDestination(ctx context.Context) error
 	// Suspend blocks the mapping's I/O after flushing what is in flight.
 	Suspend(ctx context.Context) error
 	// Reload loads a table that maps the first done bytes under the new

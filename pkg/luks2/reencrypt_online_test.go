@@ -48,6 +48,9 @@ type fakeLive struct {
 	suspendErr error
 	reloadErr  error
 	restoreErr error
+	// destErr refuses the destination table; destChecks counts the checks.
+	destErr    error
+	destChecks int
 	// openErr refuses the mapping when the run opens it.
 	openErr error
 	// checked records each target the checker was asked about, checkUUID
@@ -60,6 +63,12 @@ type fakeLive struct {
 func (f *fakeLive) Suspend(context.Context) error {
 	f.calls = append(f.calls, liveCall{op: "suspend"})
 	return f.suspendErr
+}
+
+// CheckDestination records the check of the destination table.
+func (f *fakeLive) CheckDestination(context.Context) error {
+	f.destChecks++
+	return f.destErr
 }
 
 // Close records the run's release of the mapping.
@@ -1048,5 +1057,44 @@ func TestReencryptOnlinePinsTheMappingBeforeTheHeader(t *testing.T) {
 		if fmt.Sprint(pinned) != fmt.Sprint(got) || pinned.New.Cipher != "aes-cbc-essiv:sha256" {
 			t.Fatalf("layout pinned before the header %+v, layout of the header %+v", pinned, got)
 		}
+	})
+}
+
+// TestReencryptOnlineChecksTheDestinationFirst: a kernel that serves the
+// current cipher and not the destination's refuses the rotation before it is
+// committed, and a resumed one before it touches the mapping or the volume.
+func TestReencryptOnlineChecksTheDestinationFirst(t *testing.T) {
+	refused := errors.New("the kernel has no such cipher")
+	check := func(t *testing.T, f *reencFixture, before []byte, live *fakeLive, err error) {
+		t.Helper()
+		if !errors.Is(err, refused) {
+			t.Fatalf("a destination the kernel refuses: %v, want the load's error", err)
+		}
+		if live.opened != 1 || live.destChecks != 1 || live.closed != 1 || len(live.calls) != 0 {
+			t.Fatalf("opened %d, checked %d, closed %d, calls %v; want one check on a mapping then released untouched",
+				live.opened, live.destChecks, live.closed, live.calls)
+		}
+		if !bytes.Equal(readFileBytes(t, f.path), before) {
+			t.Fatal("a refused destination changed the volume")
+		}
+	}
+	t.Run("start", func(t *testing.T) {
+		f := rotFixture(t, 512)
+		before := readFileBytes(t, f.path)
+		live := &fakeLive{destErr: refused}
+		live.install(t)
+		v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+		_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Cipher: "aes-cbc-essiv:sha256", Keyslots: rotSlot0(t)})
+		check(t, f, before, live, err)
+	})
+	t.Run("resume", func(t *testing.T) {
+		f := newReencFixture(t, 512)
+		if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		before := readFileBytes(t, f.path)
+		live := &fakeLive{destErr: refused}
+		live.install(t)
+		check(t, f, before, live, f.runOnline(t, reencTestSys()))
 	})
 }

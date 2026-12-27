@@ -735,6 +735,13 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 			return err
 		}
 	}
+	if r.live != nil && opts.live == nil {
+		// A fresh rotation checked this before it wrote the init header; a
+		// resumed one may run on a kernel that cannot serve the destination.
+		if err := r.live.CheckDestination(ctx); err != nil {
+			return err
+		}
+	}
 	if r.live == nil {
 		// Every read-only check has passed: only now may a stale copy be
 		// repaired from the verified one.
@@ -908,7 +915,8 @@ func openLiveMapping(ctx context.Context, dev *keyslotDevice, hdr *header.Binary
 }
 
 // openPlannedMapping opens, and so pins, the volume's active mapping for a
-// rotation whose header is still to be written. planned is the metadata of
+// rotation whose header is still to be written, and checks that the kernel
+// accepts the destination table. planned is the metadata of
 // reencryptPlannedSegments, whose segments the init header will record.
 func openPlannedMapping(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, planned *header.Metadata, name, prevID string, oldKey, newKey enclave.ByteAccess) (reencryptlive.Mapping, error) {
 	prev, err := reencryptSideOf(planned, prevID, dev.sys)
@@ -927,8 +935,17 @@ func openPlannedMapping(ctx context.Context, dev *keyslotDevice, hdr *header.Bin
 	if err := reencryptHoldsData(length); err != nil {
 		return nil, err
 	}
-	return openLiveMapping(ctx, dev, hdr, planned, name, liveMappingParams{prevID: prevID, finalID: reencryptPlannedID,
+	live, err := openLiveMapping(ctx, dev, hdr, planned, name, liveMappingParams{prevID: prevID, finalID: reencryptPlannedID,
 		oldKey: oldKey, newKey: newKey, offset: final.offset, length: length})
+	if err != nil {
+		return nil, err
+	}
+	// The kernel first sets the new cipher up when a table with it is
+	// loaded: done now, and not after the first zone is rewritten.
+	if err := live.CheckDestination(ctx); err != nil {
+		return nil, errors.Join(err, live.Close())
+	}
+	return live, nil
 }
 
 // reencryptPlannedID names the destination segment in the metadata of
