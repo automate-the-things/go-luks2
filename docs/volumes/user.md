@@ -1,6 +1,6 @@
 # Volumes — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ## Prerequisites
@@ -142,8 +142,9 @@ process stays running.
 | Symptom | Likely cause | Next step |
 |---|---|---|
 | `open` fails with `master key verification failed` | Wrong passphrase, or damaged key material (the two look the same) | Try the passphrase again; if certain it is right, check with another keyslot or a recovery key ([recovery-keys](../recovery-keys/user.md)) |
-| `open` fails with `kernel keyring` | Keyring syscalls blocked or unsupported | Inside a container, allow `add_key`/`keyctl`/`request_key` in seccomp |
-| `close` fails with `device-mapper target is held open` | Something still has the mapping open (a mount, a ZFS pool) | Find the holder; `fuser -mv <mountpoint>` if it was mounted |
+| `open` fails with `session keyring` | Keyring syscalls blocked or unsupported, or the kernel key quota is full | Follow the remedy that ends the message; inside a container, allow `add_key`/`keyctl`/`request_key` in seccomp |
+| `close` fails with `volume is still mounted` | A filesystem on the mapping is mounted | `luks2 unmount <mountpoint>`; if that reports it busy, `fuser -mv <mountpoint>` lists the processes using it |
+| `close` fails with `device-mapper target is held open` | Something `close` cannot see as a mount still has the mapping open (a ZFS pool, a mount in another mount namespace) | Find the holder with the commands the message prints |
 | `mount` refuses with "carries no signature blkid recognizes" or "carries more than one filesystem signature" | `blkid` could not pick one filesystem type | With no signature, make a filesystem first; otherwise pass `--type`/`-t` explicitly |
 | A key file "does not work" though the text looks right | The trailing newline from `echo` is part of the passphrase | Use `printf %s` instead of `echo` when writing the key file, or know that `create` wrote the passphrase with the newline it was given — see [cli.md](cli.md#the-trailing-newline) |
 | `create` on a block device refuses, naming a filesystem or LUKS signature | The device already holds data | Confirm it is the right device, then `--force` |
