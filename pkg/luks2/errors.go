@@ -391,7 +391,7 @@ type NotLockedMemoryError = secret.NotLockedMemoryError
 // argument shape and cleartext header fields only, never key or passphrase
 // content.
 
-// KDFCalibrationError reports that BenchmarkPBKDF2 could not determine an
+// KDFCalibrationError reports that CalibratePBKDF2 could not determine an
 // iteration count for the requested time budget, and carries what the probe
 // saw so the condition can be diagnosed without re-running it.
 //

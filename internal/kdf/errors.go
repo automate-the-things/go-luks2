@@ -21,8 +21,8 @@ var (
 	ErrCalibrationImmeasurable  = errors.New("no probe ran long enough to be timed; the clock is not advancing")
 )
 
-// CalibrationError reports why BenchmarkPBKDF2-style calibration could not
-// produce an iteration count.
+// CalibrationError reports why CalibratePBKDF2 could not produce an
+// iteration count.
 type CalibrationError struct {
 	// Hash is the hash algorithm the calibration was for, as the caller
 	// spelled it.
@@ -52,5 +52,3 @@ func (e *CalibrationError) Error() string {
 // can match the sentinel without depending on this type, and keeps the
 // underlying cause reachable too.
 func (e *CalibrationError) Unwrap() []error { return []error{ErrKDFCalibration, e.Err} }
-
-// A refused cost is luks2.KDFCostError; ForcedPBKDF2Iterations reports it as errs.ErrInvalidArgument.
