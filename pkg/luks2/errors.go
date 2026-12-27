@@ -50,6 +50,8 @@ var (
 	// A FIPS-refused algorithm is NOT this error -- that is
 	// ErrFIPSNotApproved, because the algorithm is implemented and the mode
 	// refuses it, which is a different thing for an operator to be told.
+	// Volume.Reencrypt's refusal of a destination cipher in FIPS mode is the
+	// one that matches both.
 	ErrUnsupported = device.ErrUnsupported
 
 	// ErrNoSpace indicates a container has no room left for what was asked

@@ -60,7 +60,7 @@ non-approved keyslots removed.
 
 | Identifier | Meaning |
 |---|---|
-| `ErrFIPSNotApproved` | The requested algorithm is not approved by the Go Cryptographic Module and the process runs in FIPS mode (Argon2, SHA-1) |
+| `ErrFIPSNotApproved` | The requested algorithm is not approved by the Go Cryptographic Module and the process runs in FIPS mode (Argon2, SHA-1, or `aes-cbc-essiv:sha256` as the data cipher of a rotation; the cipher refusal matches `ErrUnsupported` too) |
 | `ErrFIPSImportRequired`, `*FIPSImportRequiredError` (`Device`, `Keyslots`, `Digests`) | The refusal of a volume that needs `MigrateToFIPS`; `Keyslots` and `Digests` are `[]NonApprovedKDF` |
 | `NonApprovedKDF` (`ID`, `Type`, `Hash`, `Reason`), `(NonApprovedKDF).String()` | One keyslot or digest the policy does not approve, and why |
 | `ErrFIPSMigration`, `*FIPSMigrationError` (`Device`, `Stage`, `State`, `Err`) | A failed `MigrateToFIPS` |
