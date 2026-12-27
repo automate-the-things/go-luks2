@@ -8,12 +8,14 @@ package interop_test
 
 import (
 	"context"
-	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,14 +87,6 @@ func reencryptPass(t *testing.T) enclave.ByteAccess {
 // resumeOurs continues a reencryption on device with this library.
 func resumeOurs(t *testing.T, device string) {
 	t.Helper()
-	if err := tryResumeOurs(t, device); err != nil {
-		t.Fatalf("ResumeReencrypt: %v", err)
-	}
-}
-
-// tryResumeOurs is resumeOurs that returns the resume's refusal.
-func tryResumeOurs(t *testing.T, device string) error {
-	t.Helper()
 	ctx := context.Background()
 	v, err := luks2.Open(ctx, device)
 	if err != nil {
@@ -104,28 +98,12 @@ func tryResumeOurs(t *testing.T, device string) error {
 		Progress: func(p luks2.ReencryptProgress) { last = p },
 	})
 	if err != nil {
-		return err
+		t.Fatalf("ResumeReencrypt: %v", err)
 	}
 	key.Destroy()
 	if last.Total == 0 || last.Done != last.Total {
 		t.Fatalf("the last progress report is %+v, want done at the total", last)
 	}
-	return nil
-}
-
-// deviceSum hashes everything on device.
-func deviceSum(t *testing.T, device string) [sha256.Size]byte {
-	t.Helper()
-	f, err := os.Open(device)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		t.Fatalf("reading %s: %v", device, err)
-	}
-	return [sha256.Size]byte(h.Sum(nil))
 }
 
 // TestInteropResumeCryptsetupInitOnly: cryptsetup writes the reencryption
@@ -142,53 +120,127 @@ func TestInteropResumeCryptsetupInitOnly(t *testing.T) {
 	assertCryptsetupReads(t, loopDev, plaintext, "reenc-init-only-read", "cryptsetup, after this library finished its reencryption")
 }
 
-// TestInteropResumeInterruptedCryptsetup: cryptsetup is killed in the middle
-// of its run, as by a crash, leaving its last checkpoint and possibly a hot
-// zone. Between zones this library resumes from there. A hot zone it would
-// have to write again it refuses, since a checksum zone torn in that write
-// cannot be recovered: the volume stays as it is and cryptsetup finishes it.
-func TestInteropResumeInterruptedCryptsetup(t *testing.T) {
-	loopDev, plaintext := reencryptVolume(t, "reenc-interrupted", 256)
-	args := append([]string{"reencrypt", "--init-only", "--batch-mode"}, reencryptKDF...)
-	cryptsetupWithPassphrase(t, append(args, loopDev)...)
-
-	// 4 KiB hot zones make the run tens of thousands of zones, each with its
-	// header commits, so it runs for well over a minute. The interrupt is a
-	// kill, as a crash or power loss is: cryptsetup finishes its run on a
-	// SIGINT it takes before or inside the loop, which left the volume fully
-	// reencrypted and the test measuring nothing. A kill that lands before
-	// the run starts leaves the init-only state, still a reencryption for
-	// this library to resume; one inside a zone leaves a hot zone to recover.
-	cmd := cryptsetupCommand(fipsImportPassphrase, "reencrypt", "--resume-only", "--batch-mode", "--hotzone-size", "4k", loopDev)
+// interruptCryptsetup continues a reencryption on device with cryptsetup and
+// kills it after a while, as a crash or power loss would. A SIGINT would not
+// do: cryptsetup finishes its run on one it takes before or inside the loop,
+// and the test would measure nothing.
+func interruptCryptsetup(t *testing.T, device, hotzone string, after time.Duration) {
+	t.Helper()
+	cmd := cryptsetupCommand(fipsImportPassphrase, "reencrypt", "--resume-only", "--batch-mode", "--hotzone-size", hotzone, device)
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting cryptsetup reencrypt: %v", err)
 	}
-	time.Sleep(time.Second)
+	time.Sleep(after)
 	_ = cmd.Process.Kill()
 	err := cmd.Wait()
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) {
 		t.Fatalf("cryptsetup reencrypt: %v\n%s", err, out.String())
 	}
-	if !inReencryption(t, loopDev) {
+	if !inReencryption(t, device) {
 		t.Fatalf("cryptsetup finished before the interrupt; the test would measure nothing\n%s", out.String())
 	}
-	before := deviceSum(t, loopDev)
-	who := "cryptsetup, after this library resumed its interrupted run"
-	if err := tryResumeOurs(t, loopDev); err != nil {
-		// The kill landed inside a hot zone whose recovery write could tear.
-		if !errors.Is(err, luks2.ErrUnsupported) || !strings.Contains(err.Error(), "inside the hot zone") {
-			t.Fatalf("ResumeReencrypt: %v", err)
-		}
-		if deviceSum(t, loopDev) != before {
-			t.Fatal("the refused resume changed the volume")
-		}
-		cryptsetupWithPassphrase(t, "reencrypt", "--resume-only", "--batch-mode", loopDev)
-		who = "cryptsetup, after it finished the run this library refused"
+}
+
+// recordedHotZone returns where on device the hot zone its header records
+// lies, and its length; ok is false between zones.
+func recordedHotZone(t *testing.T, device string) (offset, length int64, ok bool) {
+	t.Helper()
+	var doc struct {
+		Segments map[string]struct {
+			Offset string   `json:"offset"`
+			Size   string   `json:"size"`
+			Flags  []string `json:"flags"`
+		} `json:"segments"`
 	}
-	assertCryptsetupReads(t, loopDev, plaintext, "reenc-interrupted-read", who)
+	if err := json.Unmarshal([]byte(run(t, "cryptsetup", "luksDump", "--dump-json-metadata", device)), &doc); err != nil {
+		t.Fatalf("the metadata of %s: %v", device, err)
+	}
+	for _, seg := range doc.Segments {
+		if !slices.Contains(seg.Flags, "in-reencryption") {
+			continue
+		}
+		var err error
+		if offset, err = strconv.ParseInt(seg.Offset, 10, 64); err != nil {
+			t.Fatalf("hot zone offset: %v", err)
+		}
+		if length, err = strconv.ParseInt(seg.Size, 10, 64); err != nil {
+			t.Fatalf("hot zone size: %v", err)
+		}
+		return offset, length, true
+	}
+	return 0, 0, false
+}
+
+// TestInteropResumeInterruptedCryptsetup: cryptsetup is killed in the middle
+// of its run, leaving its last checkpoint and possibly a hot zone. A 4 KiB
+// hot zone is one write, which a kill leaves done or not done, so this
+// library resumes from wherever the kill landed.
+func TestInteropResumeInterruptedCryptsetup(t *testing.T) {
+	loopDev, plaintext := reencryptVolume(t, "reenc-interrupted", 256)
+	args := append([]string{"reencrypt", "--init-only", "--batch-mode"}, reencryptKDF...)
+	cryptsetupWithPassphrase(t, append(args, loopDev)...)
+	// 4 KiB hot zones make the run tens of thousands of zones, each with its
+	// header commits, so it runs for well over a minute. A kill that lands
+	// before the run starts leaves the init-only state, still a reencryption
+	// for this library to resume.
+	interruptCryptsetup(t, loopDev, "4k", time.Second)
+	resumeOurs(t, loopDev)
+	assertCryptsetupReads(t, loopDev, plaintext, "reenc-interrupted-read", "cryptsetup, after this library resumed its interrupted run")
+}
+
+// TestInteropResumeCryptsetupHotZoneStillOld: cryptsetup committed a
+// checksum hot zone and stopped before it wrote any of it. The kill is
+// repeated until it lands inside a zone, and the zone's old ciphertext is
+// then put back, so the state under test does not depend on when the kill
+// came. This library must finish that run itself.
+func TestInteropResumeCryptsetupHotZoneStillOld(t *testing.T) {
+	loopDev, plaintext := reencryptVolume(t, "reenc-zone-old", 256)
+	dev, err := os.OpenFile(loopDev, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dev.Close() }()
+	// The rotation moves no data, so a zone's old ciphertext is what lay at
+	// its offset before.
+	old := filepath.Join(t.TempDir(), "old.img")
+	before, err := os.Create(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = before.Close() }()
+	if _, err := io.Copy(before, dev); err != nil {
+		t.Fatalf("copying the volume: %v", err)
+	}
+
+	args := append([]string{"reencrypt", "--init-only", "--batch-mode", "--resilience", "checksum"}, reencryptKDF...)
+	cryptsetupWithPassphrase(t, append(args, loopDev)...)
+	var offset, length int64
+	for i, ok := 0, false; !ok; i++ {
+		if i == 40 {
+			t.Fatal("no kill of cryptsetup landed inside a hot zone")
+		}
+		interruptCryptsetup(t, loopDev, "64k", 700*time.Millisecond+time.Duration(i)*13*time.Millisecond)
+		offset, length, ok = recordedHotZone(t, loopDev)
+	}
+	zone := make([]byte, length)
+	if _, err := before.ReadAt(zone, offset); err != nil {
+		t.Fatalf("reading the old hot zone: %v", err)
+	}
+	if _, err := dev.WriteAt(zone, offset); err != nil {
+		t.Fatalf("putting the old hot zone back: %v", err)
+	}
+	if err := dev.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if at, _, ok := recordedHotZone(t, loopDev); !ok || at != offset {
+		t.Fatalf("the header no longer records the hot zone at %d", offset)
+	}
+
+	resumeOurs(t, loopDev)
+	assertCryptsetupReads(t, loopDev, plaintext, "reenc-zone-old-read", "cryptsetup, after this library went back before its hot zone")
 }
 
 // TestInteropCryptsetupResumesOurs: this library's rotation is canceled part

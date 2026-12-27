@@ -11,10 +11,10 @@ import (
 type fakeMapping struct{}
 
 func (fakeMapping) CheckDestination(context.Context) error { return nil }
-func (fakeMapping) Suspend(context.Context) error        { return nil }
-func (fakeMapping) Reload(context.Context, uint64) error { return nil }
-func (fakeMapping) Restore(context.Context) error        { return nil }
-func (fakeMapping) Close() error                         { return nil }
+func (fakeMapping) Suspend(context.Context) error          { return nil }
+func (fakeMapping) Reload(context.Context, uint64) error   { return nil }
+func (fakeMapping) Restore(context.Context) error          { return nil }
+func (fakeMapping) Close() error                           { return nil }
 
 // withDriver registers d for the test and restores the previous driver.
 func withDriver(t *testing.T, d Driver) {

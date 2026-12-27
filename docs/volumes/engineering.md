@@ -729,8 +729,8 @@ Journal is the default. A fresh checksum run is refused with
 `ErrUnsupported`: no write path this library uses guarantees that a block is
 written untorn across a power cut, and a sector torn inside an encryption
 sector matches no checksum, so the zone would be lost. A checksum run another
-tool started is still resumed, unless it stopped inside a hot zone that has to
-be written again (below); a block is read as new only where its checksum
+tool started is still resumed, unless it stopped inside a hot zone that was
+written in part (below); a block is read as new only where its checksum
 proves it. A fresh checksum run needs data of a whole number of checksum
 blocks; a resumed one whose data ends inside a block moves to journal.
 
@@ -778,7 +778,12 @@ loaded, recovers the zone, and reloads and resumes the mapping. A refusal comes
 before the first suspend and before either header copy or the data is written.
 Before the init header and before the first suspend the run loads two
 zero-filled keys into a private kernel keyring, so a keyring that refuses them
-stops the run there. A table that does not load while no data was written since
+stops the run there. The mapping is opened, checked and pinned before the init
+header, and stays pinned to the end of the run. The table of the finished
+rotation, the whole segment under the new key, is loaded into the inactive slot
+and cleared again before the init header, and again before a resume writes: a
+cipher, sector size or key the kernel refuses changes nothing on the volume.
+A table that does not load while no data was written since
 the suspend is given up: the mapping runs again on the table it had.
 
 Two gaps stay, because the kernel offers no atomic step for either. The
@@ -793,7 +798,8 @@ reencryption state; any other opener leaves both copies as they are.
 
 **Interop**. `test/integration/interop/reencrypt_test.go` runs on inactive
 loop devices: this library resumes a run `cryptsetup reencrypt --init-only`
-started and one cryptsetup was killed in (SIGKILL); cryptsetup
+started, one cryptsetup was killed in (SIGKILL) and one whose recorded hot
+zone still holds the old ciphertext; cryptsetup
 `--resume-only` finishes a run of this library canceled part way under
 journal and none resilience, and a fresh checksum run is refused with the
 volume unchanged; and a finished rotation with a cipher change and two rebound
@@ -874,12 +880,16 @@ journal resilience: the reencrypt keyslot is rewritten over the same area
 over it, as cryptsetup does when a resume changes the resilience. A hot zone
 found on resume is read against its checksums first. When it already holds
 the new ciphertext throughout, nothing is written to it and the run goes on.
-When it has to be written, a crash in that write could tear an encryption
-sector, which matches no checksum, and a journal cannot protect it: the
-keyslot area holds the checksums, the only recovery data there is. So on a
-device without a large enough atomic write unit the resume is `ErrUnsupported`
-and both header copies and the data stay as they are; `cryptsetup reencrypt
---resume-only` can finish such a run. Where writes cannot tear, a second crash
+When every block still matches its old checksum, no write of it started: the
+run commits the boundary before the zone, moves to journal there and does the
+zone again. That first header write is made with an online mapping suspended,
+which it stays if the write fails, because the header still names the zone's
+checksums. When the zone holds old and new blocks, its write could tear an
+encryption sector, which matches no checksum, and a journal cannot protect it:
+the keyslot area holds the checksums, the only recovery data there is. So on a
+device without a large enough atomic write unit that resume is
+`ErrUnsupported` and both header copies and the data stay as they are;
+`cryptsetup reencrypt --resume-only` can finish such a run. Where writes cannot tear, a second crash
 during the recovery write is recovered like the first.
 
 **Checkpoint size.** Start and resume encode the largest checkpoint the run

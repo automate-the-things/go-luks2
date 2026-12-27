@@ -561,7 +561,7 @@ func TestReencryptRecoverZoneBoundsTheHotzone(t *testing.T) {
 			// No device: a zone that passes the bounds would panic on r.dev.
 			r := &reencryptRunner{block: block, hashSize: hashSize, areaSize: areaSize,
 				dataSize: tc.dataSize, resilience: tc.resilience}
-			if err := r.recoverZone(context.Background(), tc.zone); !errors.Is(err, ErrInvalidHeader) {
+			if err := r.recoverZone(context.Background(), tc.zone, false); !errors.Is(err, ErrInvalidHeader) {
 				t.Fatalf("recoverZone: %v, want ErrInvalidHeader", err)
 			}
 		})

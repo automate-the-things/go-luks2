@@ -46,6 +46,8 @@ type fakeLive struct {
 	layout     reencryptlive.Layout
 	calls      []liveCall
 	suspendErr error
+	// onSuspend runs in each Suspend, as a write that lands before it does.
+	onSuspend  func()
 	reloadErr  error
 	restoreErr error
 	// destErr refuses the destination table; destChecks counts the checks.
@@ -62,6 +64,9 @@ type fakeLive struct {
 
 func (f *fakeLive) Suspend(context.Context) error {
 	f.calls = append(f.calls, liveCall{op: "suspend"})
+	if f.onSuspend != nil {
+		f.onSuspend()
+	}
 	return f.suspendErr
 }
 

@@ -10,7 +10,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -66,55 +68,166 @@ func (f *reencFixture) journalParams() header.ReencryptInitParams {
 	return p
 }
 
-// TestResumeRefusesAHotZoneItsWriteCouldTear: a checksum hot zone that must
-// be written again, on a device that gives no atomic write unit, is refused
-// before any write. A crash during that write could leave a sector neither
-// old nor new, and the checksums hold no copy of it. The volume, its stale
-// header copy included, stays as it is and still finishes where writes
-// cannot tear.
+// TestResumeRefusesAHotZoneItsWriteCouldTear: a checksum hot zone written in
+// part, on a device that gives no atomic write unit, is refused before any
+// write. A crash during that write could leave a sector neither old nor new,
+// and the checksums hold no copy of it. The volume, its stale header copy
+// included, stays as it is and still finishes where writes cannot tear.
 func TestResumeRefusesAHotZoneItsWriteCouldTear(t *testing.T) {
-	for _, op := range []string{"write the hot zone data", "write the post-zone header"} {
-		for _, online := range []bool{false, true} {
-			name := op + "/offline"
-			if online {
-				name = op + "/online"
-			}
-			t.Run(name, func(t *testing.T) {
-				f := newReencFixture(t, 512)
-				oldPos := reencTestPos(t, f.side(t, "0").offset)
-				oldData := f.raw(t, oldPos, len(f.plain))
-				f.crashAt(t, f.params(), op, 1)
-				if op == "write the post-zone header" {
-					at := int64(f.zone)
-					writeBytesAt(t, f.path, oldPos+at, oldData[at:at+512])
-				}
-				reencTestStaleSecondary(t, f.path)
-				before := readFileBytes(t, f.path)
+	for _, online := range []bool{false, true} {
+		t.Run(onlineName(online), func(t *testing.T) {
+			f := newReencFixture(t, 512)
+			oldPos := reencTestPos(t, f.side(t, "0").offset)
+			oldData := f.raw(t, oldPos, len(f.plain))
+			f.crashAt(t, f.params(), "write the post-zone header", 1)
+			at := int64(f.zone)
+			writeBytesAt(t, f.path, oldPos+at, oldData[at:at+512])
+			reencTestStaleSecondary(t, f.path)
+			before := readFileBytes(t, f.path)
 
+			live := &fakeLive{}
+			live.install(t)
+			err := f.runEither(t, atomicUnitSys(0), online)
+			if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "could leave a sector nothing restores") {
+				t.Fatalf("resume: %v, want ErrUnsupported with the reason", err)
+			}
+			if len(live.calls) != 0 {
+				t.Fatalf("mapping calls %v before the refusal, want none", live.calls)
+			}
+			if !bytes.Equal(before, readFileBytes(t, f.path)) {
+				t.Fatal("the refused resume changed the volume")
+			}
+			if err := f.run(t, context.Background(), reencTestSys(), f.oldKey, f.newKey); err != nil {
+				t.Fatalf("resume where writes cannot tear: %v", err)
+			}
+			f.checkDone(t)
+		})
+	}
+}
+
+func onlineName(online bool) string {
+	if online {
+		return "online"
+	}
+	return "offline"
+}
+
+// runEither is run or runOnline.
+func (f *reencFixture) runEither(t *testing.T, sys volumeSys, online bool) error {
+	t.Helper()
+	if online {
+		return f.runOnline(t, sys)
+	}
+	return f.run(t, context.Background(), sys, f.oldKey, f.newKey)
+}
+
+// TestResumeReturnsBeforeAHotZoneStillOld: a crash after a checksum zone's
+// checkpoint and before its data leaves every block old. On a device that
+// gives no atomic write unit the run returns to the boundary before that
+// zone, durably, and only then goes on, under journal.
+func TestResumeReturnsBeforeAHotZoneStillOld(t *testing.T) {
+	const boundary = "return to the boundary before the hot zone"
+	for _, zone := range []int{0, 1} {
+		for _, online := range []bool{false, true} {
+			t.Run(fmt.Sprintf("zone %d/%s", zone, onlineName(online)), func(t *testing.T) {
+				f := newReencFixture(t, 512)
+				f.crashAt(t, f.params(), "write the hot zone data", zone)
 				live := &fakeLive{}
 				live.install(t)
-				var err error
+				sys := atomicUnitSys(0)
+				var ops []string
+				sys.keyslotWriteStep = func(ctx context.Context, _ *keyslotDevice, op string) error {
+					if len(ops) == 0 || ops[len(ops)-1] != op {
+						ops = append(ops, op)
+					}
+					return ctx.Err()
+				}
+				if err := f.runEither(t, sys, online); err != nil {
+					t.Fatalf("resume: %v", err)
+				}
+				want := []string{boundary, "switch the reencryption to journal resilience", "store the hot zone journal"}
+				if len(ops) < len(want) || !slices.Equal(ops[:len(want)], want) {
+					t.Fatalf("the resume wrote %q, want it to start with %q", ops, want)
+				}
+				if slices.Contains(ops, "write the recovered hot zone") || slices.Contains(ops, "store the hot zone checksums") {
+					t.Fatalf("the resume wrote a checksum zone: %q", ops)
+				}
 				if online {
-					err = f.runOnline(t, atomicUnitSys(0))
-				} else {
-					err = f.run(t, context.Background(), atomicUnitSys(0), f.oldKey, f.newKey)
-				}
-				if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "could leave a sector nothing restores") {
-					t.Fatalf("resume: %v, want ErrUnsupported with the reason", err)
-				}
-				if len(live.calls) != 0 {
-					t.Fatalf("mapping calls %v before the refusal, want none", live.calls)
-				}
-				if !bytes.Equal(before, readFileBytes(t, f.path)) {
-					t.Fatal("the refused resume changed the volume")
-				}
-				if err := f.run(t, context.Background(), reencTestSys(), f.oldKey, f.newKey); err != nil {
-					t.Fatalf("resume where writes cannot tear: %v", err)
+					start := uint64(zone) * f.zone
+					if len(live.calls) < 2 || live.calls[0].op != "suspend" || live.calls[1].op != "reload" || live.calls[1].done != start {
+						t.Fatalf("mapping calls %v, want a suspend and a reload at %d first", live.calls, start)
+					}
 				}
 				f.checkDone(t)
 			})
 		}
 	}
+}
+
+// TestResumeReturningBeforeAHotZoneSurvivesACrash cuts that return before
+// each of its two header writes: the next resume finishes, and an online
+// mapping stays suspended while the header still names the zone's checksums.
+func TestResumeReturningBeforeAHotZoneSurvivesACrash(t *testing.T) {
+	for _, op := range []string{"return to the boundary before the hot zone", "switch the reencryption to journal resilience"} {
+		for _, online := range []bool{false, true} {
+			t.Run(op+"/"+onlineName(online), func(t *testing.T) {
+				f := newReencFixture(t, 512)
+				f.crashAt(t, f.params(), "write the hot zone data", 1)
+				live := &fakeLive{}
+				live.install(t)
+				sys := crashSys(op, 0)
+				sys.atomicWriteUnit = atomicUnitSys(0).atomicWriteUnit
+				if err := f.runEither(t, sys, online); !errors.Is(err, errReencTestCrash) {
+					t.Fatalf("resume: %v, want the injected crash", err)
+				}
+				if online && op == "return to the boundary before the hot zone" {
+					if len(live.calls) != 1 || live.calls[0].op != "suspend" {
+						t.Fatalf("mapping calls %v, want the mapping left suspended", live.calls)
+					}
+				}
+				if err := f.runEither(t, atomicUnitSys(0), online); err != nil {
+					t.Fatalf("second resume: %v", err)
+				}
+				f.checkDone(t)
+			})
+		}
+	}
+}
+
+// TestResumeRefusesAHotZoneThatChanged: the zone is read again once the
+// mapping's I/O is stopped. One no longer wholly old is not given up: the
+// header keeps its checksums.
+func TestResumeRefusesAHotZoneThatChanged(t *testing.T) {
+	f := newReencFixture(t, 512)
+	f.crashAt(t, f.params(), "write the hot zone data", 1)
+	at := reencTestPos(t, f.side(t, "0").offset) + int64(f.zone)
+	block := f.raw(t, at, 512)
+	live := &fakeLive{}
+	live.onSuspend = func() {
+		live.onSuspend = nil
+		writeBytesAt(t, f.path, at, make([]byte, len(block)))
+	}
+	live.install(t)
+	if err := f.runOnline(t, atomicUnitSys(0)); err == nil {
+		t.Fatal("the run went on from a hot zone that changed under it")
+	}
+	writeBytesAt(t, f.path, at, block)
+	_, m, err := readHeaderForTest(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, in, err := m.ReencryptState()
+	if err != nil || !in {
+		t.Fatalf("the header is in no reencryption (%v)", err)
+	}
+	prog, err := st.Progress(m)
+	if err != nil || !prog.InHotzone || prog.Hotzone.Offset != f.zone {
+		t.Fatalf("the header records %+v (%v), want the hot zone at %d kept", prog, err, f.zone)
+	}
+	if err := f.runOnline(t, atomicUnitSys(0)); err != nil {
+		t.Fatalf("resume with the zone back: %v", err)
+	}
+	f.checkDone(t)
 }
 
 // TestResumeGoesOnFromAHotZoneAlreadyRewritten: a hot zone the crash left
