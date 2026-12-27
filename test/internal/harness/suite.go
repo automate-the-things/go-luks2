@@ -17,17 +17,17 @@ import (
 // the run's record open, points TMPDIR at a directory the run owns, and reaps
 // what previous runs left behind.
 //
-// It exists because the separate test processes (pkg/luks2 and each
-// test/integration/<package> directory) need identical setup, and setup copied
-// into each of them is setup that drifts in all but one.
+// It exists because the separate test processes (one per test/integration
+// package, and this package's own integration tests) need identical setup, and
+// setup copied into each of them is setup that drifts in all but one.
 type Suite struct {
 	Ledger  *Ledger
 	TempDir string
 	RunID   string
 
-	// Scope identifies the CONTAINER rather than this process, so the three
-	// test binaries that run inside one container agree on it and two
-	// containers never do. See volumename.go for why a name needs both terms.
+	// Scope identifies the CONTAINER rather than this process, so the test
+	// binaries that run inside one container agree on it and two containers
+	// never do. See volumename.go for why a name needs both terms.
 	Scope string
 
 	// Remover is the kernel side of Finish. It is a field rather than a
@@ -45,6 +45,13 @@ type Suite struct {
 // it, so there is no instant at which the suite could allocate a backing file
 // somewhere unrecorded. The reap comes last, after this run has its own id, so
 // it cannot mistake this run's ledger for a stale one.
+//
+// Any error means the suite must not run. It matches ErrVolumeName when no
+// scope can be named, ErrLedgerUnavailable when the state directory or the
+// ledger cannot be used, and otherwise is what Reap returned or the failure to
+// create the temp root. After an error the ledger and the temp root, where they
+// were created, stay on disk for the next run's reaper, and TMPDIR may already
+// point at that root.
 func BeginSuite(w io.Writer) (*Suite, error) {
 	stateDir := StateDir()
 	runID := NewRunID(os.Getpid(), time.Now().UnixNano())
@@ -82,7 +89,7 @@ func BeginSuite(w io.Writer) (*Suite, error) {
 	}
 	recordedRunRoot = tmpRoot
 
-	// The suites run sequentially, so only dead runs' ledgers remain; do not make them concurrent without revisiting this.
+	// Reap skips a ledger whose owner still holds its lock, so a suite running at the same time keeps its state.
 	if _, err := Reap(stateDir, runID, SystemRemover{}, w); err != nil {
 		_ = ledger.Close()
 		return nil, err
@@ -131,7 +138,8 @@ func verifyAllocationsLandUnder(root string) error {
 // So the record is checked against the HOST rather than against the verdict.
 // Whatever this run recorded and has not cleaned up is removed here, by exactly
 // the same identity rules the cross-run reaper uses, and the ledger survives
-// unless there is nothing left outstanding.
+// unless there is nothing left outstanding. A recorded name that something else
+// now holds is reported and left alone, and does not keep the ledger.
 //
 // # It returns the exit code the process must use
 //
