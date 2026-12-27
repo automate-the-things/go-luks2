@@ -11,9 +11,11 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
-// Error is this package's one error shape, aliased from internal/errs so a
-// caller outside the module can name the type without reaching into an
-// internal package. See errs.Error for the fields.
+// Error is this package's error shape, aliased from internal/errs so a caller
+// outside the module can name the type without reaching into an internal
+// package. See errs.Error for the fields. A helper that did not start or exited
+// non-zero is reported as a *HelperError instead, or as the cause of an *Error
+// when ctx had ended too, so match with errors.Is and errors.As.
 type Error = errs.Error
 
 // errAt is this package's boundary call into errs.At: every error passes
@@ -24,7 +26,10 @@ func errAt(op, path string, err error) error {
 	return errs.At("keyprovider", op, path, err)
 }
 
-// The sentinels every failure in this package matches.
+// The sentinels that classify this package's own failures. A ctx that ended is
+// reported as context.Canceled or context.DeadlineExceeded, and a failure of
+// the system, such as one to create a pipe, as luks2.ErrIO or as the error that
+// caused it.
 var (
 	// ErrInvalidArgument indicates a caller-supplied value this package
 	// cannot use: a helper path that is not absolute or not configured, a
@@ -37,13 +42,15 @@ var (
 	// the PIN was wrong. A helper that someone other than root or this
 	// process's user could have replaced -- the file, or a directory above
 	// it, is theirs or is group- or world-writable -- is not run, and
-	// matches this too.
+	// matches this too. Only a helper that failed to start or exited
+	// non-zero carries a *HelperError.
 	ErrHelperFailed = errors.New("keyprovider: key helper failed")
 
 	// ErrHelperOutput indicates a helper SUCCEEDED and produced something
 	// this package cannot use: too few lines, an empty credential, output
-	// that is not the expected encoding, or output still held open by a
-	// process the helper started.
+	// that is not the expected encoding or length, or output still held open
+	// by a process the helper started. Output of more than 64 KiB matches it
+	// too, whatever the helper's exit status.
 	//
 	// It is deliberately separate from ErrHelperFailed. A helper that
 	// exits 0 and prints the wrong thing is a protocol mismatch -- a
@@ -67,8 +74,9 @@ var (
 	ErrUnsupportedToken = errors.New("keyprovider: unsupported token type")
 )
 
-// HelperError reports that a helper binary could not be run, or ran and
-// refused.
+// HelperError reports that a helper binary could not be started, or ran and
+// refused. A helper that is missing or fails the trust checks is not started
+// at all, and is an *Error matching ErrHelperFailed with no HelperError in it.
 //
 // Stderr is included because it is where these helpers say what actually
 // happened -- "no device found", "PIN required", "operation denied" -- and
@@ -79,10 +87,11 @@ type HelperError struct {
 	// Path is the binary that was run.
 	Path string
 
-	// ExitCode is the helper's exit status, or -1 when it never ran.
+	// ExitCode is the helper's exit status, or -1 when it has none: it
+	// never ran, or a signal ended it.
 	ExitCode int
 
-	// Stderr is what the helper said, bounded at maxHelperStderr.
+	// Stderr is what the helper said, cut after the first 4 KiB.
 	Stderr string
 
 	// Kind classifies the failure. It is ErrHelperFailed on every path
@@ -90,7 +99,8 @@ type HelperError struct {
 	Kind error
 
 	// Err is the underlying cause: an exec error when the helper never
-	// ran, or its *exec.ExitError when it did.
+	// ran, or what waiting for it returned when it did, normally an
+	// *exec.ExitError.
 	Err error
 }
 
