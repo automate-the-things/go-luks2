@@ -25,7 +25,8 @@ luks2 create [options] <path> <size> [filesystem]
 ```
 
 The options are in [volumes/cli.md](../volumes/cli.md#create). After
-formatting `<path>`, `create` attaches it to a free loop device, opens the device as `/dev/mapper/luks-auto` and makes the filesystem on the mapping.
+formatting `<path>`, `create` attaches it to a free loop device, opens the
+device as `/dev/mapper/luks-auto` and makes the filesystem on the mapping.
 On success the loop device stays attached, holding the open volume.
 
 ```bash
