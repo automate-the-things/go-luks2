@@ -20,15 +20,26 @@ shift
 exec git "$@"
 `
 
-// gitIn runs git in dir and fails the test on error.
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command(lookPath(t, "git"), args...) // #nosec G204 -- git is resolved from PATH; arguments are test constants
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
+// gitEnv is base with a test identity and without the host's git configuration.
+func gitEnv(base []string) []string {
+	return append(base,
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+}
+
+// gitIn runs git in dir with gitEnv and fails the test on error.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	return gitInEnv(t, dir, gitEnv(os.Environ()), args...)
+}
+
+// gitInEnv is gitIn with env as the whole environment.
+func gitInEnv(t *testing.T, dir string, env []string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(lookPath(t, "git"), args...) // #nosec G204 -- git is resolved from PATH; arguments are test constants
+	cmd.Dir = dir
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -119,19 +130,12 @@ func targetFor(version string) string {
 	}
 }
 
-// runTarget runs make <target> VERSION=<version> in the fixture (no VERSION if empty), returning output and success.
-func runTarget(t *testing.T, target, work, agentGit, version string) (string, bool) {
+// runTarget runs make in the fixture with args, the targets and variables of one command line, returning output and success.
+func runTarget(t *testing.T, work, agentGit string, args ...string) (string, bool) {
 	t.Helper()
-	args := []string{target, "AGENT_GIT=" + agentGit}
-	if version != "" {
-		args = append(args, "VERSION="+version)
-	}
-	cmd := exec.Command(lookPath(t, "make"), args...) // #nosec G204 -- make is resolved from PATH; arguments are test values
+	cmd := exec.Command(lookPath(t, "make"), append(args, "AGENT_GIT="+agentGit)...) // #nosec G204 -- make is resolved from PATH; arguments are test values
 	cmd.Dir = work
-	cmd.Env = append(environ(nil, nil),
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
-		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	cmd.Env = gitEnv(environ(nil, nil))
 	out, err := cmd.CombinedOutput()
 	return string(out), err == nil
 }
@@ -139,7 +143,7 @@ func runTarget(t *testing.T, target, work, agentGit, version string) (string, bo
 // runRelease cuts version with the target for its own kind.
 func runRelease(t *testing.T, work, agentGit, version string) (string, bool) {
 	t.Helper()
-	return runTarget(t, targetFor(version), work, agentGit, version)
+	return runTarget(t, work, agentGit, targetFor(version), "VERSION="+version)
 }
 
 // TestReleaseAcceptsAlphaRCAndFinalVersions: the recipe was alpha-only, so the
@@ -272,7 +276,7 @@ func TestEachReleaseTargetCutsOnlyItsOwnKind(t *testing.T) {
 			t.Run(tgt.target+"/"+v.version, func(t *testing.T) {
 				work, remote, agentGit := releaseFixture(t, "0.0.0", strings.TrimPrefix(v.version, "v"))
 				head := gitIn(t, work, "rev-parse", "HEAD")
-				out, ok := runTarget(t, tgt.target, work, agentGit, v.version)
+				out, ok := runTarget(t, work, agentGit, tgt.target, "VERSION="+v.version)
 				if tgt.target == v.target {
 					if !ok {
 						t.Fatalf("make %s VERSION=%s failed:\n%s", tgt.target, v.version, out)
@@ -312,7 +316,7 @@ func TestEachReleaseTargetCutsOnlyItsOwnKind(t *testing.T) {
 func TestReleaseKindCheckComesBeforeTheRepositoryGuards(t *testing.T) {
 	work, _, agentGit := releaseFixture(t, "1.0.0-rc.4", "1.0.0-rc.4")
 	gitIn(t, work, "checkout", "-q", "-b", "side")
-	out, ok := runTarget(t, "release", work, agentGit, "v1.0.0-rc.4")
+	out, ok := runTarget(t, work, agentGit, "release", "VERSION=v1.0.0-rc.4")
 	if ok || !strings.Contains(out, "Use: make release-candidate VERSION=v1.0.0-rc.4") {
 		t.Fatalf("wrong kind off main not refused as a wrong kind (ok=%v):\n%s", ok, out)
 	}
@@ -323,15 +327,9 @@ func TestReleaseKindCheckComesBeforeTheRepositoryGuards(t *testing.T) {
 // with the other's.
 func TestReleaseTargetsKeepTheirOwnKindWhenNamedTogether(t *testing.T) {
 	work, remote, agentGit := releaseFixture(t, "0.0.0", "1.0.0")
-	cmd := exec.Command(lookPath(t, "make"), "release-candidate", "release", "VERSION=v1.0.0", "AGENT_GIT="+agentGit) // #nosec G204 -- test values
-	cmd.Dir = work
-	cmd.Env = append(environ(nil, nil),
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
-		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
-	out, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "Use: make release VERSION=v1.0.0") {
-		t.Fatalf("release-candidate cut a final release (err=%v):\n%s", err, out)
+	out, ok := runTarget(t, work, agentGit, "release-candidate", "release", "VERSION=v1.0.0")
+	if ok || !strings.Contains(out, "Use: make release VERSION=v1.0.0") {
+		t.Fatalf("release-candidate cut a final release (ok=%v):\n%s", ok, out)
 	}
 	if got := gitIn(t, remote, "tag", "--list"); got != "" {
 		t.Errorf("a tag was pushed: %q", got)
@@ -345,7 +343,7 @@ func TestReleaseTargetsRequireAnExplicitVersion(t *testing.T) {
 	for _, tgt := range releaseTargets {
 		t.Run(tgt.target, func(t *testing.T) {
 			work, remote, agentGit := releaseFixture(t, "0.0.0", "0.0.0")
-			out, ok := runTarget(t, tgt.target, work, agentGit, "")
+			out, ok := runTarget(t, work, agentGit, tgt.target)
 			if ok || !strings.Contains(out, "state the version explicitly: make "+tgt.target+" VERSION=") {
 				t.Fatalf("missing VERSION not refused by %s (ok=%v):\n%s", tgt.target, ok, out)
 			}
@@ -401,7 +399,7 @@ func TestReleaseAlphaDerivesTheNextPatchFromTheHighestAlphaTag(t *testing.T) {
 				gitIn(t, work, "tag", "v0.3.5-alpha") // never pushed: only this checkout knows it
 			}
 			before := remoteTags(t, remote)
-			out, ok := runTarget(t, "release-alpha", work, agentGit, "")
+			out, ok := runTarget(t, work, agentGit, "release-alpha")
 			if !ok {
 				t.Fatalf("make release-alpha failed:\n%s", out)
 			}
@@ -430,7 +428,7 @@ func TestReleaseAlphaPrefersAnExplicitVersion(t *testing.T) {
 	t.Run("explicit alpha wins", func(t *testing.T) {
 		work, remote, agentGit := releaseFixture(t, "0.0.0", "0.4.0-alpha", "0.3.2-alpha")
 		tagFixture(t, work, []string{"v0.3.1-alpha"}, nil)
-		out, ok := runTarget(t, "release-alpha", work, agentGit, "v0.4.0-alpha")
+		out, ok := runTarget(t, work, agentGit, "release-alpha", "VERSION=v0.4.0-alpha")
 		if !ok {
 			t.Fatalf("make release-alpha VERSION=v0.4.0-alpha failed:\n%s", out)
 		}
@@ -447,13 +445,7 @@ func TestReleaseAlphaPrefersAnExplicitVersion(t *testing.T) {
 	t.Run("empty VERSION derives", func(t *testing.T) {
 		work, remote, agentGit := releaseFixture(t, "0.0.0", "0.3.2-alpha")
 		tagFixture(t, work, []string{"v0.3.1-alpha"}, nil)
-		cmd := exec.Command(lookPath(t, "make"), "release-alpha", "VERSION=", "AGENT_GIT="+agentGit) // #nosec G204 -- test values
-		cmd.Dir = work
-		cmd.Env = append(environ(nil, nil),
-			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
-			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, ok := runTarget(t, work, agentGit, "release-alpha", "VERSION="); !ok {
 			t.Fatalf("make release-alpha VERSION= failed:\n%s", out)
 		}
 		if got := gitIn(t, remote, "tag", "--list", "v0.3.2-alpha"); got != "v0.3.2-alpha" {
@@ -463,7 +455,7 @@ func TestReleaseAlphaPrefersAnExplicitVersion(t *testing.T) {
 	t.Run("other kinds still refused", func(t *testing.T) {
 		work, remote, agentGit := releaseFixture(t, "0.0.0", "1.0.0-rc.4")
 		tagFixture(t, work, []string{"v0.3.1-alpha"}, nil)
-		out, ok := runTarget(t, "release-alpha", work, agentGit, "v1.0.0-rc.4")
+		out, ok := runTarget(t, work, agentGit, "release-alpha", "VERSION=v1.0.0-rc.4")
 		if ok || !strings.Contains(out, "Use: make release-candidate VERSION=v1.0.0-rc.4") {
 			t.Fatalf("an rc was not refused by release-alpha (ok=%v):\n%s", ok, out)
 		}
@@ -481,7 +473,7 @@ func TestReleaseAlphaRefusesWhenThereIsNoAlphaTagToCountFrom(t *testing.T) {
 		t.Run(strings.Join(tags, ","), func(t *testing.T) {
 			work, remote, agentGit := releaseFixture(t, "0.0.0", "0.0.1-alpha", "1.0.0-rc.4")
 			tagFixture(t, work, tags, nil)
-			out, ok := runTarget(t, "release-alpha", work, agentGit, "")
+			out, ok := runTarget(t, work, agentGit, "release-alpha")
 			if ok {
 				t.Fatalf("make release-alpha succeeded with no alpha tag:\n%s", out)
 			}
@@ -518,7 +510,7 @@ func TestReleaseAlphaNeverDerivesAVersionAtOrBelowAnExistingTag(t *testing.T) {
 			work, remote, agentGit := releaseFixture(t, "0.0.0", "0.3.2-alpha", "0.9.6-alpha")
 			tagFixture(t, work, c.tags, c.remoteOnly)
 			head := gitIn(t, work, "rev-parse", "HEAD")
-			out, ok := runTarget(t, "release-alpha", work, agentGit, "")
+			out, ok := runTarget(t, work, agentGit, "release-alpha")
 			if ok {
 				t.Fatalf("make release-alpha succeeded; want refusal:\n%s", out)
 			}
@@ -544,7 +536,7 @@ func TestReleaseAlphaRunsEveryGuardOnTheDerivedVersion(t *testing.T) {
 	t.Run("no changelog section", func(t *testing.T) {
 		work, remote, agentGit := releaseFixture(t, "0.0.0", "0.3.1-alpha")
 		tagFixture(t, work, []string{"v0.3.1-alpha"}, nil)
-		out, ok := runTarget(t, "release-alpha", work, agentGit, "")
+		out, ok := runTarget(t, work, agentGit, "release-alpha")
 		if ok || !strings.Contains(out, "no \"## [0.3.2-alpha]\" section heading") {
 			t.Fatalf("missing CHANGELOG section not refused (ok=%v):\n%s", ok, out)
 		}
@@ -556,7 +548,7 @@ func TestReleaseAlphaRunsEveryGuardOnTheDerivedVersion(t *testing.T) {
 		work, _, agentGit := releaseFixture(t, "0.0.0", "0.3.2-alpha")
 		tagFixture(t, work, []string{"v0.3.1-alpha"}, nil)
 		gitIn(t, work, "checkout", "-q", "-b", "side")
-		out, ok := runTarget(t, "release-alpha", work, agentGit, "")
+		out, ok := runTarget(t, work, agentGit, "release-alpha")
 		if ok || !strings.Contains(out, "releases are cut from main") {
 			t.Fatalf("non-main branch not refused (ok=%v):\n%s", ok, out)
 		}
@@ -565,7 +557,7 @@ func TestReleaseAlphaRunsEveryGuardOnTheDerivedVersion(t *testing.T) {
 		work, _, agentGit := releaseFixture(t, "0.0.0", "0.3.2-alpha")
 		tagFixture(t, work, []string{"v0.3.1-alpha"}, nil)
 		gitIn(t, work, "remote", "set-url", "dev", filepath.Join(t.TempDir(), "absent.git"))
-		out, ok := runTarget(t, "release-alpha", work, agentGit, "")
+		out, ok := runTarget(t, work, agentGit, "release-alpha")
 		if ok || !strings.Contains(out, "could not list the tags") {
 			t.Fatalf("unreachable remote not refused (ok=%v):\n%s", ok, out)
 		}
