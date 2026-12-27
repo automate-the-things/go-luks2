@@ -66,10 +66,12 @@ type MetadataJSONError struct {
 }
 
 func (e *MetadataJSONError) Error() string {
+	// The error this one is wrapped in names the package.
+	cause := strings.TrimPrefix(fmt.Sprint(e.Err), "luks2: ")
 	if e.Member != "" {
-		return fmt.Sprintf("failed to %s %s member %q: %v", e.Op, e.Object, e.Member, e.Err)
+		return fmt.Sprintf("failed to %s %s member %q: %s", e.Op, e.Object, e.Member, cause)
 	}
-	return fmt.Sprintf("failed to %s %s: %v", e.Op, e.Object, e.Err)
+	return fmt.Sprintf("failed to %s %s: %s", e.Op, e.Object, cause)
 }
 
 func (e *MetadataJSONError) Unwrap() error { return e.Err }
