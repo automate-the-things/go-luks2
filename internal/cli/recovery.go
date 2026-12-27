@@ -29,8 +29,9 @@ func recoveryCommand() *command {
 				usage: "Usage: luks2 recovery generate [--format <name>] [--length <n>] [--output <path>]\n\n" +
 					"Options:\n" +
 					"  --format <name>   dashed (default), hex or base64\n" +
-					"  --length <n>      Key length in bytes (default 32)\n" +
-					"  --output <path>   Write the key to a file as well as showing it\n",
+					"  --length <n>      Key length in bytes (default 32, the minimum)\n" +
+					"  --output <path>   Write the key to a new file as well as showing it;\n" +
+					"                    an existing file is refused\n",
 				run: runRecoveryGenerate,
 			},
 			"add": {
@@ -39,9 +40,10 @@ func recoveryCommand() *command {
 				usage: "Usage: luks2 recovery add [options] <device>\n\n" +
 					"Options:\n" +
 					"  --format <name>   dashed (default), hex or base64\n" +
-					"  --length <n>      Key length in bytes (default 32)\n" +
+					"  --length <n>      Key length in bytes (default 32, the minimum)\n" +
 					"  --slot <n>        Use this keyslot instead of the first free one\n" +
-					"  --output <path>   Write the key to a file as well as showing it\n" +
+					"  --output <path>   Write the key to a new file as well as showing it;\n" +
+					"                    an existing file is refused\n" +
 					"  --key-file <path|->  The EXISTING passphrase\n" +
 					kdfFlagsHelp,
 				run: runRecoveryAdd,
@@ -51,7 +53,11 @@ func recoveryCommand() *command {
 				synopsis: "Check that a recovery key still opens a volume",
 				usage: "Usage: luks2 recovery verify [--recovery-file <path>] <device>\n\n" +
 					"Read-only. Exit 0 if the key opens the volume, 2 if it does not (as for\n" +
-					"a wrong passphrase); any other failure exits with its own status.\n",
+					"a wrong passphrase); any other failure exits with its own status.\n\n" +
+					"Options:\n" +
+					"  --recovery-file <path>  Read the key from the first line of a file that is\n" +
+					"                          not blank or a # comment. Default: a prompt, or\n" +
+					"                          the first line of a pipe\n",
 				run: runRecoveryVerify,
 			},
 		},
