@@ -20,8 +20,8 @@ type mapping struct {
 }
 
 // path is the device-mapper node for the mapping, exactly as
-// pkg/dmcrypt.Mapping.Path will report it.
-func (m mapping) path() string { return "/dev/mapper/" + m.name }
+// pkg/dmcrypt.Mapping.Path reports it.
+func (m mapping) path() string { return (&dmcrypt.Mapping{Name: m.name}).Path() }
 
 // activator is the dm-crypt boundary (pkg/dmcrypt); realActivator is the production implementation.
 type activator interface {

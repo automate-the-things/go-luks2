@@ -95,9 +95,8 @@ sum (`sha256sum --ignore-missing -c checksums.txt`), then install the file as
 
 ### CLI
 
-The CLI resolves relative paths against the working directory, except that
-`unmount` needs the absolute mountpoint, with no trailing slash. The library
-itself takes absolute device and container-file paths only.
+The CLI resolves relative paths against the working directory. The library
+takes absolute device and container-file paths only.
 
 ```bash
 # A file-backed volume: creates the file, formats it, attaches a loop
@@ -235,6 +234,8 @@ done, in progress and planned. The documentation is one folder per feature; each
 engineering, CLI, API and user guide. [docs/README.md](docs/README.md) is the
 index and the versioning policy.
 
+Last verified: 2026-12-27 against 0d118cf3
+
 | Folder | Contents |
 |---|---|
 | [docs/volumes/](docs/volumes/) | Create, open, mount, close; packages, key custody, device layer, error model, trust boundaries |
@@ -252,6 +253,8 @@ index and the versioning policy.
 | [docs/fips/](docs/fips/) | FIPS 140-3 mode, approved KDFs, importing Argon2 volumes |
 | [docs/cryptsetup-interop/](docs/cryptsetup-interop/) | Interoperability with cryptsetup, and where this library is stricter |
 | [docs/public-surface-stability/](docs/public-surface-stability/) | Every public surface with its version, and the exported-API gate |
+| [docs/sbom/](docs/sbom/) | The license check of every module in the build |
+| `docs/plans/` | Implementation plans of complex features; left out of release archives |
 | [docs/reference/](docs/reference/README.md) | The standards the code implements |
 | [docs/volumes/engineering.md](docs/volumes/engineering.md#test-strategy) | Test tiers, coverage gate, the integration container |
 | [`test/internal/labstrings`](test/internal/labstrings/labstrings.go) | What may be published, and the gate that checks it (package documentation) |
@@ -260,7 +263,7 @@ index and the versioning policy.
 ## Development
 
 ```bash
-make ci                # format, vet, lint, security scans, releasability, API diff, unit tests, coverage gate, calibration, build
+make ci                # format, vet, lint, security scans, releasability, license check, API diff, unit tests, coverage gate, calibration, build
 make integration-test  # integration suite in a scoped container (needs Docker)
 make help              # every target
 ```

@@ -1,6 +1,6 @@
 # cryptsetup interop — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against main (fa84020) and cryptsetup 2.7.5
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3 and cryptsetup 2.7.5
 > Conflicts with this document are defects. Fix them here first.
 
 ## Move a volume between go-luks2 and cryptsetup

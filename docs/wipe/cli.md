@@ -1,6 +1,6 @@
 # Wipe — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ```
@@ -82,15 +82,17 @@ options are in the table above.
 `O_DIRECT`, past the page cache (for a loop device, its backing file too), and
 compares every byte with the final pass. A random pass is AES-256-CTR under a
 fresh key, so it is checked like any other. If the device cannot be read past
-the page cache, verification fails instead of reading the cache. A read-back
-that differs fails with the offset of the first differing byte (exit 1).
+the page cache, verification fails instead of reading the cache. A file on tmpfs or ramfs has no
+other storage, so it is read normally. A read-back that differs fails with the offset of the first differing byte (exit 1).
 
 A `--trim` that the device refuses, or a regular file, is ignored silently.
 
 ```bash
 sudo luks2 wipe --full /dev/sdXN                  # one pass of zeros
 sudo luks2 wipe --full --verify /dev/sdXN         # zeros, read back
+sudo luks2 wipe --full --random --passes 3 /dev/sdXN
 sudo luks2 wipe --full --standard nist --trim /dev/sdXN
+sudo luks2 wipe --full --standard dod3 --no-verify --batch-mode /dev/sdXN
 ```
 
 There is no recovery from a full wipe.
