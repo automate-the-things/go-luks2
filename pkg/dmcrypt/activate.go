@@ -5,10 +5,9 @@
 // Package dmcrypt is activation: the kernel keyring plus device-mapper
 // (root). It is the only way to keep pkg/luks2 rootless and exec-free.
 //
-// Activate reads the volume's target through (*luks2.Volume).WithTarget,
-// which holds the volume's shared lock until the table is installed, so an
-// online rotation, which holds that lock exclusively, never misses it as a
-// holder.
+// Activate reads the volume's target and installs its table under the
+// volume's shared lock, so a rotation, which holds that lock exclusively,
+// never misses the new mapping.
 // Reading the target re-reads the header, re-verifies the key against it -- a key the
 // re-read header does not verify is refused with luks2.ErrWrongKey -- and
 // re-derives the dm-crypt table parameters; it then maps the pinned descriptor's major:minor, never a

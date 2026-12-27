@@ -110,6 +110,12 @@ func onlineSys(sys volumeSys) volumeSys {
 	return sys
 }
 
+// onVol is a context that asks for a rotation over the active mapping
+// "vol", as only this module's own code can.
+func onVol() context.Context {
+	return reencryptlive.WithMapping(context.Background(), "vol")
+}
+
 // checkZoneCalls checks calls is a suspend and a reload of start (every
 // online run first reloads the mapping at the header's progress), then per
 // zone a suspend and a reload of the zone's end, in order, up to total.
@@ -130,9 +136,8 @@ func TestReencryptOnlineSuspendsAndReloadsEachZone(t *testing.T) {
 	live.install(t)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
 	var total uint64
-	nk, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{
+	nk, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{
 		Keyslots: rotSlot0(t),
-		Mapping:  "vol",
 		Progress: func(p ReencryptProgress) { total = p.Total },
 	})
 	if err != nil {
@@ -162,7 +167,7 @@ func TestReencryptOnlineFailureBeforeTheDataWriteReloadsBefore(t *testing.T) {
 			live.install(t)
 			const n = 2
 			v := rotOpen(t, f.path, onlineSys(crashSys(tc.op, n)))
-			_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: tc.res, Keyslots: rotSlot0(t), Mapping: "vol"})
+			_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Resilience: tc.res, Keyslots: rotSlot0(t)})
 			if !errors.Is(err, errReencTestCrash) {
 				t.Fatalf("Reencrypt: %v, want the injected crash", err)
 			}
@@ -190,7 +195,7 @@ func TestReencryptOnlineFailureAfterTheDataWriteStaysSuspended(t *testing.T) {
 	live.install(t)
 	const n = 1
 	v := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", n)))
-	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceJournal, Keyslots: rotSlot0(t), Mapping: "vol"})
+	_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceJournal, Keyslots: rotSlot0(t)})
 	if !errors.Is(err, errReencTestCrash) {
 		t.Fatalf("Reencrypt: %v, want the injected crash", err)
 	}
@@ -213,7 +218,7 @@ func TestReencryptOnlineHotHeaderFailureStaysSuspended(t *testing.T) {
 	live.install(t)
 	const n = 1
 	v := rotOpen(t, f.path, onlineSys(crashSys("write the hot zone header", n)))
-	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceJournal, Keyslots: rotSlot0(t), Mapping: "vol"})
+	_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceJournal, Keyslots: rotSlot0(t)})
 	if !errors.Is(err, errReencTestCrash) || !strings.Contains(err.Error(), "left suspended") {
 		t.Fatalf("Reencrypt = %v, want the injected crash with the mapping left suspended", err)
 	}
@@ -246,7 +251,7 @@ func TestResumeReencryptOnlineAfterTheLastZoneReloadsAllNew(t *testing.T) {
 	}
 	var total uint64
 	v := rotOpen(t, f.path, sys)
-	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol",
+	if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t),
 		Progress: func(p ReencryptProgress) { total = p.Total }}); !errors.Is(err, errReencTestCrash) {
 		t.Fatalf("Reencrypt: %v, want the injected crash in the finalization", err)
 	}
@@ -268,7 +273,7 @@ func TestResumeReencryptOnlineAfterTheLastZoneReloadsAllNew(t *testing.T) {
 	live := &fakeLive{}
 	live.install(t)
 	v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	nk, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"})
+	nk, err := v2.ResumeReencrypt(onVol(), txnPassphrase(t, conformancePassphrase), ReencryptParams{})
 	if err != nil {
 		t.Fatalf("ResumeReencrypt online: %v", err)
 	}
@@ -303,7 +308,7 @@ func TestReencryptOnlinePartialTrailingSector(t *testing.T) {
 	live.install(t)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
 	var total uint64
-	nk, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceChecksum, Keyslots: rotSlot0(t), Mapping: "vol",
+	nk, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceChecksum, Keyslots: rotSlot0(t),
 		Progress: func(p ReencryptProgress) { total = p.Total }})
 	if err != nil {
 		t.Fatalf("Reencrypt online: %v", err)
@@ -323,7 +328,7 @@ func TestReencryptOnlineRefusesResilienceNone(t *testing.T) {
 	live := &fakeLive{}
 	live.install(t)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceNone, Keyslots: rotSlot0(t), Mapping: "vol"})
+	_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Resilience: ReencryptResilienceNone, Keyslots: rotSlot0(t)})
 	if !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("Reencrypt online with resilience none = %v, want ErrUnsupported", err)
 	}
@@ -346,7 +351,7 @@ func TestReencryptOnlineRefusesIntegrity(t *testing.T) {
 		reencTestAddIntegrity(t, f.path)
 		before := readFileBytes(t, f.path)
 		v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
-		_, err := v2.Reencrypt(context.Background(), key, ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+		_, err := v2.Reencrypt(onVol(), key, ReencryptParams{Keyslots: rotSlot0(t)})
 		if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "integrity") {
 			t.Fatalf("Reencrypt online of an integrity segment = %v, want ErrUnsupported", err)
 		}
@@ -360,7 +365,7 @@ func TestReencryptOnlineRefusesIntegrity(t *testing.T) {
 		live.install(t)
 		v := rotOpen(t, f.path, onlineSys(reencTestSys()))
 		live.suspendErr = errors.New("suspend refused")
-		if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); err == nil {
+		if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); err == nil {
 			t.Fatal("Reencrypt with a failing suspend succeeded")
 		}
 		live.suspendErr = nil
@@ -368,7 +373,7 @@ func TestReencryptOnlineRefusesIntegrity(t *testing.T) {
 		before := readFileBytes(t, f.path)
 		opened, calls := live.opened, len(live.calls)
 		v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
-		_, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"})
+		_, err := v2.ResumeReencrypt(onVol(), txnPassphrase(t, conformancePassphrase), ReencryptParams{})
 		if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "integrity") {
 			t.Fatalf("ResumeReencrypt online of an integrity segment = %v, want ErrUnsupported", err)
 		}
@@ -394,7 +399,7 @@ func TestReencryptOnlineReadsZonesPastTheCache(t *testing.T) {
 			return real(ctx, path, off, n)
 		}
 		v := rotOpen(t, f.path, sys)
-		if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); err != nil {
+		if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); err != nil {
 			t.Fatalf("Reencrypt online: %v", err)
 		}
 		if reads == 0 {
@@ -409,7 +414,7 @@ func TestReencryptOnlineReadsZonesPastTheCache(t *testing.T) {
 		errDirect := errors.New("O_DIRECT refused")
 		sys.readDeviceDirect = func(context.Context, string, int64, int) ([]byte, error) { return nil, errDirect }
 		v := rotOpen(t, f.path, sys)
-		_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+		_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)})
 		if !errors.Is(err, errDirect) {
 			t.Fatalf("Reencrypt online with no direct reads: %v, want the read's error", err)
 		}
@@ -437,7 +442,7 @@ func TestReencryptOnlineReadsZonesPastTheCache(t *testing.T) {
 			return b, err
 		}
 		v := rotOpen(t, f.path, sys)
-		_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+		_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)})
 		if !errors.Is(err, ErrIO) || !strings.Contains(err.Error(), "short read") {
 			t.Fatalf("Reencrypt online over a short direct read: %v, want ErrIO", err)
 		}
@@ -453,7 +458,7 @@ func TestReencryptOnlineReloadFailure(t *testing.T) {
 	live := &fakeLive{reloadErr: errors.New("reload failed")}
 	live.install(t)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)})
 	if err == nil || !strings.Contains(err.Error(), "reload the mapping") {
 		t.Fatalf("Reencrypt with a failing reload: %v", err)
 	}
@@ -468,7 +473,7 @@ func TestReencryptOnlineSuspendFailure(t *testing.T) {
 	live := &fakeLive{suspendErr: errors.New("suspend failed")}
 	live.install(t)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)})
 	if err == nil || !strings.Contains(err.Error(), "suspend the mapping") {
 		t.Fatalf("Reencrypt with a failing suspend: %v", err)
 	}
@@ -497,7 +502,7 @@ func TestResumeReencryptOnlineReloadsTheRecordedProgressFirst(t *testing.T) {
 			crash := &fakeLive{}
 			crash.install(t)
 			v := rotOpen(t, f.path, onlineSys(crashSys(tc.op, 1)))
-			if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: tc.res, Keyslots: rotSlot0(t), Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+			if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Resilience: tc.res, Keyslots: rotSlot0(t)}); !errors.Is(err, errReencTestCrash) {
 				t.Fatalf("Reencrypt: %v, want the injected crash", err)
 			}
 			_, m, err := readHeaderForTest(f.path)
@@ -512,8 +517,7 @@ func TestResumeReencryptOnlineReloadsTheRecordedProgressFirst(t *testing.T) {
 			live.install(t)
 			v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
 			var total uint64
-			nk, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{
-				Mapping:  "vol",
+			nk, err := v2.ResumeReencrypt(onVol(), txnPassphrase(t, conformancePassphrase), ReencryptParams{
 				Progress: func(p ReencryptProgress) { total = p.Total },
 			})
 			if err != nil {
@@ -643,7 +647,7 @@ func TestReencryptOnlineWithoutADriver(t *testing.T) {
 	f := rotFixture(t, 512)
 	before := readFileBytes(t, f.path)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)})
 	if !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("Reencrypt online without a driver: %v, want ErrUnsupported", err)
 	}
@@ -662,7 +666,7 @@ func TestReencryptOnlineRefusedMappingLeavesTheHeader(t *testing.T) {
 	live := &fakeLive{checkErr: errors.New("the mapping is not the device's sole holder")}
 	live.install(t)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)})
 	if !errors.Is(err, live.checkErr) {
 		t.Fatalf("Reencrypt with a refused mapping: %v, want the checker's error", err)
 	}
@@ -684,7 +688,7 @@ func TestReencryptOnlineChecksTheRunsTarget(t *testing.T) {
 	live := &fakeLive{}
 	live.install(t)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	nk, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	nk, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)})
 	if err != nil {
 		t.Fatalf("Reencrypt online: %v", err)
 	}
@@ -714,7 +718,7 @@ func TestReencryptOnlineRefusedMappingLeavesAStaleCopy(t *testing.T) {
 	live := &fakeLive{checkErr: errors.New("the mapping is not the device's sole holder")}
 	live.install(t)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); !errors.Is(err, live.checkErr) {
+	if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); !errors.Is(err, live.checkErr) {
 		t.Fatalf("Reencrypt with a refused mapping: %v, want the checker's error", err)
 	}
 	if !bytes.Equal(readFileBytes(t, f.path), before) {
@@ -747,8 +751,7 @@ func TestReencryptOnlineInvalidParametersLeaveAStaleCopy(t *testing.T) {
 			live.install(t)
 			v := rotOpen(t, f.path, onlineSys(reencTestSys()))
 			params := p(t)
-			params.Mapping = "vol"
-			if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), params); err == nil {
+			if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), params); err == nil {
 				t.Fatal("Reencrypt with invalid parameters succeeded")
 			}
 			if !bytes.Equal(readFileBytes(t, f.path), before) {
@@ -766,7 +769,7 @@ func TestResumeReencryptOnlineWrongPassphraseLeavesAStaleCopy(t *testing.T) {
 	first := &fakeLive{}
 	first.install(t)
 	v := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 0)))
-	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+	if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); !errors.Is(err, errReencTestCrash) {
 		t.Fatalf("Reencrypt: %v, want the injected crash", err)
 	}
 	secondary, _, err := readSecondaryHeaderForTest(f.path)
@@ -778,7 +781,7 @@ func TestResumeReencryptOnlineWrongPassphraseLeavesAStaleCopy(t *testing.T) {
 	again := &fakeLive{}
 	again.install(t)
 	v2 := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 1)))
-	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+	if _, err := v2.ResumeReencrypt(onVol(), txnPassphrase(t, conformancePassphrase), ReencryptParams{}); !errors.Is(err, errReencTestCrash) {
 		t.Fatalf("ResumeReencrypt: %v, want the injected crash", err)
 	}
 	writeBytesAt(t, f.path, area, stale)
@@ -787,7 +790,7 @@ func TestResumeReencryptOnlineWrongPassphraseLeavesAStaleCopy(t *testing.T) {
 	live := &fakeLive{}
 	live.install(t)
 	v3 := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	if _, err := v3.ResumeReencrypt(context.Background(), txnPassphrase(t, "not it"), ReencryptParams{Mapping: "vol"}); err == nil {
+	if _, err := v3.ResumeReencrypt(onVol(), txnPassphrase(t, "not it"), ReencryptParams{}); err == nil {
 		t.Fatal("ResumeReencrypt with a wrong passphrase succeeded")
 	}
 	if !bytes.Equal(readFileBytes(t, f.path), before) {
@@ -804,7 +807,7 @@ func TestResumeReencryptOnlineAfterAKillBetweenTheCopies(t *testing.T) {
 	first := &fakeLive{}
 	first.install(t)
 	v := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 0)))
-	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+	if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); !errors.Is(err, errReencTestCrash) {
 		t.Fatalf("Reencrypt: %v, want the injected crash", err)
 	}
 	secondary, _, err := readSecondaryHeaderForTest(f.path)
@@ -817,7 +820,7 @@ func TestResumeReencryptOnlineAfterAKillBetweenTheCopies(t *testing.T) {
 	again := &fakeLive{}
 	again.install(t)
 	v2 := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 1)))
-	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+	if _, err := v2.ResumeReencrypt(onVol(), txnPassphrase(t, conformancePassphrase), ReencryptParams{}); !errors.Is(err, errReencTestCrash) {
 		t.Fatalf("ResumeReencrypt: %v, want the injected crash", err)
 	}
 	writeBytesAt(t, f.path, area, stale)
@@ -832,7 +835,7 @@ func TestResumeReencryptOnlineAfterAKillBetweenTheCopies(t *testing.T) {
 	live := &fakeLive{}
 	live.install(t)
 	v3 := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	nk, err := v3.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"})
+	nk, err := v3.ResumeReencrypt(onVol(), txnPassphrase(t, conformancePassphrase), ReencryptParams{})
 	if err != nil {
 		t.Fatalf("ResumeReencrypt after a kill between the copies: %v", err)
 	}
@@ -857,7 +860,7 @@ func TestStaleReencryptCopyIsRepairedOnlyByTheVerifiedRunner(t *testing.T) {
 	first := &fakeLive{}
 	first.install(t)
 	v := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 0)))
-	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+	if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); !errors.Is(err, errReencTestCrash) {
 		t.Fatalf("Reencrypt: %v, want the injected crash", err)
 	}
 	secondary, _, err := readSecondaryHeaderForTest(f.path)
@@ -869,7 +872,7 @@ func TestStaleReencryptCopyIsRepairedOnlyByTheVerifiedRunner(t *testing.T) {
 	again := &fakeLive{}
 	again.install(t)
 	v2 := rotOpen(t, f.path, onlineSys(crashSys("write the post-zone header", 1)))
-	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"}); !errors.Is(err, errReencTestCrash) {
+	if _, err := v2.ResumeReencrypt(onVol(), txnPassphrase(t, conformancePassphrase), ReencryptParams{}); !errors.Is(err, errReencTestCrash) {
 		t.Fatalf("ResumeReencrypt: %v, want the injected crash", err)
 	}
 	writeBytesAt(t, f.path, area, stale)
@@ -910,7 +913,7 @@ func TestReencryptOnlineRefusesAShortFixedSegment(t *testing.T) {
 	live := &fakeLive{}
 	live.install(t)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	_, err = v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"})
+	_, err = v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)})
 	if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "fixed-length") {
 		t.Fatalf("Reencrypt of a short fixed segment: %v, want ErrUnsupported", err)
 	}
@@ -931,7 +934,7 @@ func TestResumeReencryptOnlineRefusedMappingLeavesTheHeader(t *testing.T) {
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
 	// Interrupt the rotation after its init header: the first suspend fails.
 	live.suspendErr = errors.New("suspend refused")
-	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); err == nil {
+	if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); err == nil {
 		t.Fatal("Reencrypt with a failing suspend succeeded")
 	}
 	if live.closed != live.opened {
@@ -942,7 +945,7 @@ func TestResumeReencryptOnlineRefusedMappingLeavesTheHeader(t *testing.T) {
 	live.checkErr = errors.New("another volume's mapping")
 	opened := live.opened
 	v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	_, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"})
+	_, err := v2.ResumeReencrypt(onVol(), txnPassphrase(t, conformancePassphrase), ReencryptParams{})
 	if !errors.Is(err, live.checkErr) {
 		t.Fatalf("ResumeReencrypt with a refused mapping: %v, want the checker's error", err)
 	}
@@ -963,12 +966,12 @@ func TestReencryptOnlineCheckTellsAFreshStartFromARecovery(t *testing.T) {
 	live.install(t)
 	v := rotOpen(t, f.path, onlineSys(reencTestSys()))
 	live.suspendErr = errors.New("suspend refused")
-	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); err == nil {
+	if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); err == nil {
 		t.Fatal("Reencrypt with a failing suspend succeeded")
 	}
 	live.suspendErr = nil
 	v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	nk, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: "vol"})
+	nk, err := v2.ResumeReencrypt(onVol(), txnPassphrase(t, conformancePassphrase), ReencryptParams{})
 	if err != nil {
 		t.Fatalf("ResumeReencrypt: %v", err)
 	}
@@ -986,7 +989,7 @@ func TestReencryptOnlineNeedsABlockDevice(t *testing.T) {
 	sys := reencTestSys()
 	sys.blockDeviceOf = func(*os.File) (uint64, error) { return 0, errors.New("not a block device") }
 	v := rotOpen(t, f.path, sys)
-	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Mapping: "vol"}); err == nil || live.opened != 0 {
+	if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); err == nil || live.opened != 0 {
 		t.Fatalf("Reencrypt online of a regular file: %v (driver opened %d times)", err, live.opened)
 	}
 }

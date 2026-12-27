@@ -22,6 +22,7 @@ import (
 	dmpkg "github.com/jeremyhahn/go-luks2/internal/dm"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	keyringpkg "github.com/jeremyhahn/go-luks2/internal/keyring"
+	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
 
@@ -82,9 +83,9 @@ type seams struct {
 	// joinSessionRing gives the calling (discarded) thread a private
 	// session keyring before an online rotation's table load.
 	joinSessionRing func() error
-	// withTarget is (*luks2.Volume).WithTarget: Activate reads its target
-	// and installs its table inside it, under the volume's shared lock.
-	withTarget    func(ctx context.Context, v *luks2.Volume, key *luks2.Key, install func(headerUUID string, t *luks2.Target) error) error
+	// withTarget is pkg/luks2's target hold: Activate reads its target and
+	// installs its table inside it, under the volume's shared lock.
+	withTarget    targetHold
 	devDir        string
 	blockNodeRdev func(path string) (uint64, error)
 	makeBlockNode func(path string, devNo uint64) error
@@ -125,14 +126,26 @@ func liveSeams() seams {
 
 		keyring:         keyringpkg.Live(),
 		joinSessionRing: joinAnonymousSessionRing,
-		withTarget: func(ctx context.Context, v *luks2.Volume, key *luks2.Key, install func(string, *luks2.Target) error) error {
-			return v.WithTarget(ctx, key, install)
-		},
-		devDir:        "/dev",
-		blockNodeRdev: statBlockRdev,
-		makeBlockNode: makeBlockNodeDefault,
-		clock:         clock.System{},
+		withTarget:      liveTargetHold,
+		devDir:          "/dev",
+		blockNodeRdev:   statBlockRdev,
+		makeBlockNode:   makeBlockNodeDefault,
+		clock:           clock.System{},
 	}
+}
+
+// targetHold runs install with v's target and header UUID while v's shared
+// lock is held.
+type targetHold = func(ctx context.Context, v *luks2.Volume, key *luks2.Key, install func(headerUUID string, t *luks2.Target) error) error
+
+// liveTargetHold runs the hold pkg/luks2 registered in its init, which runs
+// before this package's.
+func liveTargetHold(ctx context.Context, v *luks2.Volume, key *luks2.Key, install func(string, *luks2.Target) error) error {
+	hold, ok := reencryptlive.TargetHold().(targetHold)
+	if !ok {
+		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "pkg/luks2 registered no target hold"}
+	}
+	return hold(ctx, v, key, install)
 }
 
 // createTarget issues DM_DEV_CREATE via internal/dm, mapping an oversized name or UUID to ErrInvalidName.

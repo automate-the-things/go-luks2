@@ -750,35 +750,42 @@ leaves the header in reencryption; `ResumeReencrypt` or
 
 **Errors**. `ErrInvalidArgument`: a nil key, no keyslots or an incomplete
 list, an unknown resilience, `Reencrypt` on a volume already in reencryption,
-`ResumeReencrypt` on one that is not, or with anything but `Progress` and
-`Mapping` set.
+`ResumeReencrypt` on one that is not, or with anything but `Progress`
+set.
 `ErrWrongKey`: a credential that does not open its slot, or a resume
 passphrase that does not open both keys. `ErrUnsupported`: datashift,
 backward, encrypt, decrypt, an integrity change, a cipher outside the table,
 or a header with more than one segment. `ErrDeviceInUse`: the volume is open.
 `Unlock` refuses a volume in reencryption, since its requirement flag is set.
 
-**Open volumes**. Without `Mapping` only an inactive device is rewritten: a
-mapped or mounted volume fails the exclusive claim with `ErrDeviceInUse`
-before anything is read or written. With `Mapping` the rotation runs online
-(cryptsetup's dm reload of the hot zone): before each zone the mapping is
-suspended, the zone is rewritten, and a table mapping the finished prefix
-under the new key and the rest under the old is loaded and resumed. A
-mapping that is already suspended, or carries a pending inactive table, is
-refused on a fresh run; one suspended by another holder during the run is
-refused with `ErrBusy` and left suspended. A failure or crash after a zone's
-data write leaves the mapping suspended; `ResumeReencrypt` with the same
-`Mapping` validates the recorded progress first (an out-of-range or
-misaligned boundary is `ErrInvalidHeader`), discards only a pending table
-the rotation itself loaded, recovers the zone, and reloads and resumes the
-mapping. A refusal comes before the first suspend and before either header
-copy or the data is written. Before the init header and before the first
-suspend the run loads two zero-filled keys into a private kernel keyring, so
-a keyring that refuses them stops the run there. A table that does not load
-while no data was written since the suspend is given up: the mapping runs
-again on the table it had. The sole-holder check is a snapshot: the kernel gives no exclusive
-claim on a device a dm table already holds, so a holder that opens the
-device after the check is not excluded.
+**Open volumes**. Only an inactive device is rewritten: a mapped or mounted
+volume fails the exclusive claim with `ErrDeviceInUse` before anything is read
+or written. No exported field, option or method changes that. The engine for a
+mounted volume is in the tree, for this module's own tests; it is requested
+through `internal/reencryptlive.WithMapping` and offers no guarantee to
+callers.
+
+That engine follows cryptsetup's dm reload of the hot zone: before each zone
+the mapping is suspended, the zone is rewritten, and a table mapping the
+finished prefix under the new key and the rest under the old is loaded and
+resumed. A mapping that is already suspended, or carries a pending inactive
+table, is refused on a fresh run; one suspended by another holder during the
+run is refused with `ErrBusy` and left suspended. A failure or crash after a
+zone's data write leaves the mapping suspended; a resume over the same mapping
+validates the recorded progress first (an out-of-range or misaligned boundary
+is `ErrInvalidHeader`), discards only a pending table the rotation itself
+loaded, recovers the zone, and reloads and resumes the mapping. A refusal comes
+before the first suspend and before either header copy or the data is written.
+Before the init header and before the first suspend the run loads two
+zero-filled keys into a private kernel keyring, so a keyring that refuses them
+stops the run there. A table that does not load while no data was written since
+the suspend is given up: the mapping runs again on the table it had.
+
+Two gaps stay, because the kernel offers no atomic step for either. The
+sole-holder check is a snapshot: a holder that opens the device after the check
+is not excluded. The check of a pending table and its resume are two ioctls: a
+privileged process that replaces the table in between has its table resumed,
+which the run detects right after and answers by suspending the mapping again.
 
 **Header copies**. A header copy left stale by a crash during reencryption
 is repaired only by the runner, after the verification digest confirms the

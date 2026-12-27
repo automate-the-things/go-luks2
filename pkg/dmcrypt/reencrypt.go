@@ -18,8 +18,15 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 )
 
-// The online rotation of pkg/luks2 (ReencryptParams.Mapping) drives the
-// mapping through this driver: linking pkg/dmcrypt in registers it.
+// pkg/luks2's rotation engine drives a live mapping through this driver:
+// linking pkg/dmcrypt in registers it. Only this module can ask for such a
+// run (reencryptlive.WithMapping); the public API rotates inactive volumes.
+//
+// The driver checks a pending table (checkOwnLoad) and resumes it in two
+// ioctls, and the kernel offers no step that does both: a process with
+// CAP_SYS_ADMIN that replaces the pending table in between has its table
+// resumed. checkOwnLive detects that afterwards and fails the run with the
+// mapping suspended again; it cannot undo I/O the foreign table served.
 func init() {
 	reencryptlive.SetDriver(openLive)
 	reencryptlive.SetChecker(checkLive)

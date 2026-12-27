@@ -12,6 +12,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -536,6 +538,25 @@ func TestReencryptStillRefused(t *testing.T) {
 	}
 	if _, err := v.Reencrypt(ctx, key, ReencryptParams{Keyslots: rotSlot0(t)}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("Reencrypt of a volume mid-rotation: %v, want ErrInvalidArgument", err)
+	}
+}
+
+// TestPublicAPIOffersNoMountedRotation holds the public API to the feature
+// spec, which rotates an inactive volume only: a mapping is requested through
+// an internal package, never by an exported field or method.
+func TestPublicAPIOffersNoMountedRotation(t *testing.T) {
+	want := []string{"Cipher", "KeySize", "Resilience", "Keyslots", "Progress"}
+	var got []string
+	for _, f := range reflect.VisibleFields(reflect.TypeFor[ReencryptParams]()) {
+		if f.IsExported() {
+			got = append(got, f.Name)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ReencryptParams exports %v, want %v", got, want)
+	}
+	if _, ok := reflect.TypeFor[*Volume]().MethodByName("WithTarget"); ok {
+		t.Error("Volume exports WithTarget, which only pkg/dmcrypt needs")
 	}
 }
 

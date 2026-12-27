@@ -9,20 +9,29 @@ import (
 
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
+	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 )
 
-// WithTarget computes the volume's target as Target does and runs install
+// pkg/dmcrypt reaches withTarget through this registration. It is not part
+// of the public API: only pkg/dmcrypt's Activate needs it.
+func init() {
+	reencryptlive.SetTargetHold(func(ctx context.Context, v *Volume, key *Key, install func(headerUUID string, t *Target) error) error {
+		return v.withTarget(ctx, key, install)
+	})
+}
+
+// withTarget computes the volume's target as Target does and runs install
 // with it and the header's UUID, holding the volume's shared lock from
 // reading the header until install returns. pkg/dmcrypt's Activate installs
 // its table inside install. An online rotation holds the lock exclusively
 // for its whole run and checks the mapping's holders under it, so an
-// activation through WithTarget either installs its table before that
+// activation through withTarget either installs its table before that
 // check, which then refuses the second holder, or reads its target after
 // the rotation has ended. install's error is returned as it is.
-func (v *Volume) WithTarget(ctx context.Context, key *Key, install func(headerUUID string, t *Target) error) error {
+func (v *Volume) withTarget(ctx context.Context, key *Key, install func(headerUUID string, t *Target) error) error {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	const op = "Volume.WithTarget"
+	const op = "Volume.Target"
 	if err := v.checkOpen(op); err != nil {
 		return err
 	}

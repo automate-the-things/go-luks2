@@ -159,7 +159,6 @@ field	ReencryptKeyslot.Slot int	reencrypt_v2.go
 field	ReencryptParams.Cipher string	reencrypt_v2.go
 field	ReencryptParams.KeySize int	reencrypt_v2.go
 field	ReencryptParams.Keyslots []ReencryptKeyslot	reencrypt_v2.go
-field	ReencryptParams.Mapping string	reencrypt_v2.go
 field	ReencryptParams.Progress func(ReencryptProgress)	reencrypt_v2.go
 field	ReencryptParams.Resilience string	reencrypt_v2.go
 field	ReencryptProgress.Done uint64	reencrypt_v2.go
@@ -200,7 +199,7 @@ fields	Migration{Keyslot,KeyslotAdded,MigratedDigests,RemovedKeyslots,RetainedNo
 fields	NonApprovedKDF{ID,Type,Hash,Reason}	errors.go
 fields	OrphanedKeyslotError{Keyslot,Err,Cause}	keyprovider.go
 fields	ReencryptKeyslot{Slot,Pass}	reencrypt_v2.go
-fields	ReencryptParams{Cipher,KeySize,Resilience,Keyslots,Progress,Mapping}	reencrypt_v2.go
+fields	ReencryptParams{Cipher,KeySize,Resilience,Keyslots,Progress}	reencrypt_v2.go
 fields	ReencryptProgress{Done,Total}	reencrypt_v2.go
 fields	Segment{ID,Type,Offset,Size,Encryption,SectorSize,IVTweak}	header_v2.go
 fields	TargetIntegrity{TagBytes,Cipher,Arg}	key_v2.go
@@ -276,7 +275,6 @@ method	Volume.Unlock	key_v2.go
 method	Volume.UnlockKeyslot	key_v2.go
 method	Volume.UnlockWithProvider	provider.go
 method	Volume.UnlockWithVolumeKey	key_v2.go
-method	Volume.WithTarget	activation.go
 opaque	Error	errors.go
 opaque	Header	header_v2.go
 opaque	Key	key_v2.go
@@ -345,7 +343,6 @@ sig	(*Volume).Unlock func(context.Context, github.com/jeremyhahn/go-enclave.Byte
 sig	(*Volume).UnlockKeyslot func(context.Context, int, github.com/jeremyhahn/go-enclave.ByteAccess) (*Key, error)	key_v2.go
 sig	(*Volume).UnlockWithProvider func(context.Context, KeyProvider) (*Key, error)	provider.go
 sig	(*Volume).UnlockWithVolumeKey func(context.Context, github.com/jeremyhahn/go-enclave.ByteAccess) (*Key, error)	key_v2.go
-sig	(*Volume).WithTarget func(context.Context, *Key, func(string, *Target) error) error	activation.go
 sig	DefaultKDFSpec func() string	kdf.go
 sig	DefaultKDFType func() KDFType	kdf.go
 sig	DroppedEntry.String func() string	types.go

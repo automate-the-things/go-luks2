@@ -16,7 +16,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
 
-// swapWithTarget makes hold stand in for (*luks2.Volume).WithTarget.
+// swapWithTarget makes hold stand in for pkg/luks2's target hold.
 func swapWithTarget(t *testing.T, hold func(context.Context, *luks2.Volume, *luks2.Key, func(string, *luks2.Target) error) error) {
 	t.Helper()
 	prev := sys.withTarget
@@ -25,7 +25,7 @@ func swapWithTarget(t *testing.T, hold func(context.Context, *luks2.Volume, *luk
 }
 
 // TestActivateInstallsItsTableInsideTheHold checks that Activate creates,
-// loads and resumes its mapping while pkg/luks2's WithTarget keeps the volume's
+// loads and resumes its mapping while pkg/luks2's target hold keeps the volume's
 // device lock, so an online rotation's holder check cannot miss it.
 func TestActivateInstallsItsTableInsideTheHold(t *testing.T) {
 	fake := newFakeDeviceMapper()

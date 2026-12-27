@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
@@ -70,10 +71,9 @@ func runOnlineChild(role, device, mapping string) int {
 		return 1
 	}
 	defer key.Destroy()
-	nk, err := v.Reencrypt(ctx, key, luks2.ReencryptParams{
+	nk, err := v.Reencrypt(reencryptlive.WithMapping(ctx, mapping), key, luks2.ReencryptParams{
 		Resilience: luks2.ReencryptResilienceJournal,
 		Keyslots:   []luks2.ReencryptKeyslot{{Slot: 0, Pass: pass}},
-		Mapping:    mapping,
 		Progress:   func(p luks2.ReencryptProgress) { fmt.Printf("zone %d %d\n", p.Done, p.Total) },
 	})
 	if err != nil {
@@ -387,10 +387,9 @@ func TestOnlineReencryptUnderLoad(t *testing.T) {
 	// the writer makes progress between zones, not only before or after.
 	var synced bool
 	var syncErr error
-	nk, err := v.Reencrypt(context.Background(), key, luks2.ReencryptParams{
+	nk, err := v.Reencrypt(reencryptlive.WithMapping(context.Background(), name), key, luks2.ReencryptParams{
 		Resilience: luks2.ReencryptResilienceJournal,
 		Keyslots:   []luks2.ReencryptKeyslot{{Slot: 0, Pass: pass}},
-		Mapping:    name,
 		Progress: func(p luks2.ReencryptProgress) {
 			if synced || syncErr != nil || p.Done >= p.Total {
 				return
@@ -498,7 +497,7 @@ func TestOnlineReencryptCrashResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	nk, err := v.ResumeReencrypt(context.Background(), pass, luks2.ReencryptParams{Mapping: name})
+	nk, err := v.ResumeReencrypt(reencryptlive.WithMapping(context.Background(), name), pass, luks2.ReencryptParams{})
 	if err != nil {
 		_ = v.Close()
 		t.Fatalf("online ResumeReencrypt over the active mapping: %v", err)
