@@ -15,13 +15,13 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
-// JSON passthrough: each metadata object keeps the members it does not model as json.RawMessage and writes them back, so a rewrite never drops them; the typed half wins.
+// JSON passthrough: each metadata object below the top level keeps the members it does not model as json.RawMessage and writes them back, so a rewrite does not drop them; the typed half wins. The top-level Metadata has no passthrough, so an unknown top-level member is not written back.
 
 // unknownFields holds one object's unmodeled members as read; nil when there are none.
 type unknownFields map[string]json.RawMessage
 
-// The metadata objects that carry a passthrough, named for the errors they
-// raise. They are constants rather than literals at each site so a caller
+// The metadata objects, named for the errors they raise. All but
+// metadataObjectHeader carry a passthrough. They are constants rather than literals at each site so a caller
 // switching on MetadataJSONError.Object cannot be broken by a typo.
 const (
 	metadataObjectKeyslot      = "keyslot"
@@ -49,7 +49,8 @@ const (
 // already matched on *json.SyntaxError or *json.UnmarshalTypeError keeps
 // working while gaining the object name it never had.
 type MetadataJSONError struct {
-	// Object names the LUKS2 object -- "keyslot", "token", "kdf" and so on.
+	// Object names the LUKS2 object -- "keyslot", "token", "kdf" and so on --
+	// or the top-level member ("keyslots", "segments") that holds it.
 	// It is the object's KIND and never its id: an id would have to be
 	// threaded through encoding/json, which does not carry one.
 	Object string
@@ -108,7 +109,7 @@ func containsMember(names []string, name string) bool {
 	return false
 }
 
-// decodeMembers splits object data into members before the typed decode, refusing duplicates or case variants of known (ErrAmbiguousJSONMember).
+// decodeMembers splits object data into members before the typed decode, refusing duplicates or case variants of known (ErrAmbiguousJSONMember). Data that is not an object gives nil, nil: the typed decode reports it.
 func decodeMembers(object string, data []byte, known []string) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -278,7 +279,7 @@ func (k *Keyslot) UnmarshalJSON(data []byte) error {
 // there. See Token.MarshalJSON.
 //
 // It does NOT normalize priority. Whether a default priority is written is
-// decided where the keyslot is BUILT, in createMetadata; a serializer that
+// decided where the keyslot is BUILT, in pkg/luks2; a serializer that
 // silently dropped a value the caller set would be deciding it twice, in the
 // one place a caller cannot see.
 func (k Keyslot) MarshalJSON() ([]byte, error) {
@@ -295,8 +296,8 @@ func (k Keyslot) MarshalJSON() ([]byte, error) {
 //
 // The nested objects need this as much as the keyslot around them does. A
 // reencryption keyslot's area is where cryptsetup keeps `hash`, `sector_size`
-// and `shift_size`, none of which this package models, and all of which it
-// needs to resume an interrupted reencryption.
+// and `shift_size`. None of them is a typed field of KeyslotArea, and all of
+// them are needed to resume an interrupted reencryption.
 func (a *KeyslotArea) UnmarshalJSON(data []byte) error {
 	raw, err := decodeMembers(metadataObjectKeyslotArea, data, keyslotAreaKnownMembers)
 	if err != nil {
@@ -460,8 +461,9 @@ var segmentOptionalMembers = []struct {
 	{"sector_size", segmentMemberSectorSize},
 }
 
-// segmentTypeCarriesCrypt reports whether a segment type always carries the
-// crypt members, so its encoding never omits them: crypt and the OPAL types.
+// segmentTypeCarriesCrypt reports whether a segment type is always encoded
+// with the crypt members, even when it was read without them: crypt and the
+// OPAL types.
 func segmentTypeCarriesCrypt(t string) bool {
 	switch t {
 	case "crypt", "hw-opal", "hw-opal-crypt":
