@@ -1,6 +1,6 @@
 # Keyslots — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -41,6 +41,10 @@ separate read-only probe method: checking that a passphrase opens a volume is
   `ErrKeyslotAreaOverlap`. The wipe
   writes only inside the keyslots area (`wipeKeyslotArea`,
   `pkg/luks2/keyslot.go`).
+- `RemoveKeyslot` claims the device exclusively before it reads the header, so a
+  block device that is mounted, mapped or held open exclusively is refused with
+  `ErrDeviceInUse` and left unchanged. `AddKeyslot` and `ChangeKeyslot` make no
+  such claim and work on an open volume.
 - `AddKeyslot`/`ChangeKeyslot` read the new keyslot back from the written header and
   require it to open to the volume key; one that does not is rolled back and
   the call fails with `ErrWrongKey`. Every keyslot operation
@@ -94,10 +98,11 @@ are internal aliases the package's own on-disk and test code uses, and
 `argon2id` otherwise) for callers that need that internal spelling; use
 `DefaultKDFType()` plus `Hash` in new code.
 
-`Validate` also refuses a negative `Iterations`, SHA-1, an Argon2 cost out of
-bounds and, for PBKDF2, a hash other than SHA-256, SHA-384 or SHA-512, a count
-outside 1000 to 100,000,000 and, with no count, an `IterTime` that is negative
-or over 600 s. `FormatParams.Validate`, `Format`, `AddKeyslot`, `ChangeKeyslot`,
+`Validate` also refuses a negative `Iterations`, SHA-1, an Argon2 KDF in FIPS
+mode (`ErrFIPSNotApproved`), an Argon2 cost out of bounds and, for PBKDF2, a
+hash other than SHA-256, SHA-384 or SHA-512, a count outside
+1000 to 100,000,000 and, with no count, an `IterTime` that is negative or over
+600 s. `FormatParams.Validate`, `Format`, `AddKeyslot`, `ChangeKeyslot`,
 `Enroll` and `AddRecoveryKey` make the same judgment before they derive
 anything, and `Enroll` before it asks its provider. The one difference is the
 per-hash floor (600,000 for SHA-256, 210,000 for SHA-384 and SHA-512): it
@@ -197,9 +202,12 @@ adds no real security; the keyslot KDF is what defends the passphrase.
 | `ErrKeyslotNotFound`, `ErrInvalidHeader` | No such keyslot, or a malformed keyslot or header; the passphrase may be correct |
 | `ErrLastKeyslot` | Removal would leave nothing that opens the volume |
 | `ErrKeyslotAreaOverlap` | `RemoveKeyslot` or `ChangeKeyslot` refused: the slot's area overlaps another keyslot that still holds a key, or a data segment, or lies outside the keyslots area |
+| `ErrDeviceInUse` | `RemoveKeyslot` on a block device that is mounted, mapped or held open exclusively |
+| `ErrFIPSNotApproved` | In FIPS mode, an Argon2 KDF, SHA-1, or a keyslot area cipher or key size FIPS mode does not take |
+| `ErrFIPSImportRequired` | In FIPS mode, no keyslot opened and the only ones that could not be tried need an algorithm FIPS mode refuses |
 | `ErrUnsupported` | An area cipher or KDF this package does not implement; in FIPS mode also a non-XTS area cipher or an area key other than 256 or 512 bits (also `Is ErrFIPSNotApproved`; `resolveKeyslotArea`, `pkg/luks2/keyslotparams.go`) |
 | `ErrNoSpace` | No free keyslot number, or no room in the keyslots area for another keyslot or for the copy `ChangeKeyslot` writes before it wipes the old one |
-| `*KDFCalibrationError` / `ErrKDFCalibration` | PBKDF2 calibration could not run |
+| `*KDFCalibrationError` / `ErrKDFCalibration` | PBKDF2 calibration could not run, or `IterTime` is negative or over 600 s |
 | `*KDFCostError` (`Is ErrInvalidArgument`) | A fixed PBKDF2 iteration count, or an Argon2 cost, is outside the permitted range; `Param`, `Value`, `Min` and `Max` name it (`pkg/luks2/errors.go`) |
 | `ErrInvalidHeader` | Includes a header that asks one unlock for more key derivation than any cryptsetup header can |
 | `ErrProtectedMemory` | No locked memory, or more than the process allocator's budget, for a keyslot scan |
