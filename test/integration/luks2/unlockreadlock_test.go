@@ -56,7 +56,7 @@ func TestUnlockWaitsForCryptsetupsWriteLock(t *testing.T) {
 		t.Fatalf("strace is not installed (%v). This tier DECLARES it -- the integration stage of build/docker/devcontainer/Dockerfile "+
 			"installs it -- and without it nothing can make cryptsetup hold its lock on cue.", err)
 	}
-	loop, _ := laneDLoop(t)
+	loop, _ := formattedLoop(t)
 	lockPath := lockFileFor(t, loop)
 
 	tokenFile := filepath.Join(t.TempDir(), "token.json")

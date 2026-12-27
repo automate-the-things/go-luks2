@@ -20,9 +20,6 @@ import (
 	"testing"
 )
 
-// seamAllowlist names pkg/luks2's package-level func or interface vars still allowed as test seams; it is empty, and anything not on it fails.
-var seamAllowlist = map[string]bool{}
-
 // seamFinding is one package-level var of func or interface type found
 // outside errors.go.
 type seamFinding struct {
@@ -118,10 +115,9 @@ func seamVarsIn(dir string) ([]seamFinding, error) {
 	return findings, nil
 }
 
-// seamDirs lists every package directory under pkg/ and internal/ -- each
-// is its own Go package and is checked independently, mirroring how the
-// compiler itself scopes a package-level var.
-func seamDirs(t *testing.T, root string) []string {
+// packageDirs lists every package directory under pkg/ and internal/, one level
+// deep; the source checks take each on its own.
+func packageDirs(t *testing.T, root string) []string {
 	t.Helper()
 
 	var dirs []string
@@ -140,43 +136,18 @@ func seamDirs(t *testing.T, root string) []string {
 	return dirs
 }
 
-// TestNoNewSeamVars fails on any package-level func or interface var outside errors.go and seamAllowlist.
+// TestNoNewSeamVars fails on any package-level func or interface var outside errors.go.
 func TestNoNewSeamVars(t *testing.T) {
 	root := repoRoot(t)
 
-	for _, dir := range seamDirs(t, root) {
+	for _, dir := range packageDirs(t, root) {
 		rel, err := filepath.Rel(root, dir)
 		if err != nil {
 			t.Fatalf("relativizing %s: %v", dir, err)
 		}
-		pkgName := filepath.Base(dir)
-
 		for _, f := range findSeamVars(t, dir) {
-			allowed := pkgName == "luks2" && seamAllowlist[f.name]
-			if allowed {
-				continue
-			}
 			t.Errorf("%s: package-level var %q of func/interface type at %s is a seam; "+
-				"fold it into an unexported sys struct, or name it in seamAllowlist if it is a known, "+
-				"not-yet-migrated pkg/luks2 seam", rel, f.name, f.pos)
-		}
-	}
-}
-
-// TestSeamAllowlistNamesOnlyRealSeams keeps seamAllowlist honest in the
-// other direction: every entry must still exist as an actual seam var in
-// pkg/luks2, so the allowlist shrinks as seams are migrated instead of
-// silently keeping stale slack that would hide a mistaken re-introduction
-// under an old name.
-func TestSeamAllowlistNamesOnlyRealSeams(t *testing.T) {
-	root := repoRoot(t)
-	found := make(map[string]bool)
-	for _, f := range findSeamVars(t, filepath.Join(root, "pkg", "luks2")) {
-		found[f.name] = true
-	}
-	for name := range seamAllowlist {
-		if !found[name] {
-			t.Errorf("seamAllowlist names %q, but it is no longer a seam var in pkg/luks2; remove it from the allowlist", name)
+				"fold it into an unexported sys struct", rel, f.name, f.pos)
 		}
 	}
 }

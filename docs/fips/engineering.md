@@ -98,7 +98,7 @@ Argon2 cost gets `argon2id`, which FIPS mode refuses.
 
 | Error | Meaning |
 |---|---|
-| `ErrFIPSNotApproved` | A derivation would use Argon2 or SHA-1 in FIPS mode; `KDFParams.Validate` or a write path was given Argon2 or a SHA-1 PBKDF2 in FIPS mode; a new keyslot area names AES-CBC or a key that is not 256 or 512 bits; or `aead` integrity is asked for in FIPS mode |
+| `ErrFIPSNotApproved` | A derivation would use Argon2 or SHA-1 in FIPS mode; `KDFParams.Validate` or a write path was given Argon2 or a SHA-1 PBKDF2 in FIPS mode; a new keyslot area names AES-CBC or a key that is not 256 or 512 bits; `aead` integrity is asked for in FIPS mode; or the data cipher of a rotation is `aes-cbc-essiv:sha256` in FIPS mode, which matches `ErrUnsupported` too |
 | `*FIPSImportRequiredError` / `ErrFIPSImportRequired` | Every keyslot that could not be tried was refused only for non-approval; the volume is intact and `MigrateToFIPS` would open it. `FIPSImportRequiredError.Unwrap` reports both `ErrFIPSImportRequired` and `ErrFIPSNotApproved` |
 | `*FIPSMigrationError` | A migration stage failed; names the stage and the state left behind. Calling `MigrateToFIPS` from a FIPS process, or with a passphrase whose key matches no digest binding every data segment, is reported this way, at `Stage` `precondition` and `Stage` `unlock` respectively. `FIPSMigrationError.Unwrap` reports `ErrFIPSMigration` for every stage, and the stage's own cause |
 | `ErrDeviceCacheStale` | The page-cache and `O_DIRECT` reads of the header disagree at the start of a run |

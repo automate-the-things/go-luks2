@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	// loopKillRoleEnv makes TestLaneDLoopIsReleasedWhenItsProcessIsKilled act
+	// loopKillRoleEnv makes TestFormattedLoopIsReleasedWhenItsProcessIsKilled act
 	// as the child that is killed.
 	loopKillRoleEnv = "LUKS2_LOOP_KILL_CHILD"
 
@@ -33,12 +33,12 @@ const (
 	loopKillReady = "loop-kill-ready "
 )
 
-// TestLaneDLoopIsReleasedWhenItsProcessIsKilled kills a process that holds a
-// laneDLoop device, so that no cleanup runs, and requires the kernel to
+// TestFormattedLoopIsReleasedWhenItsProcessIsKilled kills a process that holds a
+// formattedLoop device, so that no cleanup runs, and requires the kernel to
 // release the device.
-func TestLaneDLoopIsReleasedWhenItsProcessIsKilled(t *testing.T) {
+func TestFormattedLoopIsReleasedWhenItsProcessIsKilled(t *testing.T) {
 	if os.Getenv(loopKillRoleEnv) != "" {
-		loop, image := laneDLoop(t)
+		loop, image := formattedLoop(t)
 		fmt.Printf("\n%s%q %q\n", loopKillReady, loop, image)
 		// Until the parent kills this process, or ends itself.
 		_, _ = io.Copy(io.Discard, os.Stdin)
@@ -50,7 +50,7 @@ func TestLaneDLoopIsReleasedWhenItsProcessIsKilled(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLaneDLoopIsReleasedWhenItsProcessIsKilled$") // #nosec G204 -- this test binary, re-executed
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFormattedLoopIsReleasedWhenItsProcessIsKilled$") // #nosec G204 -- this test binary, re-executed
 	// T.TempDir uses GOTMPDIR where it is set, and TMPDIR otherwise.
 	cmd.Env = append(os.Environ(), loopKillRoleEnv+"=1", "TMPDIR="+dir, "GOTMPDIR="+dir)
 	cmd.WaitDelay = 10 * time.Second

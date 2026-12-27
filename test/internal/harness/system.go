@@ -112,6 +112,13 @@ func loopDevicesForIn(sysBlock, backingFile string, capture identityCapturer) ([
 		return nil, errors.New("an empty backing file matches nothing and must not be looked up")
 	}
 
+	return matchingLoopDevices(sysBlock, capture, func(backing string) bool { return backing == backingFile })
+}
+
+// matchingLoopDevices returns the bound loop devices under sysBlock whose
+// backing file match accepts, in a stable order. The callers check their
+// argument first, so match never accepts every device.
+func matchingLoopDevices(sysBlock string, capture identityCapturer, match func(backing string) bool) ([]LoopDevice, error) {
 	dirs, err := filepath.Glob(filepath.Join(sysBlock, "loop*"))
 	if err != nil {
 		return nil, err
@@ -123,7 +130,7 @@ func loopDevicesForIn(sysBlock, backingFile string, capture identityCapturer) ([
 		if err != nil {
 			return nil, err
 		}
-		if !present || backing != backingFile {
+		if !present || !match(backing) {
 			continue
 		}
 		device, ok := identifyLoopDevice(dir, backing, capture)
@@ -201,29 +208,7 @@ func loopDevicesUnderIn(sysBlock, dir string, capture identityCapturer) ([]LoopD
 	}
 	prefix := filepath.Clean(dir) + string(filepath.Separator)
 
-	dirs, err := filepath.Glob(filepath.Join(sysBlock, "loop*"))
-	if err != nil {
-		return nil, err
-	}
-
-	var devices []LoopDevice
-	for _, d := range dirs {
-		backing, present, err := readBackingFile(d)
-		if err != nil {
-			return nil, err
-		}
-		if !present || !strings.HasPrefix(backing, prefix) {
-			continue
-		}
-		device, ok := identifyLoopDevice(d, backing, capture)
-		if !ok {
-			continue
-		}
-		devices = append(devices, device)
-	}
-
-	sortLoopDevices(devices)
-	return devices, nil
+	return matchingLoopDevices(sysBlock, capture, func(backing string) bool { return strings.HasPrefix(backing, prefix) })
 }
 
 // normalizeBackingFile turns what sysfs reports into the path that was

@@ -11,6 +11,7 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
+	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 	"github.com/jeremyhahn/go-luks2/internal/volkey"
@@ -122,6 +123,15 @@ func reencryptCipherChoice(cur string, curKeyBits int, p ReencryptParams) (strin
 	return cipher, bits, nil
 }
 
+// reencryptFIPSCipher refuses a destination cipher FIPS mode does not approve
+// for data encryption. The error matches ErrFIPSNotApproved and ErrUnsupported.
+func reencryptFIPSCipher(mode fips.Mode, cipher string) error {
+	if !mode || cipher == "aes-xts-plain64" {
+		return nil
+	}
+	return &errs.Error{Kind: ErrFIPSNotApproved, Detail: cipher + " is not FIPS-approved for data encryption", Err: ErrUnsupported}
+}
+
 // Reencrypt rotates the volume key: it re-encrypts the data segment in place
 // under a newly generated key, rebinds every keyslot of the current key to
 // the new one, and returns the new key. The run keeps cryptsetup's on-disk
@@ -199,8 +209,8 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	if v.sys.fipsMode() && cipher != "aes-xts-plain64" {
-		return nil, errAt(op, v.path, &errs.Error{Kind: ErrUnsupported, Detail: cipher + " is not FIPS-approved for data encryption"})
+	if err := reencryptFIPSCipher(v.sys.fipsMode(), cipher); err != nil {
+		return nil, errAt(op, v.path, err)
 	}
 
 	if err := checkRebindCoverage(ctx, dev, m, segID, oldKey, p.Keyslots); err != nil {

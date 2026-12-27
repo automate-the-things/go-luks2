@@ -19,9 +19,8 @@
 // api-baseline rewrites the listings after a deliberate change. It also runs
 // as a unit test of this package.
 //
-// baseline/ holds the API as released in 0.5.0-alpha (luks2.tsv,
-// cmd-luks2.tsv) and the redesign's disposition of every pkg/luks2 identifier
-// (disposition-luks2.tsv). The check runs as a unit test of
+// baseline/ holds the API as released in 0.5.0-alpha (luks2.tsv) and the
+// redesign's disposition of every pkg/luks2 identifier (disposition-luks2.tsv). The check runs as a unit test of
 // this package, so a disposition file that drifts from its baseline fails CI.
 package main
 

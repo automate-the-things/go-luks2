@@ -18,6 +18,7 @@ package command
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +46,9 @@ type Tools struct {
 	// KillGrace is how long a canceled program gets after SIGTERM before its
 	// process group is killed. Zero is the default, killGrace.
 	KillGrace time.Duration
+
+	// kill sends a signal as syscall.Kill does. Nil is syscall.Kill.
+	kill func(pid int, sig syscall.Signal) error
 }
 
 // System is the production Tools: the system program directories, and an
@@ -131,14 +135,46 @@ func (t Tools) command(ctx context.Context, prog *Program, args ...string) *exec
 	if grace <= 0 {
 		grace = killGrace
 	}
+	kill := t.kill
+	if kill == nil {
+		kill = syscall.Kill
+	}
 	cmd.Cancel = func() error {
 		pgid := cmd.Process.Pid
-		// Kill the whole group when WaitDelay expires, since os/exec's kill reaches only the leader.
-		time.AfterFunc(grace, func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
-		return syscall.Kill(-pgid, syscall.SIGTERM)
+		err := kill(-pgid, syscall.SIGTERM)
+		if !errors.Is(err, syscall.ESRCH) {
+			go killGroupAfter(kill, pgid, grace)
+		}
+		return err
 	}
 	cmd.WaitDelay = grace
 	return cmd
+}
+
+// groupPoll is how often killGroupAfter looks for the end of the group.
+const groupPoll = 10 * time.Millisecond
+
+// killGroupAfter kills process group pgid when grace expires, since os/exec's
+// own kill reaches only the leader. It stops as soon as the group is empty:
+// from then on the kernel may give the number to an unrelated group.
+func killGroupAfter(kill func(int, syscall.Signal) error, pgid int, grace time.Duration) {
+	expired := time.NewTimer(grace)
+	defer expired.Stop()
+	poll := time.NewTicker(groupPoll)
+	defer poll.Stop()
+	for {
+		select {
+		case <-poll.C:
+		case <-expired.C:
+			if !errors.Is(kill(-pgid, 0), syscall.ESRCH) {
+				_ = kill(-pgid, syscall.SIGKILL)
+			}
+			return
+		}
+		if errors.Is(kill(-pgid, 0), syscall.ESRCH) {
+			return
+		}
+	}
 }
 
 // Run runs the program name with args and returns its combined output. A

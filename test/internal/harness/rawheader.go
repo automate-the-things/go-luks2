@@ -145,9 +145,10 @@ func WipeKeyslot(device string, slot int) error {
 	return v.RemoveKeyslot(context.Background(), slot)
 }
 
-// VolumeInfo is luks2's pre-redesign VolumeInfo shape, which GetVolumeInfo
-// (DELETE, B.6) returned and which (*luks2.Header)'s accessors replace.
-type VolumeInfo struct {
+// VolumeDetails is what VolumeInfo reports: the shape luks2.GetVolumeInfo
+// (DELETE, B.6) returned before the redesign, which (*luks2.Header)'s
+// accessors replace.
+type VolumeDetails struct {
 	UUID           string
 	Label          string
 	Subsystem      string
@@ -159,9 +160,9 @@ type VolumeInfo struct {
 	Metadata       *header.Metadata
 }
 
-// GetVolumeInfo reports on device's header through the new (*luks2.Volume)
-// API, in the old VolumeInfo shape these integration tests still assert on.
-func GetVolumeInfo(device string) (*VolumeInfo, error) {
+// VolumeInfo reports on device's header through the new (*luks2.Volume)
+// API, in the VolumeDetails shape these integration tests still assert on.
+func VolumeInfo(device string) (*VolumeDetails, error) {
 	v, err := luks2.Open(context.Background(), device, luks2.WithReadOnly())
 	if err != nil {
 		return nil, err
@@ -178,7 +179,7 @@ func GetVolumeInfo(device string) (*VolumeInfo, error) {
 		return nil, err
 	}
 
-	info := &VolumeInfo{
+	info := &VolumeDetails{
 		UUID:      h.UUID(),
 		Label:     h.Label(),
 		Subsystem: h.Subsystem(),

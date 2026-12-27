@@ -336,23 +336,21 @@ the cryptsetup two-way compatibility matrix
 
 **Fault injection**: the seam-var enforcement test (no package-level mutable
 `var` of func/interface type outside `errors.go`) is on and enforcing for
-every package under `pkg/` and `internal/`, `pkg/luks2` included, with an
-EMPTY allowlist (`test/makefile/seamvars_test.go`). The seams live in
+every package under `pkg/` and `internal/`, `pkg/luks2` included, with no
+exceptions (`test/makefile/seamvars_test.go`). The seams live in
 the unexported `volumeSys` each `*Volume` carries, so a test builds a `Volume`
 with its own `volumeSys` and shares no func or interface seam through package
 state. The check does not report package variables of other types:
 `reencryptTestMaxHotzone` and `keyslotLockWait` in `pkg/luks2`, which are
 variables for tests, and the `dataFormatter` hook in `internal/integrity`,
-which `pkg/dmcrypt` registers. A separate test
-(`TestSeamAllowlistNamesOnlyRealSeams`) keeps the allowlist
-honest if one is ever added.
+which `pkg/dmcrypt` registers.
 
 Integration tests live under `test/integration/<package>/`, except
 `test/internal/harness/system_integration_test.go` and five white-box files in
 `pkg/luks2` (`canonicalconformance_integration_test.go`,
-`laneloop_integration_test.go`, `lockcompat_integration_test.go`,
+`formattedloop_integration_test.go`, `lockcompat_integration_test.go`,
 `lockwait_integration_test.go` and `pinnedpaths_integration_test.go`).
-`laneloop_integration_test.go` tests `laneDLoop`, the loop device helper that
+`formattedloop_integration_test.go` tests `formattedLoop`, the loop device helper that
 three of the others share. Each of the other four overrides a `volumeSys` field that
 no exported API may carry: `cryptoRand`, `newUUID` and `digestIterationsFor`
 for byte-for-byte conformance against a cryptsetup-written image,
@@ -473,9 +471,9 @@ identity derived from its header before it is activated
 fails on a test under `test/integration` or `pkg/` that creates either any
 other way, except the functions it names with a reason.
 
-The exception is `laneDLoop` in `pkg/luks2/pinnedfixtures_test.go`. `pkg/luks2`
+The exception is `formattedLoop` in `pkg/luks2/pinnedfixtures_test.go`. `pkg/luks2`
 cannot import the harness, so no ledger records its loop devices. They release
-themselves instead: `laneDLoop` sets the autoclear flag and holds a descriptor
+themselves instead: `formattedLoop` sets the autoclear flag and holds a descriptor
 on the device for the whole test, and the kernel detaches the device when that
 descriptor closes, at the test's cleanup or when the process is killed. A
 process killed in the short time between attaching the device and setting the
@@ -713,8 +711,9 @@ keyslot gains its twin. At the finish the old keyslots and the old digest go.
 **Cipher change**. `Cipher` and `KeySize` choose among `Format`'s ciphers:
 `aes-xts-plain64` with 256 or 512 bits and `aes-cbc-essiv:sha256` with 256.
 Any other pair is `ErrUnsupported`. In FIPS mode only `aes-xts-plain64` is
-accepted; a non-approved choice is refused, never replaced. The sector size
-does not change.
+accepted; a non-approved choice is refused with an error that matches both
+`ErrFIPSNotApproved` and `ErrUnsupported`, never replaced. The sector size does
+not change.
 
 **Resilience** (cryptsetup `reencrypt_hotzone_protect_final`,
 `reencrypt_recover_segment`, `reencrypt_length`):

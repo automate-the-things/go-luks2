@@ -81,9 +81,10 @@ func (p Priority) valid() bool {
 }
 
 // priorityFromDisk reads a keyslot's priority member: absent is
-// PriorityNormal, the LUKS2 default; a present value v is Priority(v+1).
+// PriorityNormal, the LUKS2 default, and so is a value LUKS2 does not define;
+// any other value v is Priority(v+1).
 func priorityFromDisk(v *int) Priority {
-	if v == nil {
+	if v == nil || *v < keyslotPriorityIgnore || *v > keyslotPriorityPrefer {
 		return PriorityNormal
 	}
 	return Priority(*v + 1)
@@ -440,7 +441,7 @@ func addKeyslotWithMasterKey(ctx context.Context, dev *keyslotDevice, hdr *heade
 func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, masterKey enclave.ByteAccess,
 	newPassphrase []byte, opts *addKeyOptionsForTest, policy keyslotCostPolicy, priority *int) (int, error) {
 	if priority != nil && (*priority < keyslotPriorityIgnore || *priority > keyslotPriorityPrefer) {
-		return -1, errInvalidPriority(priorityFromDisk(priority))
+		return -1, errInvalidPriority(Priority(*priority + 1))
 	}
 
 	// Find available keyslot
@@ -652,11 +653,11 @@ func changeKeyWithSys(device string, oldPassphrase, newPassphrase []byte, keyslo
 	}
 	defer custody.Release(masterKey)
 
-	return changeKeyslotCore(ctx, dev, hdr, metadata, slotIDStr, keyslot, targetKeyslot, masterKey, newPassphrase, nil)
+	return changeKeyslotCore(ctx, dev, hdr, metadata, slotIDStr, keyslot, targetKeyslot, masterKey, newPassphrase, nil, PriorityDefault)
 }
 
-// changeKeyslotCore is ChangeKey's write path once the master key is held; recost nil keeps the keyslot's KDF and cost.
-func changeKeyslotCore(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, slotIDStr string, keyslot int, targetKeyslot *header.Keyslot, masterKey enclave.ByteAccess, newPassphrase []byte, recost *addKeyOptionsForTest) error {
+// changeKeyslotCore is ChangeKey's write path once the master key is held; recost nil keeps the keyslot's KDF and cost, and PriorityDefault its priority.
+func changeKeyslotCore(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, slotIDStr string, keyslot int, targetKeyslot *header.Keyslot, masterKey enclave.ByteAccess, newPassphrase []byte, recost *addKeyOptionsForTest, priority Priority) error {
 	// The key must be this volume's, checked before anything is derived or written.
 	if _, err := digestAttestingKey(metadata, masterKey); err != nil {
 		return err
@@ -670,6 +671,9 @@ func changeKeyslotCore(ctx context.Context, dev *keyslotDevice, hdr *header.Bina
 	originalAF := *targetKeyslot.AF
 	original.Area = &originalArea
 	original.AF = &originalAF
+	if priority != PriorityDefault {
+		targetKeyslot.Priority = onDiskPriority(priority)
+	}
 
 	// Keep the area key length (area.key_size), except a CBC area is rewritten as aes-xts-plain64 with this package's XTS area key.
 	areaKeySize := targetKeyslot.Area.KeySize

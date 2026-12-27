@@ -174,7 +174,9 @@ exits 0 with unusable output gives `ErrHelperOutput`. `HelperError{Path,
 ExitCode, Stderr, Kind, Err}` carries up to 4 KiB of the helper's stderr.
 
 `Command` has no timeout of its own: `ctx` bounds the run. When `ctx` ends,
-the read stops and the error matches `ctx.Err()`. When the helper exits but a
+the read stops and the error matches `ctx.Err()`; so does the error of a helper
+that failed by the time `ctx` had ended, which matches `ErrHelperFailed` too. A
+helper that succeeded keeps its output. When the helper exits but a
 process it started still holds stdout open, the read is cut off after 2
 seconds with `ErrHelperOutput`.
 `HelperError.Unwrap` returns `Kind` and `Err`, so `errors.Is` matches the

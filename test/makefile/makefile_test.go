@@ -5,7 +5,6 @@
 package makefile
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"go/build/constraint"
@@ -14,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -121,17 +121,7 @@ func environFrom(base, drop []string, set map[string]string) []string {
 // stderr separately; the defect under test lives on stderr alone.
 func runMake(t *testing.T, env []string, args ...string) (stdout, stderr string) {
 	t.Helper()
-	cmd := exec.Command(lookPath(t, "make"), args...) // #nosec G204 -- make is resolved from PATH; arguments are test constants
-	cmd.Dir = repoRoot(t)
-	cmd.Env = env
-	var out, errOut bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errOut
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("make %s failed: %v\nstdout:\n%s\nstderr:\n%s",
-			strings.Join(args, " "), err, out.String(), errOut.String())
-	}
-	return out.String(), errOut.String()
+	return runMakeIn(t, repoRoot(t), env, args...)
 }
 
 // probe runs the probe target and returns the variables it printed.
@@ -287,32 +277,45 @@ func TestGoFallbackWhenNotOnPATH(t *testing.T) {
 	}
 }
 
-// pathWithoutGo returns a single-directory PATH carrying a link to every
-// command on the current PATH except go. The Makefile shells out to ordinary
-// tools at parse time, so dropping whole PATH entries would also drop those;
-// masking go alone makes `which go` genuinely miss and nothing else.
-func pathWithoutGo(t *testing.T) string {
+// linkedPath returns a single-directory PATH carrying a link to every command in
+// dirs except the excluded names. The first directory that provides a name
+// wins, as it does for the shell. The Makefile shells out to ordinary tools at
+// parse time, so dropping whole PATH entries would also drop those; masking the
+// names alone makes their lookup genuinely miss and nothing else.
+func linkedPath(t *testing.T, dirs []string, exclude ...string) string {
 	t.Helper()
 	bin := t.TempDir()
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue // a PATH entry that does not exist contributes nothing
 		}
 		for _, e := range entries {
 			name := e.Name()
-			if name == "go" {
+			if slices.Contains(exclude, name) {
 				continue
 			}
 			link := filepath.Join(bin, name)
 			if _, err := os.Lstat(link); err == nil {
-				continue // an earlier PATH entry wins, as it does for the shell
+				continue
 			}
 			if err := os.Symlink(filepath.Join(dir, name), link); err != nil {
-				t.Fatalf("linking %s into the go-less PATH: %v", name, err)
+				t.Fatalf("linking %s into the test PATH: %v", name, err)
 			}
 		}
 	}
+	for _, name := range exclude {
+		if _, err := os.Lstat(filepath.Join(bin, name)); err == nil {
+			t.Fatalf("%s is still on the test PATH", name)
+		}
+	}
+	return bin
+}
+
+// pathWithoutGo is the current PATH with go masked.
+func pathWithoutGo(t *testing.T) string {
+	t.Helper()
+	bin := linkedPath(t, filepath.SplitList(os.Getenv("PATH")), "go")
 	if _, err := exec.LookPath(filepath.Join(bin, "which")); err != nil {
 		t.Fatalf("which is not on PATH; the Makefile's go lookup cannot run: %v", err)
 	}
@@ -366,14 +369,7 @@ func parentMakeEnviron(t *testing.T, overrides ...string) []string {
 // runMakeErr is runMake for a target expected to be able to fail: it returns the error.
 func runMakeErr(t *testing.T, env []string, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	cmd := exec.Command(lookPath(t, "make"), args...) // #nosec G204 -- make is resolved from PATH; arguments are test-built
-	cmd.Dir = repoRoot(t)
-	cmd.Env = env
-	var out, errOut bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errOut
-	err = cmd.Run()
-	return out.String(), errOut.String(), err
+	return runMakeErrIn(t, repoRoot(t), env, args...)
 }
 
 // listPackages is `go list ./...` at the repository root: the package list the
@@ -1124,63 +1120,55 @@ func TestDockerBuildBuildsBothDevcontainerImages(t *testing.T) {
 	}
 }
 
-// TestDockerBuildPassesTheApkIndexSum: only the integration stage declares APK_INDEX_SUM.
-func TestDockerBuildPassesTheApkIndexSum(t *testing.T) {
-	stdout, stderr := runMake(t, environ(nil, nil), "-n", "docker-build-integration", "IT_IMAGE=go-luks2-ci-it:t")
-	if !strings.Contains(stdout, "--build-arg APK_INDEX_SUM ") {
-		t.Errorf("make -n docker-build-integration lacks --build-arg APK_INDEX_SUM:\n%s%s", stdout, stderr)
-	}
-	stdout, stderr = runMake(t, environ(nil, nil), "-n", "docker-build-toolchain")
-	if strings.Contains(stdout, "APK_INDEX_SUM") {
-		t.Errorf("make -n docker-build-toolchain passes APK_INDEX_SUM:\n%s%s", stdout, stderr)
-	}
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), "build/docker/devcontainer/Dockerfile")) // #nosec G304 -- a fixed file of this repository
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, stage := range strings.Split(string(b), "\nFROM ")[1:] {
-		head, _, _ := strings.Cut(stage, "\n")
-		declares := strings.Contains(stage, "\nARG APK_INDEX_SUM\n")
-		if integration := strings.HasSuffix(head, " AS integration"); declares != integration {
-			t.Errorf("Dockerfile stage %q: declares ARG APK_INDEX_SUM = %v, want %v", head, declares, integration)
-		}
-	}
-}
-
-// The integration image's build takes APT_INDEX_SUM as a build argument and
-// the Dockerfile's integration stage alone declares it, before that stage's
-// apt-get upgrade, so a new Debian index misses the cache from there on and
-// the toolchain image's cache is not keyed by it.
-func TestDockerBuildPassesTheAptIndexSum(t *testing.T) {
-	stdout, stderr := runMake(t, environ(nil, nil), "-n", "docker-build-integration", "IT_IMAGE=go-luks2-ci-it:t")
-	if !strings.Contains(stdout, "--build-arg APT_INDEX_SUM ") {
-		t.Errorf("make -n docker-build-integration lacks --build-arg APT_INDEX_SUM:\n%s%s", stdout, stderr)
-	}
-	stdout, stderr = runMake(t, environ(nil, nil), "-n", "docker-build-toolchain")
-	if strings.Contains(stdout, "APT_INDEX_SUM") {
-		t.Errorf("make -n docker-build-toolchain passes APT_INDEX_SUM:\n%s%s", stdout, stderr)
-	}
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), "build/docker/devcontainer/Dockerfile")) // #nosec G304 -- a fixed file of this repository
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, stage := range strings.Split(string(b), "\nFROM ")[1:] {
-		head, _, _ := strings.Cut(stage, "\n")
-		arg := strings.Index(stage, "\nARG APT_INDEX_SUM\n")
-		integration := strings.HasSuffix(head, " AS integration")
-		if (arg >= 0) != integration {
-			t.Errorf("Dockerfile stage %q: declares ARG APT_INDEX_SUM = %v, want %v", head, arg >= 0, integration)
-			continue
-		}
-		if !integration {
-			continue
-		}
-		if !strings.Contains(stage[arg:], "apt-get upgrade -y") {
-			t.Errorf("the integration stage runs no apt-get upgrade after ARG APT_INDEX_SUM, so a new index takes no fixes")
-		}
-		if !strings.Contains(stage[arg:], "apt-get -o APT::Update::Error-Mode=any update") {
-			t.Errorf("the integration stage's apt-get update lacks APT::Update::Error-Mode=any, so a stale index could cache under a new tag")
-		}
+// TestDockerBuildPassesTheIndexSums: the integration image's build takes each
+// package index sum as a build argument and the Dockerfile's integration stage
+// alone declares it, so the toolchain image's cache is not keyed by it.
+// APT_INDEX_SUM comes before that stage's apt-get upgrade, so a new Debian index
+// misses the cache from there on.
+func TestDockerBuildPassesTheIndexSums(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// after maps what the integration stage must hold after the ARG to the
+		// failure when it does not.
+		after map[string]string
+	}{
+		{name: "APK_INDEX_SUM"},
+		{name: "APT_INDEX_SUM", after: map[string]string{
+			"apt-get upgrade -y":                            "the integration stage runs no apt-get upgrade after ARG APT_INDEX_SUM, so a new index takes no fixes",
+			"apt-get -o APT::Update::Error-Mode=any update": "the integration stage's apt-get update lacks APT::Update::Error-Mode=any, so a stale index could cache under a new tag",
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stdout, stderr := runMake(t, environ(nil, nil), "-n", "docker-build-integration", "IT_IMAGE=go-luks2-ci-it:t")
+			if !strings.Contains(stdout, "--build-arg "+c.name+" ") {
+				t.Errorf("make -n docker-build-integration lacks --build-arg %s:\n%s%s", c.name, stdout, stderr)
+			}
+			stdout, stderr = runMake(t, environ(nil, nil), "-n", "docker-build-toolchain")
+			if strings.Contains(stdout, c.name) {
+				t.Errorf("make -n docker-build-toolchain passes %s:\n%s%s", c.name, stdout, stderr)
+			}
+			b, err := os.ReadFile(filepath.Join(repoRoot(t), "build/docker/devcontainer/Dockerfile")) // #nosec G304 -- a fixed file of this repository
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stage := range strings.Split(string(b), "\nFROM ")[1:] {
+				head, _, _ := strings.Cut(stage, "\n")
+				arg := strings.Index(stage, "\nARG "+c.name+"\n")
+				integration := strings.HasSuffix(head, " AS integration")
+				if (arg >= 0) != integration {
+					t.Errorf("Dockerfile stage %q: declares ARG %s = %v, want %v", head, c.name, arg >= 0, integration)
+					continue
+				}
+				if !integration {
+					continue
+				}
+				for want, failure := range c.after {
+					if !strings.Contains(stage[arg:], want) {
+						t.Error(failure)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -1305,15 +1293,7 @@ func TestCleanPreservesTrackedDockerfilesButRemovesEverythingElseUnderBuildDir(t
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(lookPath(t, "make"), "clean", "BUILD_DIR="+buildDir) // #nosec G204 -- make is resolved from PATH; arguments are test constants
-	cmd.Dir = dir
-	cmd.Env = environ(nil, nil)
-	var out, errOut bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errOut
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("make clean failed: %v\n%s%s", err, out.String(), errOut.String())
-	}
+	runMakeIn(t, dir, environ(nil, nil), "clean", "BUILD_DIR="+buildDir)
 	if _, err := os.Stat(dockerfile); err != nil {
 		t.Errorf("make clean removed the tracked Dockerfile at %s: %v", dockerfile, err)
 	}

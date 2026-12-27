@@ -65,7 +65,7 @@ seams live on `Volume`'s unexported `volumeSys`.
 a `v` (`v1.0.0-rc.4`); the `VERSION` file does not (`1.0.0-rc.4`). A `-rc.N`
 or `-alpha` suffix is a prerelease (lower precedence than the version it
 precedes) and promises nothing outside this project: `-rc.N` says only "this
-is what `1.0.0` will be unless a defect is found".
+is what `1.1.0` will be unless a defect is found".
 
 The `VERSION` file reads `1.0.3-rc.1`, which supersedes the alpha `1.0.3-alpha`.
 
@@ -75,6 +75,12 @@ How tags are made:
   `.github/workflows/release-on-push.yml` as the next alpha: the highest `v*`
   tag with its prerelease suffix dropped and PATCH + 1, with `-alpha`
   (`v1.0.3-rc.1` gives `v1.0.4-alpha`). `VERSION` does not change.
+- The first stable version is `v1.1.0`, and the next candidate is
+  `v1.1.0-rc.1`. Alphas go on as `v1.0.N-alpha`, the line
+  below it, so the candidate and the stable version sort above every alpha made
+  before them, and Go never picks an older alpha over them. Before the first
+  `v1.1.0-rc.N` is tagged, the alpha workflow is changed to leave those tags
+  out when it takes the highest tag (handbook issue 386).
 - A release cut by hand uses `make release-alpha`, `make release-candidate`
   (`VERSION=vX.Y.Z-rc.N`) or `make release` (`VERSION=vX.Y.Z`); each refuses
   a tag of any other kind.
@@ -82,12 +88,12 @@ How tags are made:
   agrees with `VERSION` (a dispatched `-alpha` tag must not be below it) and
   CI passed for the tagged commit on `main`.
 
-From `1.0.0`:
+From `1.1.0`:
 
 | Bump | Means |
 |---|---|
-| PATCH (`1.0.0` → `1.0.1`) | A fix. No exported API change, no change to what is written to disk. |
-| MINOR (`1.0.x` → `1.1.0`) | New API, backward compatible. |
+| PATCH (`1.1.0` → `1.1.1`) | A fix. No exported API change, no change to what is written to disk. |
+| MINOR (`1.1.x` → `1.2.0`) | New API, backward compatible. |
 | MAJOR (`1.x` → `2.0.0`) | A breaking change. The module path gains `/vN`, so every consumer's import lines change with it; a major is taken deliberately, never mechanically. |
 
 A breaking change is anything that can stop a correct consumer compiling or
@@ -95,15 +101,15 @@ change what it observes: a removed or renamed exported identifier, a changed
 signature, a changed error a caller is documented to match, a refused input
 that used to be accepted, or a change to what is written to a LUKS2 header.
 
-### Until `1.0.0`
+### Until `1.1.0`
 
 Backward compatibility is not a goal for any release candidate. API, on-disk
 choices and CLI change when the design requires it, with no shims, migration
 code or deprecated aliases: the cleanest API wins, and being stricter than
 cryptsetup is acceptable. `CHANGELOG.md` marks such changes with `BREAKING:`
-in the heading. The pre-1.0 rule expires at the `1.0.0` release.
+in the heading. This rule expires at the `1.1.0` release.
 
-### From `1.0.0`
+### From `1.1.0`
 
 - A breaking change is a new major version, and its changelog heading carries
   `BREAKING:` and what a consumer must change.

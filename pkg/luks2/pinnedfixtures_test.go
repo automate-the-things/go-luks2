@@ -43,10 +43,10 @@ func boolPtr(b bool) *bool { return &b }
 // after its last descriptor closed.
 const loopReleaseTimeout = 10 * time.Second
 
-// laneDLoop formats a fresh image attached to a loop device without direct
+// formattedLoop formats a fresh image attached to a loop device without direct
 // I/O, and returns the loop device and the image. Shared by
 // pinnedpaths_integration_test.go, lockwait_integration_test.go,
-// lockcompat_integration_test.go and laneloop_integration_test.go.
+// lockcompat_integration_test.go and formattedloop_integration_test.go.
 //
 // No ledger records this device, because this package cannot import the test
 // harness. The kernel releases it instead: the device carries the autoclear
@@ -54,11 +54,11 @@ const loopReleaseTimeout = 10 * time.Second
 // released when the test's cleanup closes that descriptor or when the process
 // is killed. A kill in the short time between Attach and setting the flag
 // still leaves the device attached.
-func laneDLoop(t *testing.T) (loop, image string) {
+func formattedLoop(t *testing.T) (loop, image string) {
 	t.Helper()
 	requireRoot(t)
 
-	image = canonicalImage(t, "lane-d.img")
+	image = canonicalImage(t, "formatted-loop.img")
 	loopDevice, err := looppkg.Attach(context.Background(), image)
 	if err != nil {
 		t.Fatalf("loop.Attach: %v", err)
@@ -77,7 +77,7 @@ func laneDLoop(t *testing.T) (loop, image string) {
 		}
 		requireLoopReleased(t, image)
 	})
-	if err := formatForTest(formatOptionsForTest{Device: loop, Passphrase: []byte(laneDPassphrase), KDFType: kdfTypePBKDF2, PBKDFIterTime: 1}); err != nil {
+	if err := formatForTest(formatOptionsForTest{Device: loop, Passphrase: []byte(formattedLoopPassphrase), KDFType: kdfTypePBKDF2, PBKDFIterTime: 1}); err != nil {
 		t.Fatalf("Format: %v", err)
 	}
 	// While held is open, closing another descriptor does not flush the device
@@ -145,7 +145,7 @@ func requireLoopReleased(t *testing.T, image string) {
 	}
 }
 
-const laneDPassphrase = "lane-d-passphrase"
+const formattedLoopPassphrase = "lane-d-passphrase"
 
 // requireRoot fails the calling test when it is not running as uid 0.
 func requireRoot(t *testing.T) {

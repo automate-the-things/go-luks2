@@ -514,6 +514,46 @@ func TestCommandHonorsContext(t *testing.T) {
 	}
 }
 
+// endingContext is a context caught between recording its error and closing
+// Done, which is the order the context package ends one in.
+type endingContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c endingContext) Done() <-chan struct{} { return c.done }
+func (c endingContext) Err() error            { return context.DeadlineExceeded }
+
+// TestCommandFailingAsItsContextEndsMatchesTheContextError: Done has not been
+// observed yet, but the context has ended, so its error is what is reported.
+// A run that succeeded is still a success.
+func TestCommandFailingAsItsContextEndsMatchesTheContextError(t *testing.T) {
+	ctx := endingContext{Context: context.Background(), done: make(chan struct{})}
+
+	p, err := NewCommand("/bin/sh", WithArgs("-c", "echo gone >&2; exit 1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Passphrase(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Passphrase() = %v, want context.DeadlineExceeded", err)
+	}
+	var he *HelperError
+	if !errors.As(err, &he) || he.ExitCode != 1 || !errors.Is(err, ErrHelperFailed) {
+		t.Errorf("Passphrase() = %v, want the helper's failure kept as the cause", err)
+	}
+
+	p, err = NewCommand("/bin/sh", WithArgs("-c", "echo secret"), WithLine(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Passphrase(ctx)
+	if err != nil {
+		t.Fatalf("Passphrase() of a helper that succeeded = %v, want its output", err)
+	}
+	mustDestroy(t, got)
+}
+
 // TestCommandRefusesOverlongOutputWithoutDeadlocking: a helper overrunning the pipe buffer must not hang Passphrase under context.Background().
 func TestCommandRefusesOverlongOutputWithoutDeadlocking(t *testing.T) {
 	// Comfortably past maxHelperOutput + 1 + a full pipe buffer (64 KiB on

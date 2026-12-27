@@ -17,9 +17,8 @@ import (
 type FilesystemType = filesystem.Type
 
 const (
-	FilesystemExt4  FilesystemType = filesystem.Ext4
-	FilesystemXFS   FilesystemType = filesystem.XFS
-	FilesystemFAT32 FilesystemType = filesystem.FAT32
+	FilesystemExt4 FilesystemType = filesystem.Ext4
+	FilesystemXFS  FilesystemType = filesystem.XFS
 )
 
 // FilesystemCheckResult is the pre-redesign library's check-result shape,

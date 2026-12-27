@@ -550,8 +550,8 @@ var compatMatrix = []matrixRow{
 		if ok, err := harness.IsLUKS2(loop); !ok || err != nil {
 			t.Fatalf("IsLUKS2 = %v, %v", ok, err)
 		}
-		if _, err := harness.GetVolumeInfo(loop); err != nil {
-			t.Fatalf("GetVolumeInfo: %v", err)
+		if _, err := harness.VolumeInfo(loop); err != nil {
+			t.Fatalf("VolumeInfo: %v", err)
 		}
 		if err := harness.TestKey(loop, []byte(matrixPassphrase)); err != nil {
 			t.Fatalf("TestKey: %v", err)
@@ -1022,9 +1022,9 @@ var cryptsetupFormats = []struct {
 	{name: "sector size 4096", args: []string{"--sector-size", "4096"}},
 	{name: "label and subsystem", args: []string{"--label", "matrix-label", "--subsystem", "matrix-subsystem"},
 		check: func(t *testing.T, loop string) {
-			info, err := harness.GetVolumeInfo(loop)
+			info, err := harness.VolumeInfo(loop)
 			if err != nil || info.Label != "matrix-label" || info.Metadata == nil {
-				t.Fatalf("GetVolumeInfo = %+v, %v", info, err)
+				t.Fatalf("VolumeInfo = %+v, %v", info, err)
 			}
 			out := mustCryptsetupPassphrase(t, "", "luksDump", loop)
 			if !strings.Contains(out, "matrix-label") || !strings.Contains(out, "matrix-subsystem") {
@@ -1119,8 +1119,8 @@ func TestCompatCryptsetupFormats(t *testing.T) {
 			if ok, err := harness.IsLUKS2(loop); !ok || err != nil {
 				t.Fatalf("IsLUKS2 = %v, %v", ok, err)
 			}
-			if _, err := harness.GetVolumeInfo(loop); err != nil {
-				t.Fatalf("GetVolumeInfo: %v", err)
+			if _, err := harness.VolumeInfo(loop); err != nil {
+				t.Fatalf("VolumeInfo: %v", err)
 			}
 			assertGoOpensOnly(t, loop, matrixPassphrase, matrixNew)
 			assertDataRoundTrip(t, loop, []byte(matrixPassphrase))
