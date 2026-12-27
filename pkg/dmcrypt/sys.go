@@ -138,14 +138,10 @@ func liveSeams() seams {
 // lock is held.
 type targetHold = func(ctx context.Context, v *luks2.Volume, key *luks2.Key, install func(headerUUID string, t *luks2.Target) error) error
 
-// liveTargetHold runs the hold pkg/luks2 registered in its init, which runs
-// before this package's.
+// liveTargetHold has v.Target run install under the volume's shared lock.
 func liveTargetHold(ctx context.Context, v *luks2.Volume, key *luks2.Key, install func(string, *luks2.Target) error) error {
-	hold, ok := reencryptlive.TargetHold().(targetHold)
-	if !ok {
-		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "pkg/luks2 registered no target hold"}
-	}
-	return hold(ctx, v, key, install)
+	_, err := v.Target(reencryptlive.WithInstall(ctx, install), key)
+	return err
 }
 
 // createTarget issues DM_DEV_CREATE via internal/dm, mapping an oversized name or UUID to ErrInvalidName.

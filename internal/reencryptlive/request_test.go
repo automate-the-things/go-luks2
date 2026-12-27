@@ -20,12 +20,23 @@ func TestMappingRequestTravelsInTheContext(t *testing.T) {
 	}
 }
 
-// TestTargetHoldReturnsWhatWasRegistered checks the registration round trip.
-func TestTargetHoldReturnsWhatWasRegistered(t *testing.T) {
-	prev := TargetHold()
-	t.Cleanup(func() { SetTargetHold(prev) })
-	SetTargetHold(7)
-	if got := TargetHold(); got != 7 {
-		t.Fatalf("TargetHold = %v, want 7", got)
+// TestInstallTravelsInTheContext checks that a context carries an install
+// callback only after WithInstall, and only for its own target type.
+func TestInstallTravelsInTheContext(t *testing.T) {
+	type target struct{ n int }
+	if InstallFrom[target](context.Background()) != nil {
+		t.Fatal("a plain context carries an install callback")
+	}
+	got := 0
+	ctx := WithInstall(context.Background(), func(_ string, tg *target) error { got = tg.n; return nil })
+	if InstallFrom[int](ctx) != nil {
+		t.Fatal("the callback is returned for another target type")
+	}
+	install := InstallFrom[target](ctx)
+	if install == nil {
+		t.Fatal("the context lost its install callback")
+	}
+	if err := install("uuid", &target{n: 7}); err != nil || got != 7 {
+		t.Fatalf("install = %v with %d, want nil with 7", err, got)
 	}
 }

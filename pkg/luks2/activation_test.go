@@ -13,10 +13,12 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 )
 
-// TestWithTargetKeepsTheSharedLockThroughInstall checks that withTarget,
-// which pkg/dmcrypt's Activate installs its table through, keeps the volume's
+// TestWithTargetKeepsTheSharedLockThroughInstall checks that Target with
+// an install, as pkg/dmcrypt's Activate calls it, keeps the volume's
 // device lock from reading the target until the table is installed: a
 // writer, an online rotation among them, cannot take the lock in between.
 func TestWithTargetKeepsTheSharedLockThroughInstall(t *testing.T) {
@@ -44,7 +46,7 @@ func TestWithTargetKeepsTheSharedLockThroughInstall(t *testing.T) {
 	}
 
 	installed := errors.New("installed")
-	err = v.withTarget(context.Background(), key, func(uuid string, got *Target) error {
+	_, err = v.Target(reencryptlive.WithInstall(context.Background(), func(uuid string, got *Target) error {
 		if probe := foreignExclusiveProbe(path); !errors.Is(probe, unix.EWOULDBLOCK) {
 			t.Errorf("a writer's LOCK_EX during install = %v, want EWOULDBLOCK", probe)
 		}
@@ -52,17 +54,17 @@ func TestWithTargetKeepsTheSharedLockThroughInstall(t *testing.T) {
 			t.Errorf("install got uuid %q target %+v, want %q %+v", uuid, got, h.UUID(), want)
 		}
 		return installed
-	})
+	}), key)
 	if !errors.Is(err, installed) {
-		t.Fatalf("withTarget = %v, want install's error", err)
+		t.Fatalf("Target = %v, want install's error", err)
 	}
 	if probe := foreignExclusiveProbe(path); probe != nil {
-		t.Fatalf("a writer's LOCK_EX after withTarget = %v, want nil", probe)
+		t.Fatalf("a writer's LOCK_EX after Target = %v, want nil", probe)
 	}
 }
 
-// TestWithTargetRefusesAWrongKey checks that withTarget verifies the key
-// as Target does and never calls install with an unverified key.
+// TestWithTargetRefusesAWrongKey checks that Target with an install
+// verifies the key and never calls install with an unverified key.
 func TestWithTargetRefusesAWrongKey(t *testing.T) {
 	path := formattedVolumeImage(t, "hold-wrong.img", "", "")
 	v, err := Open(context.Background(), path, withTestSys(testVolumeSys()))
@@ -84,9 +86,9 @@ func TestWithTargetRefusesAWrongKey(t *testing.T) {
 	}
 	defer key.Destroy()
 	called := false
-	err = v.withTarget(context.Background(), key, func(string, *Target) error { called = true; return nil })
+	_, err = v.Target(reencryptlive.WithInstall(context.Background(), func(string, *Target) error { called = true; return nil }), key)
 	if !errors.Is(err, ErrWrongKey) || called {
-		t.Fatalf("withTarget with another volume's key = %v (install called %v), want ErrWrongKey", err, called)
+		t.Fatalf("Target with another volume's key = %v (install called %v), want ErrWrongKey", err, called)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-luks2/internal/areacipher"
+	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 )
@@ -1045,7 +1046,9 @@ func TestReencryptOnlinePinsTheMappingBeforeTheHeader(t *testing.T) {
 		f := rotFixture(t, 512)
 		live := &fakeLive{suspendErr: errors.New("stop here")}
 		live.install(t)
-		v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+		sys := onlineSys(reencTestSys())
+		sys.fipsMode = func() fips.Mode { return fips.Mode(false) }
+		v := rotOpen(t, f.path, sys)
 		if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Cipher: "aes-cbc-essiv:sha256", Keyslots: rotSlot0(t)}); !errors.Is(err, live.suspendErr) {
 			t.Fatalf("Reencrypt: %v, want the suspend's error", err)
 		}
@@ -1088,7 +1091,9 @@ func TestReencryptOnlineChecksTheDestinationFirst(t *testing.T) {
 		before := readFileBytes(t, f.path)
 		live := &fakeLive{destErr: refused}
 		live.install(t)
-		v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+		sys := onlineSys(reencTestSys())
+		sys.fipsMode = func() fips.Mode { return fips.Mode(false) }
+		v := rotOpen(t, f.path, sys)
 		_, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Cipher: "aes-cbc-essiv:sha256", Keyslots: rotSlot0(t)})
 		check(t, f, before, live, err)
 	})
