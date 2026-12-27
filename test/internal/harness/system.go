@@ -22,9 +22,11 @@ import (
 
 // SystemRemover is the real Remover: it talks to the kernel.
 //
-// It removes ONLY what it is asked for, by exact name or exact backing path.
-// There is deliberately no sweep, no prefix match and no "remove everything
-// that looks like ours" anywhere in this file. `dmsetup remove_all` and
+// It removes ONLY what it is asked for: a mapping by exact name, a loop device
+// by the binding it was enumerated with, a directory named like a run root. The
+// one prefix match is LoopDevicesUnder, bounded to such a directory.
+// There is deliberately no sweep and no "remove everything that looks like
+// ours" anywhere in this file. `dmsetup remove_all` and
 // `losetup -D` are absent because they can destroy a developer's machine -- a host was measured carrying test litter and
 // a live encrypted root in the same listing -- and nothing here may reintroduce
 // them under a different spelling.
@@ -230,8 +232,9 @@ func sortLoopDevices(d []LoopDevice) {
 // not the expected case -- but os.RemoveAll is the one operation here whose
 // blast radius is unbounded, and a corrupt line should not be able to aim it.
 //
-// So the value is bounded before it is used: absolute, more than one component,
-// and named the way this suite names its roots. That last check is NOT the
+// So the value is bounded before it is used: absolute, below the root, and
+// named the way this suite names its roots; anything else is a *RunRootError. A
+// directory that is already gone is not an error. That last check is NOT the
 // ownership decision -- ownership comes from the record, as everywhere else in
 // this package -- it is a limit on what a damaged record can do.
 func (SystemRemover) RemoveDir(path string) error {
@@ -296,6 +299,11 @@ func checkRunRoot(action, path string) error {
 // were re-bound, by another privileged job, to a brand-new file that happened
 // to land on our freed inode, within the same window, would compare equal. That
 // residue is a property of the kernel interface, not of this check.
+//
+// A device that is already unbound is success. After LOOP_CLR_FD it waits up to
+// loopReleaseTimeout for the release to show in sysfs, and returns an error if
+// something still holds the device open; the kernel then finishes the release
+// when that holder closes it.
 func (SystemRemover) DetachLoop(dev LoopDevice) error {
 	// An identity that could not be captured is not a license to proceed. See
 	// LoopDevice.IdentityKnown: this is the one branch that must NOT fall
@@ -354,7 +362,7 @@ const (
 	loopReleasePoll    = 500 * time.Microsecond
 )
 
-// waitForLoopRelease blocks until the device no longer backs the file (gone, or reused with another identity), up to a bound; the sysfs root and capturer are parameters for tests.
+// waitForLoopRelease blocks until the device no longer backs the file (gone, or reused with another identity), up to a bound; a device whose identity cannot be read counts as released. The sysfs root and capturer are parameters for tests.
 func waitForLoopRelease(sysBlock string, dev LoopDevice, timeout, poll time.Duration, capture identityCapturer) error {
 	deadline := waitClock.Now().Add(timeout)
 	for {
