@@ -23,9 +23,10 @@ import (
 )
 
 // The waiting logic is exercised here without a loop device; the
-// kernel-facing path is covered by the integration suite in test/integration/loop,$!1 which drives a real attach. Both halves are needed: a seam
-// only ever met through a double proves nothing about the plane it stands in
-// for, and a test that needs root proves nothing on a developer's machine.
+// kernel-facing path is covered by the integration suite in
+// test/integration/loop, which drives a real attach. Both halves are needed: a
+// seam only ever met through a double proves nothing about the plane it stands
+// in for, and a test that needs root proves nothing on a developer's machine.
 
 // TestWaitForLoopNodeReturnsAsSoonAsTheNodeAppears: a late node returns near its creation, not the deadline.
 func TestWaitForLoopNodeReturnsAsSoonAsTheNodeAppears(t *testing.T) {
