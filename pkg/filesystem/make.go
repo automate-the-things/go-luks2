@@ -18,67 +18,84 @@ import (
 
 // MakeParams contains filesystem-specific options for Make.
 type MakeParams struct {
-	// Label for the filesystem.
+	// Label for the filesystem. ZFS ignores it.
 	Label string
 
-	// BlockSize for ext4 only (0 = default).
+	// BlockSize in bytes, for ext4 only (0 = default). For xfs set
+	// XFSParams.BlockSize.
 	BlockSize int
 
-	// Force formatting even if an existing filesystem is detected.
+	// Force passes the tool's force flag: -F to mkfs.ext4, -f to mkfs.xfs
+	// and zpool create. Without it, mkfs.xfs and zpool create refuse a
+	// device on which they find an existing filesystem.
+	//
+	// Do not rely on that refusal for the other types. mkfs.ext4 looks for
+	// an existing filesystem only when it runs on a terminal, which it does
+	// not here, and mkfs.fat has no such check. Both overwrite one even
+	// when Force is false; call Detect first to find out.
 	Force bool
 
-	// Ext4 contains ext4-specific options.
+	// Ext4 contains ext4-specific options. Nil means the defaults.
 	Ext4 *Ext4Params
 
-	// XFS contains xfs-specific options.
+	// XFS contains xfs-specific options. Nil means the defaults.
 	XFS *XFSParams
 
-	// ZFS contains zfs-specific options.
+	// ZFS contains zfs-specific options. It is required for ZFS.
 	ZFS *ZFSParams
 }
 
-// Ext4Params contains ext4-specific formatting options.
+// Ext4Params contains ext4-specific formatting options. A field left at its
+// zero value is not passed to mkfs.ext4, which then uses its own default; a
+// false bool does not turn a feature off.
 type Ext4Params struct {
 	// JournalSize in MB (0 = auto).
 	JournalSize int
 
-	// InodeSize (128, 256, 512) - default 256.
+	// InodeSize in bytes (128, 256, 512) - default 256.
 	InodeSize int
 
 	// InodesPerGroup is ignored: Make does not pass it to mkfs.ext4.
 	InodesPerGroup int
 
-	// ReservedBlocksPercent (default 5%).
+	// ReservedBlocksPercent, rounded to one decimal. 0 means the default,
+	// 5%, and not that no blocks are reserved.
 	ReservedBlocksPercent float64
 
-	// StrideSize for RAID arrays (0 = none).
+	// StrideSize for RAID arrays, in filesystem blocks (0 = not set).
 	StrideSize int
 
-	// StripeWidth for RAID arrays (0 = none).
+	// StripeWidth for RAID arrays, in filesystem blocks (0 = not set).
 	StripeWidth int
 
 	// DisableMetadataChecksums disables metadata checksums.
 	DisableMetadataChecksums bool
 
-	// EnableLargeDir enables large directory support (dir_index).
+	// EnableLargeDir enables large directory support (dir_index and
+	// large_dir).
 	EnableLargeDir bool
 
 	// Enable64bit enables 64-bit block numbers.
 	Enable64bit bool
 }
 
-// XFSParams contains xfs-specific formatting options.
+// XFSParams contains xfs-specific formatting options. A field left at its
+// zero value is not passed to mkfs.xfs, which then uses its own default; a
+// false bool does not turn a feature off.
 type XFSParams struct {
 	// AgCount is the number of allocation groups (0 = auto).
 	AgCount int
 
-	// BlockSize (512, 1024, 2048, 4096) - default 4096.
+	// BlockSize in bytes (1024, 2048, 4096) - default 4096. mkfs.xfs refuses
+	// 512 on a filesystem with metadata checksums, which is what Make creates.
 	BlockSize int
 
-	// InodeSize (256, 512, 1024, 2048) - default 512.
+	// InodeSize in bytes (512, 1024, 2048) - default 512. mkfs.xfs refuses
+	// 256 for the same reason.
 	InodeSize int
 
-	// SectorSize (512, 4096) - default 512.
+	// SectorSize in bytes (512, 4096) - default the sector size the device
+	// reports.
 	SectorSize int
 
 	// LogSize in MB (0 = auto).
@@ -97,33 +114,43 @@ type XFSParams struct {
 	NoAlign bool
 }
 
-// ZFSParams contains zfs-specific options.
+// ZFSParams contains zfs-specific options. Make checks them before it runs a
+// command and refuses a bad one with ErrInvalidArgument. An empty field is not
+// passed on, and ZFS then uses its own default.
 type ZFSParams struct {
-	// PoolName is the name of the ZFS pool to create.
+	// PoolName is the name of the ZFS pool to create. It is required. It
+	// begins with a letter, holds only letters, digits, "_", "-", ":" and
+	// ".", and is not a name zpool reserves. A space is refused.
 	PoolName string
 
-	// DatasetName is the name of the dataset (default: root).
+	// DatasetName is the path, below the pool, of a dataset to create. Empty
+	// or "root" creates the pool and no further dataset.
 	DatasetName string
 
-	// Compression algorithm (lz4, zstd, gzip, off).
+	// Compression algorithm (lz4, zstd, gzip, off), for the pool and the
+	// dataset.
 	Compression string
 
-	// Ashift value for alignment (9=512, 12=4K, 13=8K).
+	// Ashift value for alignment (9=512, 12=4K, 13=8K), from 9 to 16.
+	// 0 leaves the choice to zpool.
 	Ashift int
 
-	// RecordSize (128K default).
+	// RecordSize (128K default), for the pool and the dataset.
 	RecordSize string
 
-	// EnableDedup enables deduplication.
+	// EnableDedup enables deduplication, for the pool and the dataset.
 	EnableDedup bool
 
-	// MountPoint for the pool.
+	// MountPoint for the pool: an absolute path, "none" or "legacy". Empty
+	// means /PoolName. zpool create mounts the pool there unless it is
+	// "none" or "legacy".
 	MountPoint string
 
-	// Features to enable.
+	// Features are the pool features to enable, without "feature@".
 	Features []string
 
-	// Properties to set.
+	// Properties are the pool properties to set (zpool create -o), not
+	// dataset properties.
 	Properties map[string]string
 }
 
@@ -158,7 +185,20 @@ func dispatchFor(t Type) (typeOps, error) {
 }
 
 // Make creates a filesystem of type t on device, a device path (not a
-// device-mapper mapping name).
+// device-mapper mapping name). It destroys what the device holds; see
+// MakeParams.Force for which types refuse an existing filesystem. It needs
+// write access to the device, which in practice means root.
+//
+// A type outside Supported() is refused with ErrUnsupported, and ZFS options
+// that are missing or not valid with ErrInvalidArgument, before a command is
+// run. A tool that fails or cannot be started is a *CommandError (match it
+// with errors.As); it also matches ErrTool when the tool is not available
+// from a trusted location, and ctx's error when ctx ended the run.
+//
+// A tool that fails or is stopped part way can leave the device partly
+// written. For ZFS, when the pool is created but its dataset is not, the pool
+// stays on the device and the error says so. Create the dataset by hand, or
+// destroy the pool before calling Make again.
 func Make(ctx context.Context, device string, t Type, p MakeParams) (err error) {
 	defer func() { err = errs.At("filesystem", "Make", device, err) }()
 	if err := ctx.Err(); err != nil {
