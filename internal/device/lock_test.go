@@ -147,21 +147,20 @@ func TestLockZeroBudgetTriesOnce(t *testing.T) {
 	}
 }
 
-// TestPollFlockClassifiesANonContentionFailure: a non-EWOULDBLOCK error is an Error, not retried.
-func TestPollFlockClassifiesANonContentionFailure(t *testing.T) {
-	f, err := os.CreateTemp("", "luks-device-pollflock-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := f.Name()
-	defer func() { _ = os.Remove(path) }()
-	_ = f.Close() // closed: flock on it fails EBADF, not EWOULDBLOCK
-
+// TestPollLockClassifiesANonContentionFailure: a non-EWOULDBLOCK error is an Error, not retried.
+func TestPollLockClassifiesANonContentionFailure(t *testing.T) {
 	clk := clock.NewFake(t)
-	err = pollFlock(context.Background(), f, path, LockExclusive, clk.Now(), clk.Now().Add(time.Second), clk)
+	attempts := 0
+	err := pollLock(context.Background(), "device", clk.Now(), clk.Now().Add(time.Second), clk, func() error {
+		attempts++
+		return unix.EBADF
+	})
 	var de *errs.Error
-	if !errors.As(err, &de) || de.Kind == nil {
-		t.Fatalf("pollFlock on a closed descriptor = %v, want a classified *errs.Error", err)
+	if !errors.As(err, &de) || de.Kind == nil || !errors.Is(err, unix.EBADF) {
+		t.Fatalf("pollLock on a failing attempt = %v, want a classified *errs.Error wrapping EBADF", err)
+	}
+	if attempts != 1 || len(clk.Waits()) != 0 {
+		t.Errorf("pollLock made %d attempts and slept %d times, want one attempt and no sleep", attempts, len(clk.Waits()))
 	}
 }
 
@@ -192,34 +191,34 @@ func TestClaimReopensTheLockedInode(t *testing.T) {
 	}
 }
 
-// TestLockExistingReleasesTheNodeFlockWhenTheCryptsetupLockFails: the node
-// flock is taken first; if cryptsetup's lock then fails, LockExisting must
-// give the flock back rather than leave it held with no Locked to release it.
-func TestLockExistingReleasesTheNodeFlockWhenTheCryptsetupLockFails(t *testing.T) {
-	path := lockRegular(t)
-	f, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- under lockRegular's TempDir
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-
-	// A lock "directory" that is a plain file: openCryptsetupLockDir refuses
-	// it, so AcquireCryptsetupLock fails after the flock is already held.
-	notADir := lockRegular(t)
+// TestLockReleasesTheNodeFlockWhenTheCryptsetupLockFails: the node flock is
+// taken first; if cryptsetup's lock then fails, Lock must give its hold back
+// rather than leave it with no Locked to release it.
+//
+// A unit test has no block device, so the failure is a closed descriptor: a
+// second shared holder joins the first without a system call, and the fstat
+// that cryptsetup's lock starts with then fails.
+func TestLockReleasesTheNodeFlockWhenTheCryptsetupLockFails(t *testing.T) {
+	ctx := context.Background()
 	clk := clock.NewFake(t)
-	if _, err := LockExisting(context.Background(), f, path, 0, LockShared, DefaultLockWait, clk, notADir, DefaultOpenLockFile); err == nil {
-		t.Fatal("LockExisting with an unusable lock directory = nil, want an error")
-	}
-
-	// The flock must have been released: a second shared lock on the same
-	// descriptor's node succeeds immediately.
-	other, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- under lockRegular's TempDir
+	pinned, err := OpenPinned(ctx, "lock the device", lockRegular(t), os.O_RDWR, os.OpenFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = other.Close() }()
-	if err := pollFlock(context.Background(), other, path, LockShared, clk.Now(), clk.Now(), clk); err != nil {
-		t.Fatalf("the node flock was not released after the cryptsetup lock failed: %v", err)
+	lockDir := t.TempDir()
+	if _, err := pinned.Lock(ctx, LockShared, 0, clk, lockDir, DefaultOpenLockFile, nil); err != nil {
+		t.Fatalf("first shared Lock: %v", err)
+	}
+	if err := pinned.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	locked, err := pinned.Lock(ctx, LockShared, 0, clk, lockDir, DefaultOpenLockFile, nil)
+	if locked != nil || !errors.Is(err, unix.EBADF) {
+		t.Fatalf("Lock with a failing cryptsetup lock = %v, %v, want no Locked and EBADF", locked, err)
+	}
+	if pinned.shared != 1 {
+		t.Fatalf("%d shared holds after the failed Lock, want only the first", pinned.shared)
 	}
 }
 
@@ -241,31 +240,26 @@ func TestClaimFailurePropagatesTheOpenError(t *testing.T) {
 	}
 }
 
-// TestLockExistingSharesAcrossReaders: LockExisting is the shared-lock path
-// an activation's metadata read takes on a descriptor it already opened
-// itself; it does not close that descriptor on Unlock.
-func TestLockExistingSharesAcrossReaders(t *testing.T) {
-	path := lockRegular(t)
-	f, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- under t.TempDir() equivalent
+// TestUnlockIsIdempotentAndKeepsTheDescriptorOpen: Unlock can be called
+// twice, and it leaves the pinned descriptor open.
+func TestUnlockIsIdempotentAndKeepsTheDescriptorOpen(t *testing.T) {
+	ctx := context.Background()
+	pinned, err := OpenPinned(ctx, "lock the device", lockRegular(t), os.O_RDWR, os.OpenFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = f.Close() }()
+	defer func() { _ = pinned.Close() }()
 
-	clk := clock.NewFake(t)
-	locked, err := LockExisting(context.Background(), f, path, 0, LockShared, DefaultLockWait, clk, t.TempDir(), DefaultOpenLockFile)
+	locked, err := pinned.Lock(ctx, LockShared, DefaultLockWait, clock.NewFake(t), t.TempDir(), DefaultOpenLockFile, nil)
 	if err != nil {
-		t.Fatalf("LockExisting: %v", err)
+		t.Fatalf("Lock: %v", err)
 	}
 	if err := locked.Unlock(); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
-	// The descriptor given to LockExisting is still open and usable: Unlock
-	// did not close it.
-	if _, err := f.Stat(); err != nil {
+	if _, err := pinned.File().Stat(); err != nil {
 		t.Fatalf("the descriptor was closed by Unlock: %v", err)
 	}
-	// Idempotent.
 	if err := locked.Unlock(); err != nil {
 		t.Fatalf("second Unlock: %v", err)
 	}

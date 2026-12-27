@@ -726,7 +726,7 @@ func createMetadataWithArea(kdf, digestKDF *header.KDF, digestValue string, opts
 
 // digestIterationsFor is the digest calibration; PBKDFIterations does not pin it.
 
-// calibrateDigestIterations returns the digest iteration count for a hash on this machine, via BenchmarkPBKDF2.
+// calibrateDigestIterations returns the digest iteration count for a hash on this machine, via CalibratePBKDF2.
 func calibrateDigestIterations(hashAlgo string) (int, error) {
 	return digestIterationsTimedBy(hashAlgo, wallClockPBKDF2)
 }

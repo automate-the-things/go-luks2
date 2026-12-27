@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -45,9 +46,6 @@ func TestSupportedCanBeCreatedAndChecked(t *testing.T) {
 		if to.check == nil {
 			t.Errorf("%q is advertised but cannot be checked", fs)
 		}
-		if !isSupported(fs) {
-			t.Errorf("isSupported(%q) = false for an advertised type", fs)
-		}
 	}
 
 	for fs := range dispatch {
@@ -76,7 +74,7 @@ func TestSupportedExactSet(t *testing.T) {
 func TestSupportedReturnsACopy(t *testing.T) {
 	first := Supported()
 	first[0] = Type("mutated")
-	if isSupported(Type("mutated")) {
+	if slices.Contains(Supported(), Type("mutated")) {
 		t.Fatal("mutating the returned slice changed the supported set")
 	}
 }
@@ -87,8 +85,8 @@ func TestSupportedReturnsACopy(t *testing.T) {
 func TestUnsupportedTypesAreRefused(t *testing.T) {
 	for _, fs := range []Type{"ext2", "ext3", "btrfs", ""} {
 		t.Run(string(fs), func(t *testing.T) {
-			if isSupported(fs) {
-				t.Errorf("isSupported(%q) = true", fs)
+			if slices.Contains(Supported(), fs) {
+				t.Errorf("Supported() lists %q", fs)
 			}
 
 			err := Make(t.Context(), "luks2-test-no-such-volume", fs, MakeParams{})
