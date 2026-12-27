@@ -7,18 +7,19 @@ package kdf
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
-// Sentinels. Re-exported by value from pkg/luks2 (errors.md §4): they read
-// "unsupported KDF type", not "kdf: unsupported KDF type", because the
-// calling package's errs.Error composes its own prefix.
+// Sentinels. Re-exported by value from pkg/luks2 (errors.md §4): they carry
+// the module-wide "luks2: " prefix, which the calling package's errs.Error
+// drops when its own message already names the package.
 var (
-	ErrUnsupportedKDF = errors.New("unsupported KDF type")
+	ErrUnsupportedKDF = errors.New("luks2: unsupported KDF type")
 	ErrKDFCalibration = errors.New("luks2: PBKDF2 iteration count could not be calibrated")
 
-	ErrCalibrationTargetInvalid = errors.New("the iteration-time target must be positive and within the supported range")
-	ErrCalibrationImmeasurable  = errors.New("no probe ran long enough to be timed; the clock is not advancing")
+	ErrCalibrationTargetInvalid = errors.New("luks2: the iteration-time target must be positive and within the supported range")
+	ErrCalibrationImmeasurable  = errors.New("luks2: no probe ran long enough to be timed; the clock is not advancing")
 )
 
 // CalibrationError reports why CalibratePBKDF2 could not produce an
@@ -45,7 +46,8 @@ type CalibrationError struct {
 
 func (e *CalibrationError) Error() string {
 	return fmt.Sprintf("%s: hash %s, target %dms, probe %d iterations in %v: %v",
-		ErrKDFCalibration.Error(), e.Hash, e.TargetMs, e.Probe, e.Elapsed, e.Err)
+		ErrKDFCalibration.Error(), e.Hash, e.TargetMs, e.Probe, e.Elapsed,
+		strings.TrimPrefix(fmt.Sprint(e.Err), "luks2: "))
 }
 
 // Unwrap reports every CalibrationError as ErrKDFCalibration, so a caller

@@ -18,20 +18,20 @@ var (
 	// ErrInvalidArgument indicates a filesystem option -- a ZFS pool,
 	// dataset, feature or property name, for example -- that could be read
 	// as a command-line option, or does not follow the tool's naming rules.
-	ErrInvalidArgument = errors.New("invalid filesystem option")
+	ErrInvalidArgument = errors.New("filesystem: invalid filesystem option")
 
 	// ErrUnsupported indicates a filesystem type that is not in Supported().
 	// Make and Check/Repair raise it before touching a device. ext2 and
 	// ext3 are deliberately in this category; Detect can still
 	// report them, as the raw strings "ext2" and "ext3", since that is what
 	// blkid found on the device.
-	ErrUnsupported = errors.New("unsupported filesystem type")
+	ErrUnsupported = errors.New("filesystem: unsupported filesystem type")
 
 	// ErrNotDetected indicates that the filesystem on a device could not be
 	// determined: blkid found no signature, more than one, or one that is
 	// not a mountable filesystem. Detect returns it, and so does Mount when
 	// it is asked to detect the type rather than guessing one.
-	ErrNotDetected = errors.New("the filesystem on the device could not be determined")
+	ErrNotDetected = errors.New("filesystem: the filesystem on the device could not be determined")
 
 	// ErrTool indicates a filesystem program could not be found in the
 	// fixed system directories this package runs tools from, or was found
@@ -40,7 +40,7 @@ var (
 
 	// ErrNotMounted indicates Unmount asked the kernel about a path and the
 	// kernel said it is not a mount point.
-	ErrNotMounted = errors.New("not mounted")
+	ErrNotMounted = errors.New("filesystem: not mounted")
 )
 
 // Error is this package's one error shape: a classifying sentinel (Kind),
