@@ -86,7 +86,7 @@ func TestActivateReachesTargetThenFailsOnARegularFile(t *testing.T) {
 
 	_, err := Activate(context.Background(), v, key, "regular-file-target")
 	if !errors.Is(err, luks2.ErrInvalidArgument) {
-		t.Fatalf("Activate = %v, want ErrNotBlockDevice", err)
+		t.Fatalf("Activate = %v, want luks2.ErrInvalidArgument", err)
 	}
 }
 
@@ -1365,49 +1365,10 @@ func TestActivateRefusesANameInUseBeforeTouchingTheKey(t *testing.T) {
 // these pin this package's wiring of devDir/blockNodeRdev/clock into it.
 
 func TestWaitForDeviceReadyReplacesAStaleMapperEntry(t *testing.T) {
-	dir := t.TempDir()
-	previousDir := sys.devDir
-	t.Cleanup(func() { sys.devDir = previousDir })
-	sys.devDir = dir
-	if err := os.MkdirAll(dir+"/mapper", 0o755); err != nil {
-		t.Fatalf("building the fake /dev failed: %v", err)
-	}
-	stale := dir + "/mapper/fresh"
+	withFakeNodes(t)
+	stale := mapperNodePath("fresh")
 	if err := os.Symlink("/dev/null", stale); err != nil {
 		t.Fatalf("planting the stale node failed: %v", err)
-	}
-
-	byInode := map[uint64]uint64{}
-	inodeOf := func(path string) (uint64, error) {
-		var st unix.Stat_t
-		if err := unix.Stat(path, &st); err != nil {
-			return 0, err
-		}
-		return st.Ino, nil
-	}
-	previousMake, previousRdev := sys.makeBlockNode, sys.blockNodeRdev
-	t.Cleanup(func() { sys.makeBlockNode, sys.blockNodeRdev = previousMake, previousRdev })
-	sys.makeBlockNode = func(path string, devNo uint64) error {
-		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			return err
-		}
-		ino, err := inodeOf(path)
-		if err != nil {
-			return err
-		}
-		major, minor := unix.Major(devNo), unix.Minor(devNo)
-		byInode[ino] = unix.Mkdev(major, minor)
-		return nil
-	}
-	sys.blockNodeRdev = func(path string) (uint64, error) {
-		ino, err := inodeOf(path)
-		if err != nil {
-			return 0, err
-		}
-		if rdev, ok := byInode[ino]; ok {
-			return rdev, nil
-		}
-		return 0, &os.PathError{Op: "stat", Path: path, Err: os.ErrNotExist}
 	}
 	recordRetryWaits(t)
 
@@ -1522,22 +1483,11 @@ func TestWaitForDeviceReadyReturnsImmediatelyWhenAlreadyReady(t *testing.T) {
 
 // TestWaitForDeviceReadyReportsErrNodeUnverifiedWhenNothingEverVerifies: an unverifiable node gives ErrNodeUnverified.
 func TestWaitForDeviceReadyReportsErrNodeUnverifiedWhenNothingEverVerifies(t *testing.T) {
-	dir := t.TempDir()
-	previousDir := sys.devDir
-	t.Cleanup(func() { sys.devDir = previousDir })
-	sys.devDir = dir
-	if err := os.MkdirAll(dir+"/mapper", 0o755); err != nil {
-		t.Fatalf("building the fake /dev failed: %v", err)
-	}
+	withFakeNodes(t)
 	recordRetryWaits(t)
 
-	previousRdev := sys.blockNodeRdev
-	t.Cleanup(func() { sys.blockNodeRdev = previousRdev })
+	// withFakeNodes restores blockNodeRdev when the test ends.
 	sys.blockNodeRdev = func(string) (uint64, error) { return 0, errors.New("no such node") }
-
-	previousMake := sys.makeBlockNode
-	t.Cleanup(func() { sys.makeBlockNode = previousMake })
-	sys.makeBlockNode = func(path string, _ uint64) error { return os.WriteFile(path, nil, 0o600) }
 
 	info := &devmapper.DeviceInfo{Name: "vol", DevNo: unix.Mkdev(253, 13)}
 	err := waitForDeviceReady(context.Background(), "vol", info)
