@@ -5,9 +5,15 @@ package luks2
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-luks2/internal/header"
 )
 
 // cryptsetupGeometryFixture is the geometry cryptsetup records on a device
@@ -108,5 +114,123 @@ func TestResumeRefusesABlockNothingConfirms(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("the refused resume changed the volume")
+	}
+}
+
+// damageOldSlot binds keyslot 9, a copy of keyslot 0 nothing opens, to the
+// old digest with the area at offset of size bytes.
+func damageOldSlot(t *testing.T, path, offset, size string) {
+	t.Helper()
+	hdr, m, err := readHeaderForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range m.Digests {
+		if slices.Contains(d.Keyslots, "0") {
+			d.Keyslots = append(d.Keyslots, "9")
+		}
+	}
+	unused, area := *m.Keyslots["0"], *m.Keyslots["0"].Area
+	area.Offset, area.Size = offset, size
+	unused.Area = &area
+	m.Keyslots["9"] = &unused
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := reencTestWriteDoc(t, path, hdr, doc, 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRotationRefusesAnOldKeyslotItMustNotWipe: the run wipes the area of
+// every keyslot of the old key when it finishes. An unused one whose damaged
+// geometry names bytes outside the keyslots area, a surviving keyslot or the
+// run's own area is refused before the first write of a resume and of a
+// fresh run, with the volume and the mapping as they were.
+func TestRotationRefusesAnOldKeyslotItMustNotWipe(t *testing.T) {
+	survivor := func(t *testing.T, m *header.Metadata) (string, string) {
+		for id, ks := range m.Keyslots {
+			if id != "0" && ks.Type == "luks2" {
+				return ks.Area.Offset, ks.Area.Size
+			}
+		}
+		t.Fatal("no keyslot of the new key")
+		return "", ""
+	}
+	for name, tc := range map[string]struct {
+		area  func(*testing.T, *header.Metadata) (string, string)
+		fresh bool // the damage also reaches a run not yet started
+	}{
+		"the data": {func(_ *testing.T, m *header.Metadata) (string, string) {
+			return m.Segments["0"].Offset, "4096"
+		}, true},
+		"a header copy": {func(*testing.T, *header.Metadata) (string, string) { return "0", "4096" }, true},
+		"past the keyslots area": {func(_ *testing.T, m *header.Metadata) (string, string) {
+			return m.Keyslots["0"].Area.Offset, "99999999"
+		}, true},
+		"not a number":        {func(*testing.T, *header.Metadata) (string, string) { return "x", "4096" }, true},
+		"a surviving keyslot": {survivor, false},
+		"the run's own area": {func(t *testing.T, m *header.Metadata) (string, string) {
+			s, _, err := m.ReencryptState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return m.Keyslots[s.KeyslotID].Area.Offset, "4096"
+		}, false},
+	} {
+		check := func(t *testing.T, f *reencFixture, live *fakeLive, run func() error) {
+			t.Helper()
+			before := readFileBytes(t, f.path)
+			err := run()
+			if err == nil || !strings.Contains(err.Error(), "keyslot 9") {
+				t.Errorf("run: %v, want keyslot 9 refused", err)
+			}
+			if len(live.calls) != 0 || live.opened != 0 {
+				t.Errorf("mapping opened %d times, calls %v, before the refusal", live.opened, live.calls)
+			}
+			if !bytes.Equal(before, readFileBytes(t, f.path)) {
+				t.Error("the refused run changed the volume")
+			}
+		}
+		for _, online := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/resume/online=%v", name, online), func(t *testing.T) {
+				f := newReencFixture(t, 512)
+				f.crashAt(t, f.journalParams(), "write the hot zone data", 1)
+				_, m, err := readHeaderForTest(f.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				offset, size := tc.area(t, m)
+				damageOldSlot(t, f.path, offset, size)
+				live := &fakeLive{}
+				live.install(t)
+				check(t, f, live, func() error {
+					if online {
+						return f.runOnline(t, reencTestSys())
+					}
+					return f.run(t, context.Background(), reencTestSys(), f.oldKey, f.newKey)
+				})
+			})
+		}
+		if !tc.fresh {
+			continue
+		}
+		t.Run(name+"/fresh", func(t *testing.T) {
+			f := newReencFixture(t, 512)
+			_, m, err := readHeaderForTest(f.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			offset, size := tc.area(t, m)
+			damageOldSlot(t, f.path, offset, size)
+			check(t, f, &fakeLive{}, func() error {
+				return f.start(t, reencTestSys(), f.oldKey, f.newKey, f.journalParams())
+			})
+		})
 	}
 }

@@ -484,6 +484,9 @@ func reencryptStart(ctx context.Context, dev *keyslotDevice, oldKey, newKey encl
 	if oldDigestID == "" {
 		return &errs.Error{Kind: ErrWrongKey, Detail: "the old volume key does not match the digest of the data segment"}
 	}
+	if _, err := planKeyslotWipes(hdr, m, freedKeyslots(m, oldDigestID, ""), ""); err != nil {
+		return err
+	}
 	hashAlgo := m.Digests[oldDigestID].Hash
 
 	// LUKS2_digest_create for the new key, bound to no segment.
@@ -648,6 +651,10 @@ func (r *reencryptRunner) zoneLength() (uint64, error) {
 func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, opts reencryptRunOptions) (runErr error) {
 	r, err := loadReencryptRunner(dev, oldKey, newKey, opts)
 	if err != nil {
+		return err
+	}
+	// What finish overwrites is checked before the first write.
+	if _, err := planKeyslotWipes(r.hdr, r.m, freedKeyslots(r.m, r.state.OldDigest, r.state.KeyslotID), r.state.KeyslotID); err != nil {
 		return err
 	}
 	prog, err := r.state.Progress(r.m)
@@ -1698,36 +1705,13 @@ func (r *reencryptRunner) finish(ctx context.Context) error {
 		}
 	}
 
-	type span struct{ offset, size int64 }
-	var wipe []span
-	drop := func(id string) error {
-		ks := m.Keyslots[id]
-		if ks == nil {
-			return nil
-		}
-		if ks.Area != nil {
-			off, err := parseSize(ks.Area.Offset)
-			if err != nil {
-				return &errs.Error{Kind: ErrInvalidHeader, Detail: "keyslot area offset", Err: err}
-			}
-			size, err := parseSize(ks.Area.Size)
-			if err != nil {
-				return &errs.Error{Kind: ErrInvalidHeader, Detail: "keyslot area size", Err: err}
-			}
-			wipe = append(wipe, span{off, size})
-		}
-		removeKeyslotFromMetadata(m, id)
-		return nil
-	}
-	if old := m.Digests[s.OldDigest]; old != nil {
-		for _, id := range slices.Clone(old.Keyslots) {
-			if err := drop(id); err != nil {
-				return err
-			}
-		}
-	}
-	if err := drop(s.KeyslotID); err != nil {
+	freed := freedKeyslots(m, s.OldDigest, s.KeyslotID)
+	wipe, err := planKeyslotWipes(r.hdr, m, freed, s.KeyslotID)
+	if err != nil {
 		return err
+	}
+	for _, id := range freed {
+		removeKeyslotFromMetadata(m, id)
 	}
 	delete(m.Digests, s.OldDigest)
 	delete(m.Digests, s.VerificationDigest)
@@ -1749,6 +1733,70 @@ func (r *reencryptRunner) finish(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// areaSpan is a keyslot area in bytes of the device.
+type areaSpan struct{ offset, size int64 }
+
+func (a areaSpan) overlaps(b areaSpan) bool {
+	return a.offset < b.offset+b.size && b.offset < a.offset+a.size
+}
+
+// freedKeyslots names the keyslots a finished rotation removes: every
+// keyslot of the old key, used by the run or not, and the reencrypt keyslot
+// runSlot ("" before the run has one).
+func freedKeyslots(m *header.Metadata, oldDigest, runSlot string) []string {
+	var ids []string
+	if old := m.Digests[oldDigest]; old != nil {
+		ids = slices.Clone(old.Keyslots)
+	}
+	if runSlot != "" && !slices.Contains(ids, runSlot) {
+		ids = append(ids, runSlot)
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return m.Keyslots[id] == nil })
+}
+
+// planKeyslotWipes returns the areas of the freed keyslots, which finish
+// overwrites, and refuses one the run must not overwrite: an area that is not
+// inside the keyslots area, reaches a data segment or overlaps a keyslot that
+// stays. The header's own checks tolerate damage to a single keyslot, so an
+// unused one can name any bytes. runSlot's area is written all through the
+// run, so it may overlap no other keyslot at all.
+func planKeyslotWipes(hdr *header.BinaryHeader, m *header.Metadata, freed []string, runSlot string) ([]areaSpan, error) {
+	span := func(id string) (areaSpan, error) {
+		if err := checkKeyslotAreaConfined(hdr, m, id); err != nil {
+			return areaSpan{}, err
+		}
+		offset, err := parseSize(m.Keyslots[id].Area.Offset)
+		if err != nil {
+			return areaSpan{}, err
+		}
+		size, err := parseSize(m.Keyslots[id].Area.Size)
+		return areaSpan{offset, size}, err
+	}
+	var wipes []areaSpan
+	for _, id := range freed {
+		wipe, err := span(id)
+		if err != nil {
+			return nil, err
+		}
+		for _, other := range header.KeyslotIDsInScanOrder(m.Keyslots) {
+			if other == id || (slices.Contains(freed, other) && id != runSlot && other != runSlot) {
+				continue
+			}
+			stays, err := span(other)
+			if err != nil {
+				return nil, err
+			}
+			if wipe.overlaps(stays) {
+				return nil, &errs.Error{Kind: ErrKeyslotAreaOverlap, Detail: fmt.Sprintf(
+					"the rotation would overwrite keyslot %s's area [%d,%d), which overlaps keyslot %s's at [%d,%d)",
+					id, wipe.offset, wipe.offset+wipe.size, other, stays.offset, stays.offset+stays.size)}
+			}
+		}
+		wipes = append(wipes, wipe)
+	}
+	return wipes, nil
 }
 
 // segmentIsBackup reports whether segment id carries a backup- flag.
