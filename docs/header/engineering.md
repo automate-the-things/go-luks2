@@ -1,6 +1,6 @@
 # Header — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -113,7 +113,7 @@ ends. Each rule follows a function in cryptsetup's `luks2_reencrypt.c`.
 | Rule | Error | cryptsetup |
 |---|---|---|
 | The hot zone is the segment flagged `in-reencryption`, at its offset less the new data offset (the `backup-final` segment's offset); at most one is hot | `ErrInvalidHeader` | `reencrypt_offset`, `LUKS2_reencrypt_data_offset` |
-| With no hot zone, a forward run has one segment, or two whose first is done; a backward run one, or two whose second is done; more is refused | `ErrInvalidHeader` | `reencrypt_offset_forward`, `reencrypt_offset_backward` |
+| With no hot zone and no moved segment, a forward run has one segment, or two whose first is done; a backward run one, or two whose second is done; more is refused | `ErrInvalidHeader` | `reencrypt_offset_forward`, `reencrypt_offset_backward` |
 | A lone segment is done when it is on the final side: crypt for `encrypt`, linear for `decrypt`, named by the new digest for `reencrypt` | — | `reencrypt_assign_segments` |
 | With a moved segment, linear segments are the old side of an encryption | — | `reencrypt_offset_backward_moved` |
 | The table is fixed-length when no regular segment is `dynamic`; the data size is then the recorded one | `ErrInvalidHeader` | `LUKS2_get_data_size` |
@@ -127,7 +127,7 @@ ends. Each rule follows a function in cryptsetup's `luks2_reencrypt.c`.
 
 `ReencryptSegmentsAt` takes the data size cryptsetup reads from the device
 (`rh->device_size`), since a dynamic table does not record it. It assigns no
-digests, and a decryption with a moved segment is not modeled
+digests, and a moved segment outside a backward encryption is not modeled
 (`ErrInvalidArgument`). The device's own block size, which
 `reencrypt_get_alignment` also takes, is not known from the header.
 
