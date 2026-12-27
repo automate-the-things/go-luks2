@@ -76,7 +76,10 @@ type Report struct {
 	Removed []Entry
 
 	// AlreadyGone is recorded state that no longer existed -- the ordinary
-	// outcome for a run that cleaned up after itself before dying.
+	// outcome for a run that cleaned up after itself before dying. For a run
+	// root it means that no loop device was backed under it. The directory
+	// itself has then been removed, unless its name does not carry the id of
+	// the run that recorded it.
 	AlreadyGone []Entry
 
 	// NotOurs is recorded state whose live identity does not match what was
@@ -93,15 +96,16 @@ type Report struct {
 	// NOT a failure: disk is not a device.
 	DirsLeft []Entry
 
-	// Unremoved is recorded state the reaper tried and failed to remove. The
-	// ledger is kept and a later run retries. It is REPORTED, never fatal --
-	// see the exit-code policy in Reap.
+	// Unremoved is recorded state Reap tried and failed to remove. The ledger
+	// is kept and a later run retries. It does not stop the sweep, but Reap
+	// then returns a *ReapError carrying the same failures. ReapOwn leaves this
+	// empty and reports its failures only in the error.
 	Unremoved []ReapFailure
 }
 
 // add records what became of entry. It takes no notice of outcomeDirLeft: a
 // directory left behind also decides whether the ledger is kept, so reapLedger
-// handles that outcome itself.
+// handles that outcome itself. ReapOwn does not report it; see there.
 func (r *Report) add(res outcome, entry Entry) {
 	switch res {
 	case outcomeRemoved:
@@ -116,13 +120,23 @@ func (r *Report) add(res outcome, entry Entry) {
 // Reap removes host state recorded by previous runs of this suite.
 //
 // It processes every ledger in dir except selfRunID's, which is the live run's
-// own and whose resources are in use. Each entry is removed only where the
-// resource is still present AND still carries the identity that was recorded
-// for it; anything else is left alone and reported.
+// own and whose resources are in use, and any other whose owner still holds its
+// lock. A mapping is removed only where it is still present AND still carries
+// the identity that was recorded for it; anything else is left alone and
+// reported. A loop device is matched by its recorded backing path or run root.
 //
 // A ledger is deleted only after every entry in it has been dealt with. A
 // partial reap leaves the file, so the next run tries again rather than
 // forgetting state that is still on the host.
+//
+// State that could not be removed does not stop the sweep: the rest is reaped
+// and the error is a *ReapError, which matches ErrReapIncomplete. Three things
+// stop it at once: a state directory or reaper lock that cannot be used
+// (ErrLedgerUnavailable, or ErrReapIncomplete when another reaper holds the
+// lock past the bound), a ledger whose owner cannot be determined
+// (ErrReapIncomplete), and a ledger that cannot be read (ErrLedgerCorrupt for a
+// bad line, the read error otherwise). A run root that could not be deleted is
+// no error; it is listed in Report.DirsLeft.
 func Reap(dir, selfRunID string, rm Remover, w io.Writer) (Report, error) {
 	var report Report
 
@@ -255,6 +269,12 @@ func reapLedger(sd *trustedDir, name string, rm Remover, w io.Writer, report *Re
 //
 // There is no liveness check here, and there must not be: the caller IS the
 // owner and holds the lock, so tryLockIn would refuse its own ledger.
+//
+// A resource that could not be removed does not stop the rest, and the error is
+// then a *ReapError. A run root whose devices are gone but which could not be
+// deleted appears only in what is written to w, not in the Report or the error,
+// so the caller must remove the directory itself before discarding the ledger,
+// as Suite.Finish does. The ledger is never closed or deleted here.
 func ReapOwn(ledger *Ledger, rm Remover, w io.Writer) (Report, error) {
 	var report Report
 
@@ -601,8 +621,9 @@ func lockReaper(dir string) (*trustedDir, func(), error) {
 var reaperLockPoll = 200 * time.Millisecond
 
 // staleLedgers lists, by name, the ledgers in the validated state directory
-// belonging to runs other than selfRunID, oldest first so output reads
-// chronologically. It reads the directory through its handle.
+// belonging to runs other than selfRunID, sorted by name so the order is
+// stable. A name starts with the pid, so this is not the order the runs started
+// in. It reads the directory through its handle.
 func staleLedgers(sd *trustedDir, selfRunID string) ([]string, error) {
 	f, err := sd.root.Open(".")
 	if err != nil {
