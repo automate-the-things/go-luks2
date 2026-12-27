@@ -75,14 +75,9 @@
 //   - Workflows other than ci.yml, nightly.yml, release.yml and
 //     signatures.yml (PublishedWorkflows), including `.yaml` variants and subdirectories.
 //
-// Files tracked on main and stripped at publish, listed by
-// DefaultStripAtPublish: the agent files CLAUDE.md, AGENTS.md and `.claude/` at
-// any depth (standards project-scaffold.md §7; only the local tool state
-// `.claude/settings.local.json` is gitignored), the code-analysis tool
-// configuration `.serena/` at any depth, the internal review workflow
-// .github/workflows/code-review.yml (that exact name; a `.yaml` variant or
-// nested copy fails), and the fleet pattern set test/internal/labstrings/fleet.go with its tests
-// fleet_test.go. Each is
+// Files tracked on main and stripped at publish: DefaultStripAtPublish lists
+// them, each with its reason. A workflow is listed by its exact name, so a
+// `.yaml` variant or a nested copy of one still fails. Each listed file is
 // export-ignored by .gitattributes, so `git archive` and a forge's tag tarball
 // leave it out, and listed in .dockerignore. The gate passes them and lists
 // each on every run; one .gitattributes does not export-ignore is a finding.

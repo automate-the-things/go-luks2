@@ -77,13 +77,24 @@ func ValidateAllowList(rules []AllowRule) error {
 				return &AllowRuleError{Index: i, Path: r.Path, Problem: "unknown class " + string(c)}
 			}
 		}
-		for _, segment := range strings.Split(r.Path, "/") {
-			if segment == "**" {
-				continue
-			}
-			if _, err := path.Match(segment, "probe"); err != nil {
-				return &AllowRuleError{Index: i, Path: r.Path, Problem: "malformed path pattern: " + err.Error()}
-			}
+		if err := validatePathPattern(i, r.Path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validatePathPattern reports a malformed path pattern in the rule at index.
+// Every segment is tried on its own: matching the whole pattern against a probe
+// stops at the first segment that differs, and would never reach a malformed
+// one behind it.
+func validatePathPattern(index int, pattern string) error {
+	for _, segment := range strings.Split(pattern, "/") {
+		if segment == "**" {
+			continue
+		}
+		if _, err := path.Match(segment, "probe"); err != nil {
+			return &AllowRuleError{Index: index, Path: pattern, Problem: "malformed path pattern: " + err.Error()}
 		}
 	}
 	return nil

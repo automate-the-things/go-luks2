@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"path"
 	"strings"
 )
 
@@ -109,8 +108,9 @@ var DefaultStripAtPublish = []Unpublishable{
 		"main and not part of the published library (#533)"},
 }
 
-// fleetPatterns and fleetTests are the only files that spell the fleet's
-// values. Both are stripped at publish, and DefaultAllowList accepts them.
+// fleetPatterns and fleetTests are the fleet pattern set and its tests. They
+// hold shapes and salted digests, never a fleet value, so neither needs an
+// entry in DefaultAllowList. Both are stripped at publish.
 const (
 	fleetPatterns = "test/internal/labstrings/fleet.go"
 	fleetTests    = "test/internal/labstrings/fleet_test.go"
@@ -160,16 +160,8 @@ func ValidateUnpublishable(rules []Unpublishable) error {
 		case strings.TrimSpace(r.Reason) == "":
 			return &AllowRuleError{Index: i, Path: r.Path, Problem: "no reason given"}
 		}
-		// Every segment is tried on its own: matching the whole pattern
-		// against a probe stops at the first segment that differs, and would
-		// never reach a malformed one behind it.
-		for _, segment := range strings.Split(r.Path, "/") {
-			if segment == "**" {
-				continue
-			}
-			if _, err := path.Match(segment, "probe"); err != nil {
-				return &AllowRuleError{Index: i, Path: r.Path, Problem: "malformed path pattern: " + err.Error()}
-			}
+		if err := validatePathPattern(i, r.Path); err != nil {
+			return err
 		}
 	}
 	return nil
