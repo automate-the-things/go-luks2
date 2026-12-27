@@ -78,7 +78,7 @@ const (
 	// registry miss and hosted image jobs. go-luks2 has no merge queue skip
 	// term: Race, FIPS and Merged Tree, which take the image too, are never
 	// skipped by a merge queue proof. CI Gate reads it `once`.
-	toolchainJobIf = "${{ github.server_url == 'https://github.com' && " + guardRun + " && needs.preflight.outputs.toolchain_hit == 'false' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') }}"
+	toolchainJobIf = "${{ github.server_url == 'https://github.com' && " + guardRun + " && needs.preflight.outputs.toolchain_hit == 'false' && needs.preflight.outputs.docs_push != 'true' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') }}"
 	// integrationImageJobIf is the integration-image job's, its handover and
 	// merge queue terms removed: wherever the image job runs, and never on a
 	// draft. CI Gate reads it `code`.

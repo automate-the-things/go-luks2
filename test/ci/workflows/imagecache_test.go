@@ -191,7 +191,7 @@ func TestToolchainImageIsBuiltOncePerRun(t *testing.T) {
 		for _, want := range []string{
 			"- name: Download the run's toolchain image (v1.85.0)\n",
 			"          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}\n",
-			"          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}\n",
+			"          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3\n",
 			"          IMAGE_ID: ${{ needs.toolchain.outputs.id }}\n",
 			"if make -s ci-image-cache-pull; then",
 			"          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0\n",
