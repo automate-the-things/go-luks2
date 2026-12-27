@@ -44,6 +44,9 @@ import (
 // the default locking directory /run/cryptsetup), so the same lock is taken
 // here, the same way.
 
+// DefaultCryptsetupLockDir is cryptsetup's default locking directory.
+const DefaultCryptsetupLockDir = "/run/cryptsetup"
+
 // OpenLockFileFunc opens (creating) the cryptsetup lock file name inside the
 // open lock directory dir. A parameter rather than a package var: the window
 // in which another holder replaces the file between this open and the flock
