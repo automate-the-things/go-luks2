@@ -91,8 +91,8 @@ func exitStatus(err error) int {
 // Check reports only success or failure; Repair also reports whether a
 // repair was written and whether the checker asked for a reboot.
 //
-// Errors are found, or the checker did not run, when the error is a
-// *CommandError (match it with errors.As): ExitCode is the checker's own
+// A checker that found errors, failed or could not be started is a
+// *CommandError (match it with errors.As). Its ExitCode is the checker's own
 // status, or -1 when it was not started or was killed. It also matches
 // ErrTool when the checker is not available from a trusted location, and
 // ctx's error when ctx ended the run.
