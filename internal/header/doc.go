@@ -11,8 +11,8 @@
 // It may import internal/kdf, internal/fips and internal/errs, and nothing
 // else in this module: no internal/secret, no internal/device, no
 // internal/clock. It holds no key material and performs no I/O of its own --
-// every function here works on bytes or an io.ReaderAt/io.Writer a caller
-// already has open, never a device path. The caller (pkg/luks2) owns the
+// every function here works on bytes, or on an io.ReaderAt, io.Writer or
+// *os.File a caller already has open, never a device path. The caller (pkg/luks2) owns the
 // device, the lock and the lifetime of any secret; this package only knows
 // the shape of what is written to, or read from, a header area.
 //
