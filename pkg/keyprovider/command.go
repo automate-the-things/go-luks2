@@ -48,8 +48,8 @@ var expiredDeadline = time.Unix(1, 0)
 //
 // WithLine selects which 1-based line of stdout is the credential, and the
 // line TERMINATOR IS NOT PART OF IT. That is what the helper protocols need:
-// fido2-assert writes six newline-separated fields and the secret is the
-// sixth.
+// fido2-assert writes five newline-separated fields and the secret is the
+// fifth.
 //
 // Line 0 (the default) takes the whole of stdout VERBATIM, newline and all.
 // That is deliberate and matches `cryptsetup --key-file`: a helper that emits

@@ -390,63 +390,11 @@ func TestCLI_CreateBlockDeviceUsage(t *testing.T) {
 }
 
 func TestCLI_InfoValidLuksDevice(t *testing.T) {
-	tmpfile := "/tmp/test-cli-info-valid.img"
-	defer os.Remove(tmpfile)
-
-	// Create test file
-	f, err := os.Create(tmpfile)
-	if err != nil {
-		t.Fatalf("Failed to create test file: %v", err)
-	}
-	if err := f.Truncate(50 * 1024 * 1024); err != nil {
-		f.Close()
-		t.Fatalf("Failed to truncate: %v", err)
-	}
-	f.Close()
-
-	// Format using library
-	formatScript := `
-package main
-
-import (
-	"context"
-
-	"github.com/jeremyhahn/go-enclave"
-	"github.com/jeremyhahn/go-luks2/pkg/luks2"
-)
-
-func main() {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, "` + tmpfile + `")
-	if err != nil {
-		panic(err)
-	}
-	defer v.Close()
-	pass, err := enclave.NewMemoryCopy([]byte("testpass"))
-	if err != nil {
-		panic(err)
-	}
-	defer pass.Destroy()
-	if err := v.Format(ctx, pass, luks2.FormatParams{
-		Label: "TestInfoCLI",
-		KDF:   luks2.KDFParams{Type: luks2.KDFPBKDF2},
+	tmpfile := harness.CreateImage(t, "test-cli-info-valid.img", 50, nil)
+	if err := harness.Format(harness.FormatOptions{
+		Device: tmpfile, Passphrase: []byte("testpass"), Label: "TestInfoCLI", PBKDFIterTime: 1,
 	}); err != nil {
-		panic(err)
-	}
-}
-`
-
-	// Write and run format script
-	scriptFile := "/tmp/format-test.go"
-	defer os.Remove(scriptFile)
-
-	if err := os.WriteFile(scriptFile, []byte(formatScript), 0644); err != nil {
-		t.Fatalf("Failed to write script: %v", err)
-	}
-
-	cmd := exec.Command("go", "run", scriptFile)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("Failed to format: %v\nOutput: %s", err, out)
+		t.Fatalf("Failed to format: %v", err)
 	}
 
 	// Now test the info command
@@ -509,7 +457,7 @@ func TestCLI_UnmountNotMounted(t *testing.T) {
 }
 
 func TestCLI_OpenAndClose(t *testing.T) {
-	tmpfile := filepath.Join(t.TempDir(), "test-cli-open-close.img")
+	tmpfile := harness.CreateImage(t, "test-cli-open-close.img", 50, nil)
 	volumeName := runVolume(t, "test-cli-open")
 
 	defer func() {
@@ -519,58 +467,8 @@ func TestCLI_OpenAndClose(t *testing.T) {
 		os.Remove(tmpfile)
 	}()
 
-	// Create and format the test file
-	f, err := os.Create(tmpfile)
-	if err != nil {
-		t.Fatalf("Failed to create test file: %v", err)
-	}
-	if err := f.Truncate(50 * 1024 * 1024); err != nil {
-		f.Close()
-		t.Fatalf("Failed to truncate: %v", err)
-	}
-	f.Close()
-
-	// Format using the library
-	formatScript := `
-package main
-
-import (
-	"context"
-
-	"github.com/jeremyhahn/go-enclave"
-	"github.com/jeremyhahn/go-luks2/pkg/luks2"
-)
-
-func main() {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, "` + tmpfile + `")
-	if err != nil {
-		panic(err)
-	}
-	defer v.Close()
-	pass, err := enclave.NewMemoryCopy([]byte("testpass"))
-	if err != nil {
-		panic(err)
-	}
-	defer pass.Destroy()
-	if err := v.Format(ctx, pass, luks2.FormatParams{
-		KDF: luks2.KDFParams{Type: luks2.KDFPBKDF2},
-	}); err != nil {
-		panic(err)
-	}
-}
-`
-
-	scriptFile := "/tmp/format-open-test.go"
-	defer os.Remove(scriptFile)
-
-	if err := os.WriteFile(scriptFile, []byte(formatScript), 0644); err != nil {
-		t.Fatalf("Failed to write script: %v", err)
-	}
-
-	cmd := exec.Command("go", "run", scriptFile)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("Failed to format: %v\nOutput: %s", err, out)
+	if err := harness.FormatFast(tmpfile, "testpass"); err != nil {
+		t.Fatalf("Failed to format: %v", err)
 	}
 
 	// Through the harness, so the next run's reaper can detach the device if this run dies.
@@ -603,61 +501,9 @@ func main() {
 }
 
 func TestCLI_WipeConfirmed(t *testing.T) {
-	tmpfile := "/tmp/test-cli-wipe-confirmed.img"
-	defer os.Remove(tmpfile)
-
-	// Create and format test file
-	f, err := os.Create(tmpfile)
-	if err != nil {
-		t.Fatalf("Failed to create test file: %v", err)
-	}
-	if err := f.Truncate(50 * 1024 * 1024); err != nil {
-		f.Close()
-		t.Fatalf("Failed to truncate: %v", err)
-	}
-	f.Close()
-
-	// Format the file
-	formatScript := `
-package main
-
-import (
-	"context"
-
-	"github.com/jeremyhahn/go-enclave"
-	"github.com/jeremyhahn/go-luks2/pkg/luks2"
-)
-
-func main() {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, "` + tmpfile + `")
-	if err != nil {
-		panic(err)
-	}
-	defer v.Close()
-	pass, err := enclave.NewMemoryCopy([]byte("testpass"))
-	if err != nil {
-		panic(err)
-	}
-	defer pass.Destroy()
-	if err := v.Format(ctx, pass, luks2.FormatParams{
-		KDF: luks2.KDFParams{Type: luks2.KDFPBKDF2},
-	}); err != nil {
-		panic(err)
-	}
-}
-`
-
-	scriptFile := "/tmp/format-wipe-test.go"
-	defer os.Remove(scriptFile)
-
-	if err := os.WriteFile(scriptFile, []byte(formatScript), 0644); err != nil {
-		t.Fatalf("Failed to write script: %v", err)
-	}
-
-	cmd := exec.Command("go", "run", scriptFile)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("Failed to format: %v\nOutput: %s", err, out)
+	tmpfile := harness.CreateImage(t, "test-cli-wipe-confirmed.img", 50, nil)
+	if err := harness.FormatFast(tmpfile, "testpass"); err != nil {
+		t.Fatalf("Failed to format: %v", err)
 	}
 
 	// Verify it's a LUKS device before wipe

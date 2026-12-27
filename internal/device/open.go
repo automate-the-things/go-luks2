@@ -28,8 +28,8 @@ type OpenFunc func(name string, flag int, perm os.FileMode) (*os.File, error)
 // pass os.OpenFile (or a caller's own package-level seam var wrapping it).
 //
 // The mode argument is deliberately absent: nothing here passes O_CREATE, so
-// permission bits would never be consulted. 0600 is passed for the write
-// paths purely to match what the sites this replaced spelled out.
+// permission bits would never be consulted. openFile takes one all the same,
+// so 0600 is always passed and never used.
 func Open(ctx context.Context, op, path string, flag int, openFile OpenFunc) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "could not " + op + " " + path, Err: err}

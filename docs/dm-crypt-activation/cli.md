@@ -1,6 +1,6 @@
 # dm-crypt activation — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 `open`, `close` and `create` (on a file, or with `--integrity`) reach
@@ -62,7 +62,8 @@ sudo luks2 open --key-file /etc/luks/backup.key /dev/sdb1 backup
 |---|---|---|---|
 | `invalid device-mapper mapping name` | `ErrInvalidName` | 1 | The name breaks the rules above |
 | `mapping is already active` | `ErrActive` | 5 | `<name>` is in use; close it or pick another |
-| `could not` … `keyring` | `*KeyringError` (`ErrKeyringUnavailable` family) | 1 | The keyring syscalls are blocked, unsupported or out of quota; the message names the step that failed and the remedy |
+| `could not` … `keyring` | `*KeyringError` (`ErrKeyringUnavailable` family) | 1 | The keyring syscalls are blocked, unsupported, out of quota or failed for another reason; the message names the step that failed and the remedy |
+| `kernel keyring entry already exists`, `could not be released` | `ErrKeyringEntryExists`, `ErrKeyringKeyNotReleased` | 1 | A key is, or may be, still in the keyring; follow [kernel-keyring/cli.md](../kernel-keyring/cli.md) |
 | `may still be live` | `ErrStillLive` | 1 | The open failed and the cleanup could not confirm the removal; run `sudo luks2 close <name>` on the device the message names (`<name>`, or `<name>_dif` for a volume made with `--integrity`), even where it says `dmcrypt.Deactivate`; if it says the device could not be inspected, check first with `dmsetup info <name>` |
 | `no device node verifiably names` | `ErrNodeUnverified` | 1 | The device node could not be confirmed; the mapping was rolled back |
 | `master key verification failed` | `luks2.ErrWrongKey` | 2 | The key does not verify against the header |
@@ -97,7 +98,7 @@ sudo luks2 unmount /mnt/backup
 sudo luks2 close backup
 ```
 
-Behaviour that comes from `Lookup` and `Deactivate`:
+Behavior that comes from `Lookup` and `Deactivate`:
 
 - A name with no mapping fails with `mapping is not active`
   (`dmcrypt.ErrNotActive`) and exits 1. Closing twice exits 1 the second time.

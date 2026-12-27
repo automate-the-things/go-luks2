@@ -1,6 +1,6 @@
 # dm-crypt activation — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 Activation turns an unlocked volume key into a plaintext block device,
@@ -56,7 +56,7 @@ library consumer makes. See [cli.md](cli.md).
 
 `Activate(ctx, v, key, name)`:
 
-1. Refuse a cancelled context, an invalid name (`ValidateName`) and a nil
+1. Refuse a canceled context, an invalid name (`ValidateName`) and a nil
    volume or key (`luks2.ErrInvalidArgument`).
 2. Look the name up in device-mapper. If it is in use, fail with
    `ErrActive` before any key material is touched. This check is a cheap early
@@ -81,7 +81,7 @@ library consumer makes. See [cli.md](cli.md).
 9. Return a `Mapping`.
 
 Every failure after step 5 rolls the target back, under
-`context.WithoutCancel(ctx)` and its own time budget, so a cancelled caller
+`context.WithoutCancel(ctx)` and its own time budget, so a canceled caller
 never leaves a plaintext device behind. The rollback removes only a target
 whose dm UUID and device number match the ones this call created; anything
 else under that name belongs to someone else and is left alone. If the
@@ -227,5 +227,5 @@ that thread's credentials.
   options, and no online reencryption.
 - No logging. Failures are typed errors returned to the caller.
 
-The same kernel-keyring behaviour is described from the volume side in
+The same kernel-keyring behavior is described from the volume side in
 [volumes/architecture.md](../volumes/architecture.md#kernel-keyring).

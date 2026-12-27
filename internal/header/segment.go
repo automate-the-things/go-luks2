@@ -58,9 +58,10 @@ var SegmentSectorSizes = map[int]uint64{
 // from, in the types the table wants.
 //
 // Its fields are filled by CryptTableParams and by nothing else, and
-// unlockLoadTable takes one of these instead of a *Segment. That is what makes
-// the values validated by construction: there is no route from a header field
-// to the ioctl that does not pass through the validator.
+// Volume.Target in pkg/luks2 builds the table from one of these instead of
+// from a *Segment. That is what makes the values validated by construction:
+// there is no route from a header field to the ioctl that does not pass
+// through the validator.
 type CryptSegmentParams struct {
 	Encryption string
 	IVTweak    uint64
@@ -169,13 +170,9 @@ func cryptSegmentChecks(id string, segment *Segment) (CryptSegmentParams, error)
 	}
 
 	// A malformed iv_tweak is refused, never mapped to 0.
-	ivTweak, err := strconv.ParseUint(segment.IVTweak, 10, 64)
+	ivTweak, err := segmentIVTweak(label, segment)
 	if err != nil {
-		return CryptSegmentParams{}, &errs.Error{
-			Kind: errs.ErrInvalidHeader,
-			Detail: fmt.Sprintf("%s declares an iv_tweak of %q, which is not a decimal 64-bit unsigned integer",
-				label, segment.IVTweak),
-		}
+		return CryptSegmentParams{}, err
 	}
 
 	if err := validateSegmentEncryption(label, segment.Encryption); err != nil {
@@ -187,6 +184,16 @@ func cryptSegmentChecks(id string, segment *Segment) (CryptSegmentParams, error)
 		IVTweak:    ivTweak,
 		SectorSize: sectorSize,
 	}, nil
+}
+
+// segmentIVTweak parses a crypt segment's iv_tweak, which must be a decimal
+// 64-bit unsigned integer.
+func segmentIVTweak(label string, segment *Segment) (uint64, error) {
+	ivTweak, ok := parseNumberedUint64(segment.IVTweak)
+	if !ok {
+		return 0, headerStructureError("%s declares an iv_tweak of %q, which is not a decimal 64-bit unsigned integer", label, segment.IVTweak)
+	}
+	return ivTweak, nil
 }
 
 // validateSegmentEncryption checks the cipher spec against a whitelist charset, since it becomes field zero of a space-delimited target spec.

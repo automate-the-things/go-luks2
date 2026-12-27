@@ -221,16 +221,16 @@ var (
 	ErrFIPSMigration = errors.New("luks2: FIPS 140-3 migration failed")
 
 	// errFIPSMigrationUnderFIPS indicates MigrateToFIPS was called in a FIPS 140-3 process; refused before the device is touched.
-	errFIPSMigrationUnderFIPS = errors.New("the FIPS import must run in a process that is not in FIPS 140-3 mode")
+	errFIPSMigrationUnderFIPS = errors.New("luks2: the FIPS import must run in a process that is not in FIPS 140-3 mode")
 
 	// errFIPSMigrationDigest indicates a non-approved digest that could not be evaluated or does not attest the recovered key; nothing is written.
-	errFIPSMigrationDigest = errors.New("a digest that is not FIPS-approved does not attest the recovered volume key and cannot be migrated")
+	errFIPSMigrationDigest = errors.New("luks2: a digest that is not FIPS-approved does not attest the recovered volume key and cannot be migrated")
 
 	// errFIPSMigrationVerification indicates MigrateToFIPS could not confirm its outcome through approved paths alone.
-	errFIPSMigrationVerification = errors.New("the FIPS import could not verify that the volume opens through FIPS-approved KDFs only")
+	errFIPSMigrationVerification = errors.New("luks2: the FIPS import could not verify that the volume opens through FIPS-approved KDFs only")
 
 	// errFIPSMigrationUnboundKey indicates the passphrase does not open a keyslot holding the data segments' volume key; nothing is written.
-	errFIPSMigrationUnboundKey = errors.New("the passphrase does not open a keyslot holding the key the data segments are encrypted with")
+	errFIPSMigrationUnboundKey = errors.New("luks2: the passphrase does not open a keyslot holding the key the data segments are encrypted with")
 
 	// ErrSHA1NotWritten folded into ErrInvalidArgument: a
 	// request to WRITE SHA-1 into a keyslot or digest -- a PBKDF2-SHA1 KDF
@@ -393,7 +393,7 @@ type NotLockedMemoryError = secret.NotLockedMemoryError
 // argument shape and cleartext header fields only, never key or passphrase
 // content.
 
-// KDFCalibrationError reports that BenchmarkPBKDF2 could not determine an
+// KDFCalibrationError reports that CalibratePBKDF2 could not determine an
 // iteration count for the requested time budget, and carries what the probe
 // saw so the condition can be diagnosed without re-running it.
 //

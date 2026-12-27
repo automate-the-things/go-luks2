@@ -16,7 +16,7 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 )
 
-// No test here touches a physical authenticator: every helper is a script in t.TempDir emitting fixture lines in the documented format.
+// No test here touches a physical authenticator: a helper that stands in for one is a script in t.TempDir emitting fixture lines in the documented format.
 
 // mustDestroy destroys e now and fails the test if go-enclave reports the
 // release as anything but clean.

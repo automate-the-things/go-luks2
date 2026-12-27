@@ -18,39 +18,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-enclave"
-
 	"github.com/jeremyhahn/go-luks2/pkg/filesystem"
-	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
-// formatForTest formats path as a minimal PBKDF2 LUKS2 container, the way
-// the pre-redesign library's free function Format did
-// before B.6 moved Format behind (*luks2.Volume).Format.
+// formatForTest formats path with a 100 ms PBKDF2 keyslot.
 func formatForTest(path string, passphrase []byte) error {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = v.Close() }()
-
-	pass, err := enclave.NewMemoryCopy(passphrase)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = pass.Destroy() }()
-
-	return v.Format(ctx, pass, luks2.FormatParams{
-		KDF: luks2.KDFParams{Type: luks2.KDFPBKDF2, IterTime: 100 * time.Millisecond},
-	})
+	return harness.Format(harness.FormatOptions{Device: path, Passphrase: passphrase, KDFType: "pbkdf2", PBKDFIterTime: 100})
 }
 
 func waitForDevice(name string, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if IsUnlocked(name) {
+		if harness.MappingActive(name) {
 			return true
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -59,7 +39,7 @@ func waitForDevice(name string, timeout time.Duration) bool {
 }
 
 func TestMakeFilesystemExt4(t *testing.T) {
-	requireRoot(t)
+	harness.RequireRoot(t)
 
 	tmpfile, err := os.CreateTemp("", "luks-fs-ext4-*.img")
 	if err != nil {
@@ -89,7 +69,7 @@ func TestMakeFilesystemExt4(t *testing.T) {
 	if err := Unlock(loopDev, passphrase, volumeName); err != nil {
 		t.Fatalf("Unlock failed: %v", err)
 	}
-	defer releaseVolume(t, volumeName)
+	defer harness.CloseVolume(t, volumeName)
 
 	if err := harness.MakeFilesystem(volumeName, "ext4", "test-ext4"); err != nil {
 		t.Fatalf("MakeFilesystem failed: %v", err)
@@ -119,7 +99,7 @@ func TestMakeFilesystemExt4(t *testing.T) {
 }
 
 func TestMakeFilesystemWithLabel(t *testing.T) {
-	requireRoot(t)
+	harness.RequireRoot(t)
 
 	tmpfile, err := os.CreateTemp("", "luks-fs-label-*.img")
 	if err != nil {
@@ -150,7 +130,7 @@ func TestMakeFilesystemWithLabel(t *testing.T) {
 	if err := Unlock(loopDev, passphrase, volumeName); err != nil {
 		t.Fatalf("Unlock failed: %v", err)
 	}
-	defer releaseVolume(t, volumeName)
+	defer harness.CloseVolume(t, volumeName)
 
 	if err := harness.MakeFilesystem(volumeName, "ext4", fsLabel); err != nil {
 		t.Fatalf("MakeFilesystem failed: %v", err)
@@ -182,7 +162,7 @@ func TestMakeFilesystemWithLabel(t *testing.T) {
 }
 
 func TestMakeFilesystemErrors(t *testing.T) {
-	requireRoot(t)
+	harness.RequireRoot(t)
 
 	tests := []struct {
 		name       string
@@ -225,7 +205,7 @@ func TestCheckFilesystemFailureIsTypedOnHost(t *testing.T) {
 }
 
 func TestFilesystemPersistence(t *testing.T) {
-	requireRoot(t)
+	harness.RequireRoot(t)
 
 	tmpfile, err := os.CreateTemp("", "luks-fs-persist-*.img")
 	if err != nil {
@@ -256,7 +236,7 @@ func TestFilesystemPersistence(t *testing.T) {
 	if err := Unlock(loopDev, passphrase, volumeName); err != nil {
 		t.Fatalf("Unlock failed: %v", err)
 	}
-	defer releaseVolume(t, volumeName)
+	defer harness.CloseVolume(t, volumeName)
 
 	if err := harness.MakeFilesystem(volumeName, "ext4", "test-persist"); err != nil {
 		t.Fatalf("MakeFilesystem failed: %v", err)
@@ -282,14 +262,14 @@ func TestFilesystemPersistence(t *testing.T) {
 		t.Fatalf("Unmount failed: %v", err)
 	}
 
-	if err := Lock(volumeName); err != nil {
+	if err := harness.LockVolume(volumeName); err != nil {
 		t.Fatalf("Lock failed: %v", err)
 	}
 
 	if err := Unlock(loopDev, passphrase, volumeName); err != nil {
 		t.Fatalf("Second unlock failed: %v", err)
 	}
-	defer releaseVolume(t, volumeName)
+	defer harness.CloseVolume(t, volumeName)
 
 	if !waitForDevice(volumeName, 5*time.Second) {
 		t.Fatal("Device did not appear after second unlock")

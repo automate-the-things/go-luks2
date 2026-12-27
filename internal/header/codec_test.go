@@ -459,8 +459,8 @@ func TestSafeConversions(t *testing.T) {
 
 func TestIsPowerOf2(t *testing.T) {
 	for n, want := range map[int]bool{0: false, 1: true, 2: true, 3: false, 1024: true, -4: false} {
-		if got := isPowerOf2(n); got != want {
-			t.Errorf("isPowerOf2(%d) = %v, want %v", n, got, want)
+		if got := IsPowerOf2(n); got != want {
+			t.Errorf("IsPowerOf2(%d) = %v, want %v", n, got, want)
 		}
 	}
 }

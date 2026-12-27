@@ -9,15 +9,13 @@ package filesystem
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
 // Info describes a filesystem, as blkid's cached export reports it.
 // TotalSize, UsedSize, FreeSize and MountPoint are reserved for a future
-// probe that reads them; Inspect does not populate them today, the same as
-// the function it replaces.
+// probe that reads them; Inspect does not populate them today.
 type Info struct {
 	Type       Type
 	Label      string
@@ -43,11 +41,7 @@ func Inspect(ctx context.Context, device string) (info *Info, err error) {
 	}
 
 	info = &Info{}
-	for _, line := range strings.Split(string(output), "\n") {
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
+	for key, value := range exportFields(output) {
 		switch key {
 		case "TYPE":
 			info.Type = Type(value)

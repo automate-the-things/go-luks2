@@ -1,6 +1,6 @@
 # Integrity — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 An authenticated segment is dm-crypt authenticated encryption over
@@ -96,7 +96,7 @@ This page covers the parameter model, formatting and the trust boundaries.
   cryptsetup builds and reads the superblock the kernel wrote.
 - **The superblock on the medium.** It is read before mapping, by reopening
   the volume's path and checking that it is still the same device number; a
-  bad magic, a size past the segment, or a tag or block
+  bad magic, an unknown version, a size past the segment, or a tag or block
   size other than the header's is refused before any device-mapper device is
   created.
 - **Freshness is not protected.** A sector or device written back to an

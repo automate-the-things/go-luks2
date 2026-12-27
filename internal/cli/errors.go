@@ -15,10 +15,6 @@ import (
 // errors.Is still matches the sentinel, so the exit-code mapping is unchanged.
 type Error = errs.Error
 
-// ErrUnknownCommand indicates the first argument did not name a registered
-// command or command group.
-var ErrUnknownCommand = errors.New("cli: unknown command")
-
 // ErrNotConfirmed indicates a destructive operation's confirmation prompt
 // saw anything but the literal answer YES.
 var ErrNotConfirmed = errors.New("cli: not confirmed")

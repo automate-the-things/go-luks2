@@ -369,7 +369,7 @@ func closeOnline(t *testing.T, name, dir string) {
 	if err := harness.Unmount(dir, 0); err != nil {
 		t.Fatalf("unmount: %v", err)
 	}
-	path, err := mappedPath(t, name)
+	path, err := mappedPath(name)
 	if err != nil {
 		t.Fatalf("Lookup: %v", err)
 	}

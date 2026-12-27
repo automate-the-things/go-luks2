@@ -48,10 +48,16 @@ func defaultRunner(ctx context.Context, name string, args ...string) ([]byte, er
 // *CommandError. The device is the last argument.
 func runCheck(ctx context.Context, run commandRunner, name string, args ...string) error {
 	output, err := run(ctx, name, args...)
-	if err != nil {
-		return &CommandError{Command: name, ExitCode: exitStatus(err), Output: string(output), Err: err}
+	return toolError(name, output, err)
+}
+
+// toolError reports the failure of an external program as a *CommandError
+// naming command, or nil when err is nil.
+func toolError(command string, output []byte, err error) error {
+	if err == nil {
+		return nil
 	}
-	return nil
+	return &CommandError{Command: command, ExitCode: exitStatus(err), Output: string(output), Err: err}
 }
 
 // exitStatus returns the exit status carried by err, or -1 when err is nil or

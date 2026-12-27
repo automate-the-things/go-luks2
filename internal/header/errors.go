@@ -6,7 +6,12 @@ package header
 
 import "errors"
 
-// Sentinels raised only by this package, re-exported by value from pkg/luks2.
+// Sentinels raised only by this package. pkg/luks2 re-exports
+// ErrUnsupportedRequirement, ErrPrimaryHeaderCurrent and
+// ErrUnsupportedLUKSVersion (as ErrNotLUKS2) by value. It maps
+// ErrMetadataTooLarge to its ErrNoSpace and ErrUnsupportedHeaderChecksum to
+// its ErrUnsupported. ErrAmbiguousJSONMember and ErrMetadataJSON are not
+// re-exported.
 var (
 	// ErrUnsupportedRequirement indicates the container declares a mandatory
 	// requirement this package does not implement, so it must not be
@@ -16,15 +21,15 @@ var (
 	// ErrAmbiguousJSONMember indicates a LUKS2 metadata object that names one
 	// member twice, or names a member this package models in a case LUKS2
 	// does not spell it.
-	ErrAmbiguousJSONMember = errors.New("JSON object names a member twice or in a case that differs from the LUKS2 spelling")
+	ErrAmbiguousJSONMember = errors.New("luks2: JSON object names a member twice or in a case that differs from the LUKS2 spelling")
 
 	// ErrMetadataJSON indicates that a LUKS2 metadata object could not be
 	// converted to or from JSON; see MetadataJSONError.
-	ErrMetadataJSON = errors.New("LUKS2 metadata object could not be converted to or from JSON")
+	ErrMetadataJSON = errors.New("luks2: LUKS2 metadata object could not be converted to or from JSON")
 
 	// ErrMetadataTooLarge indicates the JSON metadata does not fit the header
 	// area.
-	ErrMetadataTooLarge = errors.New("metadata does not fit the header area")
+	ErrMetadataTooLarge = errors.New("luks2: metadata does not fit the header area")
 
 	// ErrPrimaryHeaderCurrent indicates RestorePrimaryHeader was refused
 	// because the primary is intact and not older than the secondary.
@@ -36,8 +41,8 @@ var (
 
 	// ErrUnsupportedHeaderChecksum indicates a binary header whose checksum
 	// algorithm field names anything but sha256.
-	ErrUnsupportedHeaderChecksum = errors.New("header checksum algorithm is not sha256")
+	ErrUnsupportedHeaderChecksum = errors.New("luks2: header checksum algorithm is not sha256")
 
 	// errOverflow is the cause of a failed Safe*ToInt* conversion, always wrapped as ErrInvalidHeader.
-	errOverflow = errors.New("integer overflow detected")
+	errOverflow = errors.New("luks2: integer overflow detected")
 )

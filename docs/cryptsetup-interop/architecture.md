@@ -1,6 +1,6 @@
 # cryptsetup interop — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020 and cryptsetup 2.7.5
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3 and cryptsetup 2.7.5
 > Conflicts with this document are defects. Fix them here first.
 
 go-luks2 does not define its own on-disk format: the format is cryptsetup's,
@@ -27,7 +27,7 @@ than being decided ad hoc per feature.
   `--pbkdf argon2i` must work. `argon2i` is a public KDF type
   (`KDFArgon2i`, `pkg/luks2/kdf.go`) and a `--pbkdf` value
   (`internal/cli/kdfflags.go`).
-- **Matching cryptsetup in every behaviour.** Rejected row by row: each
+- **Matching cryptsetup in every behavior.** Rejected row by row: each
   difference in [Stricter than cryptsetup](#stricter-than-cryptsetup) gives
   its reason, and that section names the rows that can refuse a volume
   cryptsetup wrote. The volumes go-luks2 does not open at all are in
@@ -76,6 +76,11 @@ security- or determinism-relevant seam of a Layer-0 library reachable from
 outside the package. A file qualifies for this exception only when both
 hold: its hook is a correctness- or security-relevant seam of `pkg/luks2`,
 and no exported API could carry it without exposing it to every caller.
+
+A fifth file under the same build tag, `formattedloop_integration_test.go`,
+overrides no seam and runs no cryptsetup. It tests `formattedLoop`, the
+unexported loop-device fixture that the two lock files and the pinned-paths
+file share.
 
 ## Stricter than cryptsetup
 

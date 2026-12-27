@@ -1,6 +1,6 @@
 # Loop devices — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. go-luks2 is an embedded Go
@@ -15,7 +15,7 @@ library; it has no REST, gRPC, QUIC, MCP or Unix-socket transport.
 | Backing file | `(*loop.Device).BackingFile() string` |
 | Detach and wait | `(*loop.Device).Detach(ctx) (loop.DetachState, error)` |
 | How the release completed | `loop.DetachState`: `loop.Released`, or `loop.Deferred` (a success: the kernel defers the release while the device is held open) |
-| Inspect a failure | `*loop.Error` (alias of the module error shape) |
+| Inspect a failure | `errors.As` to `*loop.Error` (alias of the module error shape): fields `Op`, `Path`, `Kind`, `Detail` and `Err`, methods `Error() string` and `Unwrap() []error` |
 | Match a failure | `errors.Is` against `loop.ErrNotFound`, `ErrNodeAbsent`, `ErrDetachIncomplete`, `ErrDeviceReassigned`, `ErrPermissionDenied` |
 
 The checked listing of this surface is `test/tools/apidump/surface/loop.tsv`
