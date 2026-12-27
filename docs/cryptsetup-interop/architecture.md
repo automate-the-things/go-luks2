@@ -71,16 +71,16 @@ needs a seam the public API must never expose:
   instant it is first opened, to prove a writer stays on the descriptor it
   locked).
 
-A fifth file under the same build tag, `formattedloop_integration_test.go`,
-overrides no seam and runs no cryptsetup. It tests `formattedLoop`, the
-unexported loop-device fixture that the two lock files and the pinned-paths
-file share.
-
 Exporting any of them, even to the module's own `test/` tree, would make a
 security- or determinism-relevant seam of a Layer-0 library reachable from
 outside the package. A file qualifies for this exception only when both
 hold: its hook is a correctness- or security-relevant seam of `pkg/luks2`,
 and no exported API could carry it without exposing it to every caller.
+
+A fifth file under the same build tag, `formattedloop_integration_test.go`,
+overrides no seam and runs no cryptsetup. It tests `formattedLoop`, the
+unexported loop-device fixture that the two lock files and the pinned-paths
+file share.
 
 ## Stricter than cryptsetup
 
