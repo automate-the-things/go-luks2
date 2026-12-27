@@ -21,10 +21,18 @@
 // operator's job, not this repository's". An --all here would be losetup -D
 // under a new spelling.
 //
+// The ledgers are read from -state-dir. Its default is LUKS2_TEST_STATE_DIR when
+// that is set, else /var/tmp/go-luks2-test-state. A ledger whose run is still
+// alive is skipped.
+//
 // Exit codes:
 //
-//	0  nothing recorded, or everything recorded has been dealt with
-//	1  recorded state could not be removed, or a ledger could not be read
+//	0  nothing recorded, or everything recorded has been dealt with. A resource
+//	   that is no longer the recorded one is left alone with a warning. An empty
+//	   -state-dir also exits 0, and then nothing was looked at.
+//	1  recorded state could not be removed, a ledger could not be read, it could
+//	   not be told whether a ledger's run is alive, or the command line could not
+//	   be parsed (-h included)
 //
 // A non-zero exit means the host is NOT known to be clean. It is deliberately
 // fatal to the job: the alternative is a run that proceeds onto a host in an
@@ -51,9 +59,9 @@ func run(args []string, rm harness.Remover, stdout, stderr io.Writer) int {
 
 	// harness.StateDir(), the same directory BeginSuite writes to.
 	dir := fs.String("state-dir", harness.StateDir(),
-		"directory holding the run ledgers; must outlive the container")
+		"directory holding the run ledgers; must outlive the container; LUKS2_TEST_STATE_DIR sets the default")
 	self := fs.String("self", "",
-		"run id to leave alone, for a reap performed from inside a live run; empty means every ledger is stale")
+		"run id to leave alone, for a reap performed from inside a live run; empty names none; a ledger whose run is still alive is skipped either way")
 	if err := fs.Parse(args); err != nil {
 		// An unparseable invocation has not looked at the host at all, so it
 		// cannot vouch for it: the same exit as a failed reap.
