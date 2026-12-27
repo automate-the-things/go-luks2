@@ -251,6 +251,45 @@ func (f *reencFixture) run(t *testing.T, ctx context.Context, sys volumeSys, old
 	})
 }
 
+// TestReencryptRefusesDataShorterThanASector: a data area that holds no whole
+// encryption sector is refused before a keyslot or a header copy changes, and
+// a header already in such a run is refused as it is.
+func TestReencryptRefusesDataShorterThanASector(t *testing.T) {
+	for _, rest := range []int64{0, 512, 3584} {
+		t.Run(strconv.FormatInt(rest, 10), func(t *testing.T) {
+			f := newReencFixture(t, 4096)
+			size := reencTestPos(t, f.side(t, "0").offset) + rest
+			if err := os.Truncate(f.path, size); err != nil {
+				t.Fatal(err)
+			}
+			pristine := f.raw(t, 0, int(size))
+			if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); !errors.Is(err, ErrInvalidHeader) {
+				t.Errorf("start: %v, want ErrInvalidHeader", err)
+			}
+			if !bytes.Equal(f.raw(t, 0, int(size)), pristine) {
+				t.Error("a refused start wrote the image")
+			}
+		})
+	}
+	t.Run("resume", func(t *testing.T) {
+		f := newReencFixture(t, 4096)
+		if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
+			t.Fatal(err)
+		}
+		size := reencTestPos(t, f.side(t, "0").offset) + 512
+		if err := os.Truncate(f.path, size); err != nil {
+			t.Fatal(err)
+		}
+		before := f.raw(t, 0, int(size))
+		if err := f.run(t, context.Background(), reencTestSys(), f.oldKey, f.newKey); !errors.Is(err, ErrInvalidHeader) {
+			t.Errorf("run: %v, want ErrInvalidHeader", err)
+		}
+		if !bytes.Equal(f.raw(t, 0, int(size)), before) {
+			t.Error("a refused run wrote the image")
+		}
+	})
+}
+
 // checkDone checks the final header and the data under the new key.
 func (f *reencFixture) checkDone(t *testing.T) {
 	t.Helper()

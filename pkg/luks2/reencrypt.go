@@ -465,7 +465,15 @@ func reencryptStart(ctx context.Context, dev *keyslotDevice, oldKey, newKey encl
 	}
 	// Size the data before the first write, so a device the run could not
 	// cover leaves the volume untouched rather than stuck in reencryption.
-	if _, err := reencryptDataSize(dev.file, m.Segments[segID], side.offset); err != nil {
+	size, err := reencryptDataSize(dev.file, m.Segments[segID], side.offset)
+	if err != nil {
+		return err
+	}
+	final := side
+	if p.SectorSize > side.sectorSize {
+		final.sectorBytes = uint64(p.SectorSize)
+	}
+	if err := reencryptHoldsData(reencryptAlignedSize(size, side, final)); err != nil {
 		return err
 	}
 	oldDigestID := ""
@@ -967,6 +975,16 @@ func reencryptAlignedSize(size uint64, old, new reencryptSide) uint64 {
 	return size - size%align
 }
 
+// reencryptHoldsData refuses a run over no whole encryption sector: it has no
+// zone to write and no checkpoint that ends it, so a header that names it
+// would stay in reencryption.
+func reencryptHoldsData(aligned uint64) error {
+	if aligned == 0 {
+		return &errs.Error{Kind: ErrInvalidHeader, Detail: "the data segment is shorter than one encryption sector; there is nothing to re-encrypt"}
+	}
+	return nil
+}
+
 // reencryptChecksumGeometry refuses checksum zones over data that ends
 // inside a checksum block: the last zone would end off the block grid, which
 // its checkpoint and every recovery of it refuse. A fresh run is refused; an
@@ -1078,6 +1096,9 @@ func newReencryptRunner(dev *keyslotDevice, hdr *header.BinaryHeader, m *header.
 	// One length for the mapping, the checksums, the progress and every
 	// checkpoint: whole encryption sectors of both sides.
 	r.dataSize = reencryptAlignedSize(r.dataSize, r.old, r.new)
+	if err := reencryptHoldsData(r.dataSize); err != nil {
+		return nil, err
+	}
 
 	r.maxHotzone = opts.maxHotzone
 	zone, err := r.zoneLength()
