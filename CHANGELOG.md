@@ -13,9 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **fips**: In FIPS mode, `KDFParams.Validate`, `Format`, `AddKeyslot`, `ChangeKeyslot` and `Enroll` refuse a PBKDF2 KDF that names SHA-1 with an error matching `ErrFIPSNotApproved`; the write calls returned `ErrInvalidArgument` before. Outside FIPS mode the refusal is still `ErrInvalidArgument`. ([#448](../../issues/448))
 - **fips**: `MigrateToFIPS` refuses a `MigrateParams.KDF` that names Argon2 or sets `Time`, `MemoryKiB` or `Parallel`, instead of ignoring it and writing a PBKDF2 keyslot. The error is a `*FIPSMigrationError` at stage `precondition` that names the field and matches `ErrFIPSMigration` and `ErrFIPSNotApproved`, and the volume is unchanged. ([#448](../../issues/448))
-- **fips**: Under `GODEBUG=fips140=only`, unlocking a volume whose PBKDF2 keyslot or digest has a salt under 128 bits fails with `*FIPSImportRequiredError` instead of `ErrInvalidHeader`. `MigrateToFIPS` imports such a volume. ([#448](../../issues/448))
+- **fips**: Under `GODEBUG=fips140=only`, unlocking a volume whose PBKDF2 keyslot or digest has a salt under 128 bits fails with `*FIPSImportRequiredError` instead of `ErrInvalidHeader`, and `MigrateToFIPS` imports the volume. A malformed attesting digest beside a short-salt digest still fails with `ErrInvalidHeader`. ([#448](../../issues/448))
 - **fips**: In FIPS mode, unlocking a volume with a malformed digest or an Argon2 keyslot salt that is not base64 fails with `ErrInvalidHeader`, where it could fail with `ErrFIPSNotApproved`, `ErrInvalidArgument` or `*FIPSImportRequiredError`. `MigrateToFIPS` refuses a volume with a malformed digest at the plan stage with `ErrInvalidHeader` and writes nothing, where it could report `Complete` and keep the damage. ([#448](../../issues/448))
-- **maintenance**: go-luks2 requires go-enclave v0.12.0-alpha, `golang.org/x/sys` v0.50.0 and `golang.org/x/term` v0.48.0. Nothing changes for go-luks2 callers. ([#503](../../issues/503))
+- **maintenance**: go-luks2 requires go-enclave v0.12.0-alpha, which changes nothing for go-luks2 callers. It also requires `golang.org/x/sys` v0.50.0 and `golang.org/x/term` v0.48.0. ([#503](../../issues/503))
 
 ### Fixed
 
@@ -42,18 +42,18 @@ changes of the `[1.0.1-alpha]` section below and nothing else.
 ### Changed
 
 - **BREAKING** volumes: Every `pkg/luks2` and `pkg/keyprovider` export that took or returned an `*enclave.MemoryEnclave` now takes or returns go-enclave's `enclave.ByteAccess` interface. Callers must require go-enclave v0.9.0-alpha and follow its upgrading guide.
-- **BREAKING** volumes: A credential or key handle that reports a backend other than go-enclave locked memory is refused with `ErrNotLockedMemory`, and the handle is not destroyed. The error chain carries a `*NotLockedMemoryError` that names the reported backend.
-- **BREAKING** volumes: Importing the library no longer lowers `RLIMIT_CORE`, so a process that can dump core can write key material to a core file. Applications must call `enclave.HardenProcess` from `main` before they handle a secret, and treat its error as fatal.
-- **volumes**: The `luks2` CLI disables core dumps and makes its process non-dumpable before it reads a credential. If that fails, it exits non-zero with a "cannot disable core dumps" error.
-- **header**: The library follows LUKS2 On-Disk Format 1.1.4: a segment's optional `integrity.key_size` must be an integer and is written back as read, and an integrity segment is still refused for unlocking. The `inline-hw-tags` requirement is kept on every write, and unlock, activation and header writes refuse it with `ErrUnsupportedRequirement`.
-- **keyslots**: `ValidatePassphrase` reports a passphrase that is too short or too long, or a destroyed enclave, as an `*Error` of kind `ErrInvalidCredential` with `Op` set to `ValidatePassphrase`. `errors.Is(err, ErrInvalidCredential)` holds as before.
+- **BREAKING** volumes: A credential or key handle that reports a backend other than go-enclave locked memory is refused with `ErrNotLockedMemory`, whose chain carries a `*NotLockedMemoryError` that names the backend, and the handle is not destroyed. A read-only copy is frozen through go-enclave's `Freezer` capability, and an operation given a handle without it fails and destroys the handle.
+- **BREAKING** volumes: Importing the library no longer lowers `RLIMIT_CORE`, so a process that can dump core can write key material to a core file. Applications must call `enclave.HardenProcess` from `main` before they handle a secret, and treat its error as fatal. ([#212](../../issues/212))
+- **volumes**: The `luks2` CLI disables core dumps and makes its process non-dumpable before it reads a credential. If that fails, it exits non-zero with a "cannot disable core dumps" error. ([#212](../../issues/212))
+- **header**: The library follows LUKS2 On-Disk Format 1.1.4: a segment's optional `integrity.key_size` must be an integer and is written back as read, and an integrity segment is still refused for unlocking. The `inline-hw-tags` requirement is kept on every write, and unlock, activation and header writes refuse it with `ErrUnsupportedRequirement`. ([#386](../../issues/386))
+- **keyslots**: `ValidatePassphrase` reports a passphrase that is too short or too long, or a destroyed enclave, as an `*Error` of kind `ErrInvalidCredential` with `Op` set to `ValidatePassphrase`. `errors.Is(err, ErrInvalidCredential)` holds as before. ([#335](../../issues/335))
 
 ### Fixed
 
-- **dm-crypt-activation**: `dmcrypt.Activate` refuses a nil Volume or Key with `ErrInvalidArgument` instead of panicking.
-- **keyslots**: `Volume.AddKeyslot`, `Volume.ChangeKeyslot` and `Volume.Enroll` refuse a nil Key, or a zero `Key{}`, with `ErrInvalidArgument` instead of panicking.
+- **dm-crypt-activation**: `dmcrypt.Activate` refuses a nil Volume or Key with `ErrInvalidArgument` instead of panicking. ([#212](../../issues/212))
+- **keyslots**: `Volume.AddKeyslot`, `Volume.ChangeKeyslot` and `Volume.Enroll` refuse a nil Key, or a zero `Key{}`, with `ErrInvalidArgument` instead of panicking. ([#212](../../issues/212))
 - **dm-crypt-activation**: `luks2 open` and `luks2 close` exit 5, not 1, when the mapping already exists or is busy (`dmcrypt.ErrActive`, `dmcrypt.ErrBusy`). Scripts that treated exit 1 as the signal for these two cases must check for 5. ([#323](../../issues/323))
-- **kernel-keyring**: The blocked-keyring error tells operators to call `dmcrypt.CheckKeyring` at startup, instead of the removed `CheckKeyringAvailable`.
+- **kernel-keyring**: The blocked-keyring error tells operators to call `dmcrypt.CheckKeyring` at startup, instead of the removed `CheckKeyringAvailable`. ([#325](../../issues/325))
 
 ### Security
 
