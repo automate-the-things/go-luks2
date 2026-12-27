@@ -993,3 +993,60 @@ func TestReencryptOnlineNeedsABlockDevice(t *testing.T) {
 		t.Fatalf("Reencrypt online of a regular file: %v (driver opened %d times)", err, live.opened)
 	}
 }
+
+// TestReencryptOnlinePinsTheMappingBeforeTheHeader: a mapping that cannot be
+// pinned is refused before a keyslot or a header copy changes, and a run that
+// starts drives the mapping it pinned then, opened once with the layout of the
+// header it wrote.
+func TestReencryptOnlinePinsTheMappingBeforeTheHeader(t *testing.T) {
+	t.Run("pin fails", func(t *testing.T) {
+		f := rotFixture(t, 512)
+		before := readFileBytes(t, f.path)
+		live := &fakeLive{openErr: errors.New("the mapping's node is another device")}
+		live.install(t)
+		v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+		if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); !errors.Is(err, live.openErr) {
+			t.Fatalf("Reencrypt with a mapping it cannot pin: %v, want the driver's error", err)
+		}
+		if live.opened != 1 {
+			t.Fatalf("the driver was opened %d times, want 1", live.opened)
+		}
+		if !bytes.Equal(readFileBytes(t, f.path), before) {
+			t.Fatal("a rotation that could not pin its mapping changed the volume")
+		}
+	})
+	t.Run("start fails", func(t *testing.T) {
+		f := rotFixture(t, 512)
+		live := &fakeLive{}
+		live.install(t)
+		v := rotOpen(t, f.path, onlineSys(crashSys("write the reencryption init header", 0)))
+		if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); !errors.Is(err, errReencTestCrash) {
+			t.Fatalf("Reencrypt: %v, want the injected crash", err)
+		}
+		if live.opened != 1 || live.closed != 1 || len(live.calls) != 0 {
+			t.Fatalf("opened %d, closed %d, calls %v; want the pin taken and released with no call", live.opened, live.closed, live.calls)
+		}
+	})
+	t.Run("layout", func(t *testing.T) {
+		f := rotFixture(t, 512)
+		live := &fakeLive{suspendErr: errors.New("stop here")}
+		live.install(t)
+		v := rotOpen(t, f.path, onlineSys(reencTestSys()))
+		if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Cipher: "aes-cbc-essiv:sha256", Keyslots: rotSlot0(t)}); !errors.Is(err, live.suspendErr) {
+			t.Fatalf("Reencrypt: %v, want the suspend's error", err)
+		}
+		pinned := live.layout
+		again := &fakeLive{suspendErr: live.suspendErr}
+		again.install(t)
+		if _, err := v.ResumeReencrypt(onVol(), txnPassphrase(t, conformancePassphrase), ReencryptParams{}); !errors.Is(err, live.suspendErr) {
+			t.Fatalf("ResumeReencrypt: %v, want the suspend's error", err)
+		}
+		got := again.layout
+		for _, l := range []*reencryptlive.Layout{&pinned, &got} {
+			l.Old.Key, l.New.Key, l.Resume = nil, nil, false
+		}
+		if fmt.Sprint(pinned) != fmt.Sprint(got) || pinned.New.Cipher != "aes-cbc-essiv:sha256" {
+			t.Fatalf("layout pinned before the header %+v, layout of the header %+v", pinned, got)
+		}
+	})
+}

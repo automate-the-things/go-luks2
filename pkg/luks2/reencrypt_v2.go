@@ -2,6 +2,7 @@ package luks2
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -244,10 +245,9 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 		return nil, errAt(op, v.path, err)
 	}
 
+	planned := reencryptPlannedSegments(m, segID, cipher)
 	if mapping != "" {
-		// The rotation keeps the sector size, so the one segment is both
-		// sides of the run's target.
-		if err := checkLiveTarget(ctx, dev, hdr, m, liveTargetParams{prevID: segID, finalID: segID, resilience: resilience,
+		if err := checkLiveTarget(ctx, dev, hdr, planned, liveTargetParams{prevID: segID, finalID: reencryptPlannedID, resilience: resilience,
 			mapping: mapping, oldKeySize: curBits / 8, newKeySize: bits / 8}); err != nil {
 			return nil, errAt(op, v.path, err)
 		}
@@ -280,14 +280,27 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 		init.Keyslot.SectorSize = uint32(size)
 	}
 
+	// The mapping is pinned before the first write, and the run keeps that
+	// pin: a mapping that cannot be opened leaves both header copies and
+	// every keyslot as they were.
+	var live reencryptlive.Mapping
+	if mapping != "" {
+		if live, err = openPlannedMapping(ctx, dev, hdr, planned, mapping, segID, oldKey, newKey); err != nil {
+			v.sys.custody.Release(newKey)
+			return nil, errAt(op, v.path, err)
+		}
+	}
 	err = borrowPasses(op, p.Keyslots, nil, func(rebind []reencryptRebind) error {
 		return reencryptStart(ctx, dev, oldKey, newKey, rebind, init)
 	})
 	if err != nil {
+		if live != nil {
+			err = errors.Join(err, live.Close())
+		}
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}
-	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone, mapping: mapping}); err != nil {
+	if err := reencryptRun(ctx, dev, oldKey, newKey, reencryptRunOptions{progress: p.Progress, maxHotzone: reencryptTestMaxHotzone, mapping: mapping, live: live}); err != nil {
 		v.sys.custody.Release(newKey)
 		return nil, errAt(op, v.path, err)
 	}

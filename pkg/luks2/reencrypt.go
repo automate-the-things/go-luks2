@@ -59,6 +59,9 @@ type reencryptRunOptions struct {
 	// run suspends it around each hot zone and reloads it with the zone
 	// under the new key before resuming it (online reencryption).
 	mapping string
+	// live, when set, is the mapping openLiveMapping opened before the init
+	// header was written; the run drives and closes it, and opens none.
+	live reencryptlive.Mapping
 	// resume marks the recovery of an interrupted run (ResumeReencrypt):
 	// only then may the mapping be found suspended, or carry the pending
 	// table the interrupted run loaded.
@@ -657,6 +660,17 @@ func (r *reencryptRunner) zoneLength() (uint64, error) {
 // header at the last checkpoint, and resumes from it. The caller holds the
 // device lock.
 func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclave.ByteAccess, opts reencryptRunOptions) (runErr error) {
+	live := opts.live
+	// The driver holds the mapping open for the run, so its device number
+	// cannot pass to another mapping; released however the run ends.
+	defer func() {
+		if live == nil {
+			return
+		}
+		if cerr := live.Close(); cerr != nil {
+			runErr = errors.Join(runErr, &errs.Error{Kind: errs.KindOf(cerr, errs.ErrIO), Detail: "release the mapping", Err: cerr})
+		}
+	}()
 	r, err := loadReencryptRunner(dev, oldKey, newKey, opts)
 	if err != nil {
 		return err
@@ -706,18 +720,13 @@ func reencryptRun(ctx context.Context, dev *keyslotDevice, oldKey, newKey enclav
 		return err
 	}
 	r.resume = opts.resume
-	if opts.mapping != "" {
-		if r.live, err = r.openLive(ctx, opts.mapping, offset); err != nil {
+	if live == nil && opts.mapping != "" {
+		if live, err = r.openLive(ctx, opts.mapping, offset); err != nil {
 			return err
 		}
-		// The driver holds the mapping open for the run, so its device
-		// number cannot pass to another mapping; released however the run
-		// ends.
-		defer func() {
-			if cerr := r.live.Close(); cerr != nil {
-				runErr = errors.Join(runErr, &errs.Error{Kind: errs.KindOf(cerr, errs.ErrIO), Detail: "release the mapping", Err: cerr})
-			}
-		}()
+	}
+	if live != nil {
+		r.live = live
 	}
 	if prog.InHotzone {
 		// A hot zone the run cannot recover is refused here, with the
@@ -838,40 +847,57 @@ func (r *reencryptRunner) reload(ctx context.Context, done uint64) error {
 	return nil
 }
 
-// openLive opens the volume's active mapping name for an online run,
-// describing the data segment under the old and the new key.
+// openLive opens the volume's active mapping name for the run.
 func (r *reencryptRunner) openLive(ctx context.Context, name string, done uint64) (reencryptlive.Mapping, error) {
-	devNo, err := r.dev.sys.blockDeviceOf(r.dev.file)
+	return openLiveMapping(ctx, r.dev, r.hdr, r.m, name, liveMappingParams{
+		prevID: r.state.BackupPrevious, finalID: r.state.BackupFinal, oldKey: r.oldKey, newKey: r.newKey,
+		offset: r.new.offset, length: r.dataSize, done: done, resume: r.resume})
+}
+
+// liveMappingParams is what openLiveMapping maps: the segments of m under
+// the old and the new key, and their one extent.
+type liveMappingParams struct {
+	prevID, finalID string
+	oldKey, newKey  enclave.ByteAccess
+	offset, length  uint64
+	done            uint64
+	resume          bool
+}
+
+// openLiveMapping opens the volume's active mapping name for an online run,
+// describing the data segment under the old and the new key.
+func openLiveMapping(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, meta *header.Metadata, name string, p liveMappingParams) (reencryptlive.Mapping, error) {
+	devNo, err := dev.sys.blockDeviceOf(dev.file)
 	if err != nil {
 		return nil, &errs.Error{Kind: errs.KindOf(err, ErrInvalidArgument), Detail: "online reencryption needs a block device", Err: err}
 	}
 	major, minor := decodeDevNo(devNo)
 	side := func(id string, key enclave.ByteAccess) (reencryptlive.Side, []string, error) {
-		params, err := header.CryptTableParams(r.m, id, r.m.Segments[id])
+		params, err := header.CryptTableParams(meta, id, meta.Segments[id])
 		if err != nil {
 			return reencryptlive.Side{}, nil, err
 		}
 		return reencryptlive.Side{Cipher: params.Encryption, IVTweak: params.IVTweak, SectorSize: params.SectorSize, Key: key}, params.Flags, nil
 	}
-	oldSide, flags, err := side(r.state.BackupPrevious, r.oldKey)
+	oldSide, flags, err := side(p.prevID, p.oldKey)
 	if err != nil {
 		return nil, err
 	}
-	newSide, _, err := side(r.state.BackupFinal, r.newKey)
+	newSide, _, err := side(p.finalID, p.newKey)
 	if err != nil {
 		return nil, err
 	}
 	layout := reencryptlive.Layout{
 		Major: major, Minor: minor,
-		Offset: r.new.offset,
-		Length: r.dataSize,
+		Offset: p.offset,
+		Length: p.length,
 		Flags:  flags,
 		Old:    oldSide,
 		New:    newSide,
-		Resume: r.resume,
-		Done:   done,
+		Resume: p.resume,
+		Done:   p.done,
 	}
-	m, err := reencryptlive.Open(ctx, name, trimmedField(r.hdr.UUID[:]), layout)
+	m, err := reencryptlive.Open(ctx, name, trimmedField(hdr.UUID[:]), layout)
 	if errors.Is(err, reencryptlive.ErrNoDriver) {
 		return nil, reencryptUnsupported("online reencryption without pkg/dmcrypt linked in")
 	}
@@ -879,6 +905,45 @@ func (r *reencryptRunner) openLive(ctx context.Context, name string, done uint64
 		return nil, err
 	}
 	return m, nil
+}
+
+// openPlannedMapping opens, and so pins, the volume's active mapping for a
+// rotation whose header is still to be written. planned is the metadata of
+// reencryptPlannedSegments, whose segments the init header will record.
+func openPlannedMapping(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, planned *header.Metadata, name, prevID string, oldKey, newKey enclave.ByteAccess) (reencryptlive.Mapping, error) {
+	prev, err := reencryptSideOf(planned, prevID, dev.sys)
+	if err != nil {
+		return nil, err
+	}
+	final, err := reencryptSideOf(planned, reencryptPlannedID, dev.sys)
+	if err != nil {
+		return nil, err
+	}
+	size, err := reencryptDataSize(dev.file, planned.Segments[reencryptPlannedID], final.offset)
+	if err != nil {
+		return nil, err
+	}
+	length := reencryptAlignedSize(size, prev, final)
+	if err := reencryptHoldsData(length); err != nil {
+		return nil, err
+	}
+	return openLiveMapping(ctx, dev, hdr, planned, name, liveMappingParams{prevID: prevID, finalID: reencryptPlannedID,
+		oldKey: oldKey, newKey: newKey, offset: final.offset, length: length})
+}
+
+// reencryptPlannedID names the destination segment in the metadata of
+// reencryptPlannedSegments; no segment of a header has an id like it.
+const reencryptPlannedID = "destination"
+
+// reencryptPlannedSegments is m with the segment a rotation of segID to
+// cipher will record as backup-final, so the mapping can be checked and
+// opened for the run before a header names that segment. m is unchanged.
+func reencryptPlannedSegments(m *header.Metadata, segID, cipher string) *header.Metadata {
+	final := *m.Segments[segID]
+	final.Encryption = cipher
+	planned := *m
+	planned.Segments = map[string]*header.Segment{segID: m.Segments[segID], reencryptPlannedID: &final}
+	return &planned
 }
 
 // liveTargetParams is what checkLiveTarget checks the mapping against.
