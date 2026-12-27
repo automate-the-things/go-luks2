@@ -21,8 +21,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/jeremyhahn/go-enclave"
-
 	"github.com/jeremyhahn/go-luks2/internal/clock"
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/header"
@@ -62,71 +60,13 @@ func acquireFileLockForTest(ctx context.Context, path string, wait time.Duration
 	return &fileLockForTest{pinned: pinned, locked: locked}, nil
 }
 
-// formatForTest formats path as a minimal PBKDF2 LUKS2 container, the way
-// the pre-redesign library's free function Format did
-// before B.6 moved Format behind (*luks2.Volume).Format.
-func formatForTest(path string, passphrase string) error {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = v.Close() }()
-
-	pass, err := enclave.NewMemoryCopy([]byte(passphrase))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = pass.Destroy() }()
-
-	return v.Format(ctx, pass, luks2.FormatParams{
-		KDF: luks2.KDFParams{Type: luks2.KDFPBKDF2, IterTime: time.Millisecond},
-	})
-}
-
-// addKeyForTest adds a PBKDF2 keyslot, the way the pre-redesign library's
-// free function AddKey did before B.6 moved AddKey behind
-// (*luks2.Volume).AddKeyslot.
-func addKeyForTest(path, existing, newPassphrase string) error {
-	ctx := context.Background()
-	v, err := luks2.Open(ctx, path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = v.Close() }()
-
-	pass, err := enclave.NewMemoryCopy([]byte(existing))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = pass.Destroy() }()
-
-	key, err := v.Unlock(ctx, pass)
-	if err != nil {
-		return err
-	}
-	defer key.Destroy()
-
-	newCred, err := enclave.NewMemoryCopy([]byte(newPassphrase))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = newCred.Destroy() }()
-
-	_, err = v.AddKeyslot(ctx, key, newCred, luks2.KeyslotParams{
-		Priority: luks2.PriorityNormal,
-		KDF:      luks2.KDFParams{Type: luks2.KDFPBKDF2, IterTime: time.Millisecond},
-	})
-	return err
-}
-
 // Wipe verification past the page cache, wipe refusal on a device in use, and the lock excluding cryptsetup, on the real kernel.
 
 const formattedLoopPassphrase = "lane-d-passphrase"
 
 func formattedLoop(t *testing.T) (loop, image string) {
 	t.Helper()
-	requireRoot(t)
+	harness.RequireRoot(t)
 
 	image = filepath.Join(t.TempDir(), "formatted-loop.img")
 	if err := os.WriteFile(image, bytes.Repeat([]byte{0xAA}, 32<<20), 0o600); err != nil {
@@ -137,7 +77,7 @@ func formattedLoop(t *testing.T) (loop, image string) {
 		t.Fatalf("SetupLoopDevice: %v", err)
 	}
 	t.Cleanup(func() { _ = harness.DetachLoopDevice(loop) })
-	if err := formatForTest(loop, formattedLoopPassphrase); err != nil {
+	if err := harness.FormatFast(loop, formattedLoopPassphrase); err != nil {
 		t.Fatalf("Format: %v", err)
 	}
 	return loop, image
@@ -203,7 +143,7 @@ func TestWipeIsVerifiedOnTheMedium(t *testing.T) {
 }
 
 func TestHeaderOnlyWipeIsACryptoEraseOnTheMedium(t *testing.T) {
-	requireCryptsetupDeclared(t)
+	harness.RequireCryptsetup(t)
 	loop, image := formattedLoop(t)
 
 	hdr, metadata, err := harness.ReadHeader(loop)
@@ -247,7 +187,7 @@ func TestHeaderOnlyWipeIsACryptoEraseOnTheMedium(t *testing.T) {
 
 func TestWipeRefusesADeviceInUse(t *testing.T) {
 	loop, _ := formattedLoop(t)
-	if err := addKeyForTest(loop, formattedLoopPassphrase, "a-second-passphrase"); err != nil {
+	if err := harness.AddKeyFast(loop, formattedLoopPassphrase, "a-second-passphrase"); err != nil {
 		t.Fatalf("AddKey: %v", err)
 	}
 
@@ -255,7 +195,7 @@ func TestWipeRefusesADeviceInUse(t *testing.T) {
 	if err := Unlock(loop, []byte(formattedLoopPassphrase), name); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
-	defer releaseVolume(t, name)
+	defer harness.CloseVolume(t, name)
 
 	for what, err := range map[string]error{
 		"Wipe header-only": func() error {
@@ -282,7 +222,7 @@ func TestWipeRefusesADeviceInUse(t *testing.T) {
 // exclusively, so Erase and Sanitize of that device are refused with
 // ErrDeviceInUse and not one byte of it changes.
 func TestWipeRefusesAMountedDevice(t *testing.T) {
-	requireRoot(t)
+	harness.RequireRoot(t)
 
 	image := filepath.Join(t.TempDir(), "mounted.img")
 	if err := os.WriteFile(image, make([]byte, 32<<20), 0o600); err != nil {
@@ -336,16 +276,6 @@ func TestWipeRefusesAMountedDevice(t *testing.T) {
 	}
 }
 
-func lockFileFor(t *testing.T, path string) string {
-	t.Helper()
-	var st unix.Stat_t
-	if err := unix.Stat(path, &st); err != nil {
-		t.Fatal(err)
-	}
-	rdev := uint64(st.Rdev) // #nosec G115 -- a device number
-	return filepath.Join("/run/cryptsetup", "L_"+strconv.FormatUint(uint64(unix.Major(rdev)), 10)+":"+strconv.FormatUint(uint64(unix.Minor(rdev)), 10))
-}
-
 func flockWaiterOn(t *testing.T, ino uint64) bool {
 	t.Helper()
 	f, err := os.Open("/proc/locks")
@@ -365,7 +295,7 @@ func flockWaiterOn(t *testing.T, ino uint64) bool {
 }
 
 func TestCryptsetupWaitsForTheDeviceLock(t *testing.T) {
-	requireCryptsetupDeclared(t)
+	harness.RequireCryptsetup(t)
 	loop, _ := formattedLoop(t)
 
 	lock, err := acquireFileLockForTest(context.Background(), loop, device.DefaultLockWait)
@@ -379,7 +309,7 @@ func TestCryptsetupWaitsForTheDeviceLock(t *testing.T) {
 		}
 	}()
 	var st unix.Stat_t
-	if err := unix.Stat(lockFileFor(t, loop), &st); err != nil {
+	if err := unix.Stat(harness.CryptsetupLockFile(t, loop), &st); err != nil {
 		t.Fatalf("the lock does not hold cryptsetup's lock file: %v", err)
 	}
 
@@ -409,7 +339,7 @@ func TestCryptsetupWaitsForTheDeviceLock(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("cryptsetup luksDump after the release: %v\n%s", err, out.String())
 	}
-	if _, err := os.Lstat(lockFileFor(t, loop)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(harness.CryptsetupLockFile(t, loop)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the lock file survived its release (%v); cryptsetup removes it", err)
 	}
 }
@@ -420,7 +350,7 @@ func TestTheDeviceLockWaitsForCryptsetupsLockFile(t *testing.T) {
 	if err := os.MkdirAll("/run/cryptsetup", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	holder, err := os.OpenFile(lockFileFor(t, loop), os.O_RDWR|os.O_CREATE, 0o600)
+	holder, err := os.OpenFile(harness.CryptsetupLockFile(t, loop), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
