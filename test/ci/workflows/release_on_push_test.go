@@ -5,7 +5,6 @@
 package workflows
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -32,73 +31,11 @@ func releaseOnPush(t *testing.T) string {
 	return wf
 }
 
-// runBlock returns the `run: |` script of one step block, de-indented. It
-// fails the test when the step has no run block or the script still holds a
-// `${{ … }}` expression: every value a script reads must come through env:.
-func runBlock(t *testing.T, step string) string {
-	t.Helper()
-	lines := strings.Split(step, "\n")
-	start, indent := -1, 0
-	for i, l := range lines {
-		if strings.TrimSpace(l) == "run: |" {
-			start, indent = i+1, len(l)-len(strings.TrimLeft(l, " "))
-			break
-		}
-	}
-	if start < 0 {
-		t.Fatal("the step has no `run: |` block")
-	}
-	var body []string
-	strip := -1
-	for _, l := range lines[start:] {
-		if strings.TrimSpace(l) == "" {
-			body = append(body, "")
-			continue
-		}
-		in := len(l) - len(strings.TrimLeft(l, " "))
-		if in <= indent {
-			break
-		}
-		if strip < 0 {
-			strip = in
-		}
-		body = append(body, l[strip:])
-	}
-	script := strings.Join(body, "\n") + "\n"
-	if strings.Contains(script, "${{") {
-		t.Fatalf("the run block splices an expression into the script:\n%s", script)
-	}
-	return script
-}
-
 // runIn runs script the way a GitHub step does (bash -eo pipefail), in dir,
 // with only PATH, a private HOME and vars in its environment.
 func runIn(t *testing.T, dir, script string, vars ...string) (int, string) {
 	t.Helper()
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatalf("bash is required to run a step script: %v", err)
-	}
-	path := filepath.Join(t.TempDir(), "step.sh")
-	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(bash, "--noprofile", "--norc", "-eo", "pipefail", path) // #nosec G204 -- bash from PATH on a script this test wrote
-	cmd.Dir = dir
-	cmd.Env = append(gitEnv(t), vars...)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err = cmd.Run()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return 0, out.String()
-	case errors.As(err, &exit):
-		return exit.ExitCode(), out.String()
-	default:
-		t.Fatalf("running a step script: %v", err)
-		return -1, ""
-	}
+	return runStepScriptIn(t, dir, append(gitEnv(t), vars...), script)
 }
 
 // gitEnv isolates git from the host's configuration (no signing, no hooks).
@@ -153,7 +90,7 @@ func TestReleaseOnPushTrigger(t *testing.T) {
 			t.Errorf("the tag step lacks %q", want)
 		}
 	}
-	if s := runBlock(t, step); strings.Contains(s, "--force") || strings.Contains(s, " -f ") || strings.Contains(s, "+refs/") {
+	if s := runScript(t, step); strings.Contains(s, "--force") || strings.Contains(s, " -f ") || strings.Contains(s, "+refs/") {
 		t.Error("the tag step must never move or force a tag")
 	}
 }
@@ -263,7 +200,7 @@ func ghCalls(t *testing.T, rec string) string {
 }
 
 func TestReleaseOnPushBumpsTagsAndDispatches(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
+	script := runScript(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	for _, tc := range []struct {
 		name string
 		tags []string
@@ -301,7 +238,7 @@ func TestReleaseOnPushBumpsTagsAndDispatches(t *testing.T) {
 }
 
 func TestReleaseOnPushStopsOnATaggedCommit(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
+	script := runScript(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	work, origin, head := releaseRepo(t, "v1.0.3-rc.1")
 	git(t, work, "tag", "-a", "v1.0.3", "-m", "hand", head)
 	git(t, work, "push", "-q", "origin", "v1.0.3")
@@ -318,7 +255,7 @@ func TestReleaseOnPushStopsOnATaggedCommit(t *testing.T) {
 }
 
 func TestReleaseOnPushNeverMovesATag(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
+	script := runScript(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	work, origin, head := releaseRepo(t, "v1.0.3-alpha")
 	// The name the job derives is taken on origin, on another commit, and the
 	// clone has not seen it.
@@ -345,7 +282,7 @@ func TestReleaseOnPushNeverMovesATag(t *testing.T) {
 // no tag; a run GitHub drops from the concurrency group is covered by the
 // next green push, whose commit contains it.
 func TestReleaseOnPushFollowsCommitOrder(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
+	script := runScript(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	t.Run("older than the highest tag", func(t *testing.T) {
 		work, origin, _ := releaseRepo(t, "v1.0.3-alpha", "", "v1.0.4-alpha")
 		older := git(t, work, "rev-parse", "HEAD~2")
@@ -405,7 +342,7 @@ func TestReleaseOnPushFollowsCommitOrder(t *testing.T) {
 // GitHub release (its dispatch failed) is dispatched again, never re-tagged;
 // a released one, or an alpha someone else tagged, is left alone.
 func TestReleaseOnPushRedispatchesAnUnreleasedAlpha(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
+	script := runScript(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	for _, tc := range []struct {
 		name   string
 		bot    bool
@@ -450,7 +387,7 @@ func TestReleaseOnPushRedispatchesAnUnreleasedAlpha(t *testing.T) {
 // verified before the push; a signing or verification failure fails the job
 // with no tag on origin and no dispatch.
 func TestReleaseOnPushSignsOrPushesNothing(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
+	script := runScript(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	for _, tc := range []struct {
 		name string
 		vars func(t *testing.T) []string
@@ -526,7 +463,7 @@ func flakyVerify(t *testing.T, env []string, fails int) ([]string, string) {
 // once; one that never passes deletes the local tag, pushes nothing and
 // fails the job.
 func TestReleaseOnPushRetriesTheTagCheck(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
+	script := runScript(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	for _, tc := range []struct {
 		name  string
 		fails int
@@ -600,7 +537,7 @@ func TestReleaseOnPushInstallsPinnedGitsign(t *testing.T) {
 	if strings.Index(j, "- name: Install gitsign") > strings.Index(j, "- name: "+releaseOnPushStep) {
 		t.Error("gitsign must be installed before the tag step")
 	}
-	s := runBlock(t, stepBlock(t, j, releaseOnPushStep))
+	s := runScript(t, stepBlock(t, j, releaseOnPushStep))
 	sign, verify, push := strings.Index(s, "git tag -s "), strings.Index(s, "git verify-tag "), strings.Index(s, "git push origin")
 	if sign < 0 || verify < sign || push < verify {
 		t.Error("the tag step must sign the tag, then verify it, then push it")
@@ -611,7 +548,7 @@ func TestReleaseOnPushInstallsPinnedGitsign(t *testing.T) {
 }
 
 func TestReleaseOnPushRefusesBadInput(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
+	script := runScript(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
 	for _, tc := range []struct {
 		name string
 		tags []string
@@ -644,7 +581,7 @@ func TestReleaseIsDispatchable(t *testing.T) {
 }
 
 func TestReleaseVerifyTagAgainstVersion(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, readFile(t, ".github/workflows/release.yml"), "verify"), "Verify VERSION matches the tag"))
+	script := runScript(t, stepBlock(t, job(t, readFile(t, ".github/workflows/release.yml"), "verify"), "Verify VERSION matches the tag"))
 	for _, tc := range []struct {
 		event, tag, version string
 		ok                  bool
@@ -681,7 +618,7 @@ func TestReleaseVerifyTagAgainstVersion(t *testing.T) {
 }
 
 func TestReleaseNotesForADispatchedAlpha(t *testing.T) {
-	script := runBlock(t, stepBlock(t, job(t, readFile(t, ".github/workflows/release.yml"), "publish"), "Extract changelog section"))
+	script := runScript(t, stepBlock(t, job(t, readFile(t, ".github/workflows/release.yml"), "publish"), "Extract changelog section"))
 	for _, tc := range []struct {
 		event, tag, changelog, want string
 		ok                          bool
