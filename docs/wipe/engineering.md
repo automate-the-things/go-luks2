@@ -1,6 +1,6 @@
 # Wipe — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -42,6 +42,7 @@ documented in
   `Sanitize` returns an error whose kind is the context's error, so
   `errors.Is(err, context.Canceled)` holds, and whose detail states how many
   bytes were written or verified. Bytes already written stay written.
+  `Erase` checks `ctx` before every 64 KiB it writes.
 - `pkg/wipe` has no package-level seam variables. `Sanitize` calls the
   unexported `sanitize` with a `sys` struct of filesystem, clock and
   lock-protocol seams built by `defaultSys`; the package's tests pass their
@@ -72,7 +73,8 @@ Header-only wipe is `(*Volume).Erase`; a full-device wipe is `Sanitize`.
 
 A random pass is AES-256-CTR under a fresh key, so it is checked like any
 other during verification. If the device cannot be read past the page cache,
-verification fails instead of reading the cache. A `Discard` the device
+verification fails instead of reading the cache. A file on tmpfs or ramfs has no
+other storage, so it is read normally. A `Discard` the device
 refuses, or a regular file, is ignored silently.
 
 ## Error semantics
@@ -86,13 +88,15 @@ refuses, or a regular file, is ignored silently.
 | `ErrLockContended` | Another holder kept the device's lock for the whole wait budget (`LockTimeoutError`) |
 | `wipe.ErrVerification` | A verification pass found a byte that did not match, or the read-back ended early; the detail names the offset |
 | `luks2.ErrInvalidArgument` | An unknown `Standard` or `Pattern`, or a device that reports a size of zero or less; refused before any write |
+| `luks2.ErrUnsupported` | Verification cannot read past the page cache: the device refuses `O_DIRECT`, or sits on a loop device without direct I/O. The passes are already written |
+| `luks2.ErrIO` | A write, sync or read failed; bytes already written stay written |
 | `ErrLastKeyslot`, `ErrKeyslotAreaOverlap` | `RemoveKeyslot`'s removal guards ([keyslots](../keyslots/engineering.md#error-semantics)) |
 
 ## Persistence
 
 A header-only wipe zeroes exactly the layout `header/architecture.md`
 describes (both header copies, the keyslots area, every keyslot area the
-header lists, and any other recognisable header copy at a legal offset). See
+header lists, and any other recognizable header copy at a legal offset). See
 [header/architecture.md#layout](../header/architecture.md#layout) for the
 byte ranges. Nothing on the device recovers from either wipe mode. A
 header-only wipe leaves the data segment in place, so a header backup taken
@@ -108,7 +112,8 @@ header-only-wipe row, `TestHeaderOnlyWipeIsACryptoEraseOnTheMedium` in
 `test/integration/device`
 ([cryptsetup-interop/engineering.md](../cryptsetup-interop/engineering.md)).
 Full-device sanitize with `--trim`/verification needs a real block device and
-is part of the integration tier.
+is part of the integration tier (`test/integration/wipe`,
+`test/integration/device`).
 
 ## Observability
 

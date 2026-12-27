@@ -1,6 +1,6 @@
 # Integrity — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. Authenticated segments add fields to
@@ -37,7 +37,7 @@ Volume key sizes that result, in bytes:
 | `hmac(sha512)` | 96 | 128 |
 | `aead` (`aes-gcm-random`) | 32 (also for 0) | refused |
 
-## `pkg/dmcrypt` behaviour
+## `pkg/dmcrypt` behavior
 
 `Activate` on an authenticated segment creates `<name>_dif` (dm-integrity)
 and then `<name>` (dm-crypt over it). `<name>_dif` must also pass
@@ -52,7 +52,7 @@ names the same volume.
 | `luks2.ErrUnsupported` | A combination outside the table, a cipher key size it does not take, a journal other than `"none"`, a `key_size` that disagrees with the type, a volume key of the wrong size, pkg/dmcrypt not linked in (`Format`), reencryption of an authenticated segment |
 | `luks2.ErrFIPSNotApproved` | `aead` over `aes-gcm-random` in FIPS mode, at `Format` and at unlock |
 | `luks2.ErrInvalidArgument` | `KeySize` other than 0, 256 or 512; a label or subsystem too long |
-| `luks2.ErrInvalidHeader` | The dm-integrity superblock records a tag or block size other than the segment's |
+| `luks2.ErrInvalidHeader` | The dm-integrity superblock is damaged (bad magic, unknown version, a size past the segment) or records a tag or block size other than the segment's |
 | `dmcrypt.ErrActive` | `<name>_dif` is taken by another activation |
 | `dmcrypt.ErrStillLive` | `<name>_dif` could not be removed; the message names the `dmsetup remove` command |
 
