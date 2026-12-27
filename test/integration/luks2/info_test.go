@@ -28,7 +28,7 @@ func waitForDeviceState(name string, shouldExist bool, timeout time.Duration) bo
 	return false
 }
 
-func TestGetVolumeInfo(t *testing.T) {
+func TestVolumeInfo(t *testing.T) {
 	tmpfile := "/tmp/test-luks-info.img"
 	defer os.Remove(tmpfile)
 
@@ -59,9 +59,9 @@ func TestGetVolumeInfo(t *testing.T) {
 		t.Fatalf("Format failed: %v", err)
 	}
 
-	info, err := harness.GetVolumeInfo(tmpfile)
+	info, err := harness.VolumeInfo(tmpfile)
 	if err != nil {
-		t.Fatalf("GetVolumeInfo failed: %v", err)
+		t.Fatalf("VolumeInfo failed: %v", err)
 	}
 
 	if info.UUID == "" {
@@ -107,7 +107,7 @@ func TestGetVolumeInfo(t *testing.T) {
 	}
 }
 
-func TestGetVolumeInfoWithLabel(t *testing.T) {
+func TestVolumeInfoWithLabel(t *testing.T) {
 	tmpfile := "/tmp/test-luks-label.img"
 	defer os.Remove(tmpfile)
 
@@ -135,9 +135,9 @@ func TestGetVolumeInfoWithLabel(t *testing.T) {
 		t.Fatalf("Format failed: %v", err)
 	}
 
-	info, err := harness.GetVolumeInfo(tmpfile)
+	info, err := harness.VolumeInfo(tmpfile)
 	if err != nil {
-		t.Fatalf("GetVolumeInfo failed: %v", err)
+		t.Fatalf("VolumeInfo failed: %v", err)
 	}
 
 	if info.Label != expectedLabel {
@@ -145,7 +145,7 @@ func TestGetVolumeInfoWithLabel(t *testing.T) {
 	}
 }
 
-func TestGetVolumeInfoWithSubsystem(t *testing.T) {
+func TestVolumeInfoWithSubsystem(t *testing.T) {
 	tmpfile := "/tmp/test-luks-subsystem.img"
 	defer os.Remove(tmpfile)
 
@@ -191,7 +191,7 @@ func TestGetVolumeInfoWithSubsystem(t *testing.T) {
 	}
 }
 
-func TestGetVolumeInfoKDFType(t *testing.T) {
+func TestVolumeInfoKDFType(t *testing.T) {
 	tests := []struct {
 		name    string
 		kdfType string
@@ -226,9 +226,9 @@ func TestGetVolumeInfoKDFType(t *testing.T) {
 				t.Fatalf("Format failed: %v", err)
 			}
 
-			info, err := harness.GetVolumeInfo(tmpfile)
+			info, err := harness.VolumeInfo(tmpfile)
 			if err != nil {
-				t.Fatalf("GetVolumeInfo failed: %v", err)
+				t.Fatalf("VolumeInfo failed: %v", err)
 			}
 
 			if info.Metadata == nil {
@@ -268,7 +268,7 @@ func TestGetVolumeInfoKDFType(t *testing.T) {
 	}
 }
 
-func TestGetVolumeInfoErrors(t *testing.T) {
+func TestVolumeInfoErrors(t *testing.T) {
 	tests := []struct {
 		name        string
 		setupFunc   func() (string, error)
@@ -353,7 +353,7 @@ func TestGetVolumeInfoErrors(t *testing.T) {
 			}
 			defer tt.cleanupFunc(device)
 
-			_, err = harness.GetVolumeInfo(device)
+			_, err = harness.VolumeInfo(device)
 			if err == nil {
 				t.Fatal("Expected error, got nil")
 			}
@@ -408,9 +408,9 @@ func TestVolumeStateTransitions(t *testing.T) {
 		t.Error("Volume should be unlocked after Unlock")
 	}
 
-	info, err := harness.GetVolumeInfo(tmpfile)
+	info, err := harness.VolumeInfo(tmpfile)
 	if err != nil {
-		t.Fatalf("GetVolumeInfo failed while unlocked: %v", err)
+		t.Fatalf("VolumeInfo failed while unlocked: %v", err)
 	}
 	if info.UUID == "" {
 		t.Error("Should be able to get volume info while unlocked")
@@ -424,9 +424,9 @@ func TestVolumeStateTransitions(t *testing.T) {
 		t.Error("Volume should be locked after Lock")
 	}
 
-	info, err = harness.GetVolumeInfo(tmpfile)
+	info, err = harness.VolumeInfo(tmpfile)
 	if err != nil {
-		t.Fatalf("GetVolumeInfo failed while locked: %v", err)
+		t.Fatalf("VolumeInfo failed while locked: %v", err)
 	}
 	if info.UUID == "" {
 		t.Error("Should be able to get volume info while locked")

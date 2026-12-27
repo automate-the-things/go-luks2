@@ -40,7 +40,7 @@ var activateUnrecordedAllowed = map[string]string{
 // loop.Attach, and why a killed run leaves no device. Keyed like
 // activateUnrecordedAllowed.
 var attachUnrecordedAllowed = map[string]string{
-	"pkg/luks2/pinnedfixtures_test.go:laneDLoop": "pkg/luks2 cannot import this package; " +
+	"pkg/luks2/pinnedfixtures_test.go:formattedLoop": "pkg/luks2 cannot import this package; " +
 		"the device carries the autoclear flag, so the kernel releases it when the process ends",
 }
 
@@ -296,8 +296,8 @@ func TestTheWriteAheadAuditCatchesWhatItCovers(t *testing.T) {
 	}
 
 	const (
-		fipsChild = "package x\n\n" + imports + "func runFIPSChild() { activate = dmcrypt.Activate }\n"
-		laneD     = "package x\n\n" + aliased + "func laneDLoop() { looppkg.Attach(ctx, image) }\n"
+		fipsChild  = "package x\n\n" + imports + "func runFIPSChild() { activate = dmcrypt.Activate }\n"
+		loopHelper = "package x\n\n" + aliased + "func formattedLoop() { looppkg.Attach(ctx, image) }\n"
 	)
 	for name, tc := range map[string]struct {
 		rel, src       string
@@ -305,12 +305,12 @@ func TestTheWriteAheadAuditCatchesWhatItCovers(t *testing.T) {
 	}{
 		"an allowed Activate":                 {"interop/fipsimport_test.go", fipsChild, 0, 1},
 		"an allowed Activate in another file": {"interop/other_test.go", fipsChild, 1, 0},
-		"an allowed Attach":                   {"pkg/luks2/pinnedfixtures_test.go", laneD, 0, 1},
-		"an allowed Attach in another file":   {"pkg/luks2/other_test.go", laneD, 1, 0},
+		"an allowed Attach":                   {"pkg/luks2/pinnedfixtures_test.go", loopHelper, 0, 1},
+		"an allowed Attach in another file":   {"pkg/luks2/other_test.go", loopHelper, 1, 0},
 		"another function in the allowed file": {"pkg/luks2/pinnedfixtures_test.go",
 			"package x\n\n" + aliased + "func other() { looppkg.Attach(ctx, image) }\n", 1, 0},
 		"a variable after the allowed function": {"pkg/luks2/pinnedfixtures_test.go",
-			laneD + "\nvar attach = looppkg.Attach\n", 1, 1},
+			loopHelper + "\nvar attach = looppkg.Attach\n", 1, 1},
 		"an aliased Attach": {"wipe/x_test.go",
 			"package x\n\n" + aliased + "func f() { looppkg.Attach(ctx, image) }\n", 1, 0},
 		"an aliased Activate": {"device/x_test.go",
