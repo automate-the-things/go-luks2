@@ -1,6 +1,6 @@
 # Loop devices — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 No verb of its own: there is no `luks2 loop` command group, and no flag
@@ -24,8 +24,8 @@ its own: a refused open comes back as an I/O error, not
 luks2 create [options] <path> <size> [filesystem]
 ```
 
-The options are in [volumes/cli.md](../volumes/cli.md#create). After formatting `<path>`, `create` attaches it to a free loop device, opens
-the device as `/dev/mapper/luks-auto` and makes the filesystem on the mapping.
+The options are in [volumes/cli.md](../volumes/cli.md#create). After
+formatting `<path>`, `create` attaches it to a free loop device, opens the device as `/dev/mapper/luks-auto` and makes the filesystem on the mapping.
 On success the loop device stays attached, holding the open volume.
 
 ```bash
@@ -40,6 +40,7 @@ sudo losetup -d "$(sudo losetup -n -O NAME -j /srv/data.luks)"
 
 | Failure | What is printed | Status |
 |---|---|---|
+| `--integrity` with a file path | `--integrity needs a block device; attach the file to a loop device first`. No file is created. | 1 |
 | The attach fails | `Failed to set up a loop device for <path>: …`, `The container was formatted but is not open. Attach a loop device by hand:` and `losetup -f --show <path>`. The formatted file is kept. | 1 |
 | Opening, unlocking or activating on the loop device fails | `Failed to open /dev/loopN: …`, then `Detached loop device /dev/loopN.` or, if that detach failed, `Failed to detach loop device /dev/loopN: …` and `Detach it with: losetup -d /dev/loopN`; last, `The container at <path> was formatted but is not open.` | The open failure's own status |
 | `mkfs` fails | `Failed to create the <filesystem> filesystem: …`. `luks-auto` is closed and then the loop device detached (not attempted if the close failed); a failed step prints `Failed to close luks-auto: …; run: luks2 close luks-auto` or `Failed to detach /dev/loopN: …; run: losetup -d /dev/loopN` | The mkfs failure's status |
