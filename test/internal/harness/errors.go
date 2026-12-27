@@ -31,9 +31,10 @@ var (
 	// the failure mode a fail-closed guard exists to refuse.
 	ErrLedgerCorrupt = errors.New("the write-ahead ledger could not be parsed")
 
-	// ErrReapIncomplete indicates the reaper found recorded host state it could
-	// not remove. The state is named in the error; the caller must not treat
-	// the host as clean.
+	// ErrReapIncomplete indicates a reap that did not finish: recorded host
+	// state could not be removed, a ledger's owner could not be determined, or
+	// another reaper held the lock for too long. The error names what is left
+	// or the lock that was held; the caller must not treat the host as clean.
 	ErrReapIncomplete = errors.New("recorded host state could not be removed")
 )
 
@@ -66,7 +67,8 @@ type ReapError struct {
 	Failures []ReapFailure
 }
 
-// ReapFailure is one resource the reaper could not remove.
+// ReapFailure is one resource the reaper could not remove. An Entry of kind
+// "ledger" is a ledger file that could not be deleted.
 type ReapFailure struct {
 	Entry Entry
 	Err   error
@@ -106,7 +108,10 @@ func (e *CorruptLedgerError) Error() string {
 func (e *CorruptLedgerError) Is(target error) bool { return target == ErrLedgerCorrupt }
 
 // StateDirError reports a state directory that cannot be used. Every one is an
-// ErrLedgerUnavailable: nothing may be recorded or reaped through it.
+// ErrLedgerUnavailable: nothing may be recorded or reaped through it. Not every
+// refusal has this type: a directory refused for its file type, mode or owner,
+// or for being ephemeral, is a plain error that wraps ErrLedgerUnavailable. Match
+// the sentinel, not the type.
 type StateDirError struct {
 	Dir     string
 	Problem string
