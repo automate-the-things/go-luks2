@@ -203,8 +203,20 @@ func stepBlock(t *testing.T, jobText, name string) string {
 }
 
 // runScript returns the `run: |` block scalar of one step block (as
-// stepBlock returns it), dedented, so bash can run it as the runner would.
+// stepBlock returns it), dedented, so bash can run it as the runner would. It
+// fails the test when the script still holds a `${{ … }}` expression: every
+// value a script reads must come through env:.
 func runScript(t *testing.T, step string) string {
+	t.Helper()
+	script := rawRunScript(t, step)
+	if strings.Contains(script, "${{") {
+		t.Fatalf("the step's script keeps an expression; pass it through env:\n%s", script)
+	}
+	return script
+}
+
+// rawRunScript is runScript with every `${{ … }}` expression left in place.
+func rawRunScript(t *testing.T, step string) string {
 	t.Helper()
 	lines := strings.Split(step, "\n")
 	start, indent := -1, 0
@@ -239,9 +251,6 @@ func runScript(t *testing.T, step string) string {
 	script := strings.TrimSpace(strings.Join(body, "\n"))
 	if script == "" {
 		t.Fatal("the step's run block is empty")
-	}
-	if strings.Contains(script, "${{") {
-		t.Fatalf("the step's script keeps an expression; pass it through env:\n%s", script)
 	}
 	return script + "\n"
 }
