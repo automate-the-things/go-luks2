@@ -51,13 +51,11 @@ func TestRealHostWrappersDelegate(t *testing.T) {
 	if err := (realMounter{}).unmount(ctx, "/nonexistent/cli-coverage-mnt", 0); err == nil {
 		t.Error("realMounter.unmount: want an error for a path that is not mounted")
 	}
-	if _, err := (realMounter{}).isMounted(ctx, "/nonexistent/cli-coverage-mnt"); err != nil {
-		// IsMounted on an absent path reports false, not an error; either
-		// is fine here -- only the delegation needs covering.
-		_ = err
+	if mounted, err := (realMounter{}).isMounted(ctx, "/nonexistent/cli-coverage-mnt"); mounted || err != nil {
+		t.Errorf("realMounter.isMounted = %v, %v, want false and no error for an absent path", mounted, err)
 	}
-	if _, err := (realMounter{}).deviceMounted(ctx, 0, 0); err != nil {
-		_ = err
+	if mounted, err := (realMounter{}).deviceMounted(ctx, 0, 0); mounted || err != nil {
+		t.Errorf("realMounter.deviceMounted = %v, %v, want false and no error for device 0:0", mounted, err)
 	}
 	if _, err := (realMounter{}).detect(ctx, "/nonexistent/cli-coverage.img"); err == nil {
 		t.Error("realMounter.detect: want an error for a nonexistent device")
