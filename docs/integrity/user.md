@@ -1,6 +1,6 @@
 # Integrity — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 An authenticated volume turns silent corruption or tampering into a read

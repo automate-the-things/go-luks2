@@ -1,6 +1,6 @@
 # Integrity — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 Design is in [architecture.md](architecture.md); the two device-mapper
@@ -59,7 +59,7 @@ tables are in
 | `Format` with pkg/dmcrypt not linked | before the device is locked or written | `ErrUnsupported` |
 | Unlock of an unsupported segment, a journal, a disagreeing `key_size`, a wrong key size | before any key is derived | `ErrUnsupported` |
 | Unlock of `aead` in FIPS mode | before any key is derived | `ErrFIPSNotApproved` |
-| Superblock with bad magic, too large, or the wrong tag or block size | before any device-mapper device is created | `ErrInvalidHeader` or the superblock parser's error |
+| Superblock with bad magic, an unknown version, a size past the segment, or the wrong tag or block size | before any device-mapper device is created | `ErrInvalidHeader` |
 | `<name>_dif` longer than `dmcrypt.MaxNameLength` | before any device-mapper device is created | `dmcrypt.ValidateName`'s error |
 | Failure loading either layer | both layers removed | the load error, joined with any rollback error |
 | Failure in the zero pass | both layers removed; the header stays | the write error, joined with the teardown error |
@@ -82,6 +82,9 @@ unformatted data area, as cryptsetup does. Formatting again redoes both.
   `TestCompatIntegrityVolumeOpensOverDmIntegrity` (cryptsetup formats, we
   open), `TestCompatOurIntegrityVolumeOpensInCryptsetup` (we format,
   cryptsetup opens; a flipped byte reads `EIO`),
-  `TestCompatIntegrityReplayIsNotDetected` (an older copy reads back), and
+  `TestCompatIntegrityReplayIsNotDetected` (an older copy reads back),
   `TestCompatIntegrityKeySizeSurvivesBothTools` (`integrity.key_size`
-  re-encodes byte for byte).
+  re-encodes byte for byte), and
+  `TestFormatZeroPassWriteFailureLeavesNoMapping` and
+  `TestFormatZeroPassCanceledLeavesNoMapping` (a failed or canceled zero pass
+  removes both layers).

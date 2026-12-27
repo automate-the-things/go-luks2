@@ -1,6 +1,6 @@
 # Wipe — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 Destroying a volume, two ways: a crypto-erase that destroys only the header

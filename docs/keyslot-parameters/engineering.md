@@ -1,6 +1,6 @@
 # Keyslot parameters — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ## Invariants
@@ -8,7 +8,7 @@
 - The accepted area ciphers are a closed list, `areacipher.Parse` in
   `internal/areacipher/areacipher.go`. A spec not on it is refused, never
   replaced by the default.
-- Every keyslot writer resolves the area through one function,
+- Every call that takes a keyslot cipher resolves the area through one function,
   `resolveKeyslotArea` in `pkg/luks2/keyslotparams.go`: `Volume.Format`,
   `FormatParams.Validate`, `Volume.AddKeyslot`, `Volume.AddRecoveryKey` and
   `Volume.Enroll`.
@@ -46,7 +46,7 @@ would follow a 384-bit volume key resolves to 512 bits.
 | `TestResolveKeyslotAreaKeySizeInFIPSMode`, `TestResolveKeyslotAreaDefaults` | same | Zero-value sizes |
 | `TestFormatRefusesABadKeyslotArea` | same | Refusals before a write |
 | `TestMigrateToFIPSRewritesTheDigestAtTheRequestedHash` | same | Migrated digest at SHA-512, no device |
-| `TestUnsupportedKeyslotCipherErrorMatchesBothSentinels` | `pkg/luks2/keyslotareacipher_test.go` | `ErrUnsupported` and `ErrFIPSNotApproved` both match |
+| `TestUnsupportedKeyslotCipherErrorMatchesBothSentinels` | `pkg/luks2/keyslotareacipher_test.go` | The refusal of a keyslot on disk with an unsupported area cipher matches both `ErrUnsupported` and `ErrKeyslotNotFound` |
 | `TestKeyslotCipherFlagsResolve` | `internal/cli/keyslotcipherflags_test.go` | CLI flag parsing |
 | `TestCryptsetupKeyslotCipherOpensInGoLUKS2` | `test/integration/interop/keyslotparams_test.go` | A cryptsetup `aes-cbc-essiv:sha256`/256 volume opens in go-luks2, which reads that area back |
 | `TestGoLUKS2KeyslotCipherOpensInCryptsetup` | same | go-luks2 volumes with `aes-cbc-essiv:sha256`/256 and `aes-xts-plain64`/256 pass `cryptsetup open --test-passphrase`; `luksDump` shows the cipher |

@@ -48,8 +48,8 @@ var (
 
 	// ErrIntegerOverflow indicates a value this package narrows to a
 	// smaller or differently-signed integer type cannot fit: a negative
-	// size or offset read from a segment that should never carry one. See
-	// safeInt64ToUint64 (activate.go).
+	// sector size in the activation target. See safeInt64ToUint64
+	// (activate.go).
 	ErrIntegerOverflow = errors.New("dmcrypt: integer overflow")
 
 	// ErrPermissionDenied is internal/device's sentinel, re-exported by

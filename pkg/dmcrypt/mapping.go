@@ -26,10 +26,10 @@ type Mapping struct {
 }
 
 // Path is the conventional /dev/mapper/<name> entry for m. It is not
-// re-verified against the kernel; Lookup is what confirms a mapping's
-// identity, and it has already run by the time a caller holds an m.
+// re-verified against the kernel: the Lookup or Activate that returned m
+// confirmed the mapping's identity then.
 func (m *Mapping) Path() string {
-	return "/dev/mapper/" + m.Name
+	return dmpkg.MapperPath("/dev", m.Name)
 }
 
 // MaxNameLength is the longest mapping name Activate accepts: the kernel's
@@ -57,9 +57,7 @@ func ValidateName(name string) error {
 		}
 	}
 
-	// A leading dash would be read as an option by the command lines this
-	// library's own error messages tell an operator to run, and "." and ".."
-	// are directory entries rather than names.
+	// "." and ".." are directory entries rather than names.
 	if name == "." || name == ".." {
 		return &errs.Error{
 			Kind:   ErrInvalidName,
@@ -70,6 +68,8 @@ func ValidateName(name string) error {
 	if name == "control" {
 		return &errs.Error{Kind: ErrInvalidName, Detail: `"control" names the device-mapper control node`}
 	}
+	// A leading dash would be read as an option by the command lines this
+	// library's own error messages tell an operator to run.
 	if first := name[0]; !isMappingNameStart(first) {
 		return &errs.Error{
 			Kind:   ErrInvalidName,
