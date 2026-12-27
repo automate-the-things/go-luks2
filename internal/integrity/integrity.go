@@ -9,7 +9,8 @@
 // 140-3 mode admits, how the volume key splits into a cipher key and an
 // integrity key, and the dm-crypt table strings cryptsetup loads for each.
 //
-// It is pure: no I/O and no key material. Params carries only sizes, never
+// It does no I/O of its own and holds no key material: FormatData only passes
+// the volume and its key on to the data formatter pkg/dmcrypt registers. Params carries only sizes, never
 // slices of the secret, so the volume key stays one enclave buffer handled
 // exactly as an unauthenticated volume key is; activation hands it to the
 // kernel whole and dm-crypt splits it.
@@ -100,8 +101,8 @@ type Params struct {
 
 // Select resolves a combination for a new segment. An empty encryption or
 // integrityType means Default's. cipherKeyBytes must be one the combination
-// accepts. A combination FIPS mode does not admit is fips.ErrNotApproved when
-// mode is on.
+// accepts. An unknown combination or key size is ErrUnsupported. A combination
+// FIPS mode does not admit is fips.ErrNotApproved when mode is on.
 func Select(encryption, integrityType string, cipherKeyBytes int, mode fips.Mode) (Params, error) {
 	if encryption == "" {
 		encryption = Default.Encryption
@@ -146,7 +147,8 @@ func SetDataFormatter(f DataFormatter) (previous DataFormatter) {
 func HasDataFormatter() bool { return dataFormatter.Load() != nil }
 
 // FormatData runs the registered data formatter. With none registered it is
-// ErrUnsupported: the volume header is written but no data area formatted.
+// ErrUnsupported and nothing is formatted; a caller checks HasDataFormatter
+// before it writes the header.
 func FormatData(ctx context.Context, volume, key any) error {
 	f := dataFormatter.Load()
 	if f == nil {
@@ -160,7 +162,13 @@ func FormatData(ctx context.Context, volume, key any) error {
 // volume key of volumeKeyBytes (the digest's key size). The segment must carry
 // an integrity object with journal_encryption and journal_integrity "none";
 // a key_size it declares must match the table; and the volume key, less the
-// integrity key, must be a cipher key size the combination accepts.
+// integrity key, must be a cipher key size the combination accepts. Anything
+// else is ErrUnsupported.
+//
+// A nil segment, or one without an integrity object, is ErrInvalidArgument, and
+// an integrity object that does not parse returns the error of
+// header.Segment.Integrity. A combination FIPS mode does not admit is
+// fips.ErrNotApproved when mode is on.
 func FromSegment(seg *header.Segment, volumeKeyBytes int, mode fips.Mode) (Params, error) {
 	if seg == nil {
 		return Params{}, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "no segment"}
