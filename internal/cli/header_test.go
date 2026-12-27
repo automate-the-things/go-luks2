@@ -195,3 +195,14 @@ func TestRunHeaderShowLabelsTheCopyItShows(t *testing.T) {
 		t.Errorf("stderr = %q, want a note that the secondary is shown", stderr.String())
 	}
 }
+
+// TestHeaderShowHelpNamesTheCurrentCopy: show prints the current copy, which
+// can be the secondary.
+func TestHeaderShowHelpNamesTheCurrentCopy(t *testing.T) {
+	c := headerCommand()
+	for _, text := range []string{c.usage, c.sub["show"].synopsis} {
+		if strings.Contains(text, "Show the primary header") || !strings.Contains(text, "Show the current header copy") {
+			t.Errorf("help = %q, want it to name the current header copy", text)
+		}
+	}
+}
