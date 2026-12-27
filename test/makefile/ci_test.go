@@ -3,6 +3,7 @@ package makefile
 import (
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -375,15 +376,7 @@ func TestCIToolchainRunBridgeKeepsTheSumDBCacheWritable(t *testing.T) {
 	if !strings.Contains(create, "--tmpfs /tmp:rw,") {
 		t.Fatalf("/tmp is not a writable tmpfs:\n%s", create)
 	}
-	vars := map[string]string{}
-	fields := strings.Fields(create)
-	for i, f := range fields {
-		if f == "--env" && i+1 < len(fields) {
-			if k, v, ok := strings.Cut(fields[i+1], "="); ok {
-				vars[k] = v
-			}
-		}
-	}
+	vars := envVars(create)
 	gopath := vars["GOPATH"]
 	if !strings.HasPrefix(gopath, "/tmp/") {
 		t.Errorf("a bridge run leaves GOPATH, and with it the checksum database cache, on the image's root-owned /go (unset means /go): GOPATH=%q\n%s",
@@ -801,12 +794,17 @@ func TestITImageNamesTheTreesContent(t *testing.T) {
 	}
 }
 
-// TestITImageHashesTheApkIndexSum: APK_INDEX_SUM names the integration image; this repository passes `none`.
-func TestITImageHashesTheApkIndexSum(t *testing.T) {
+// itImageNamer returns the name `make -s it-image` gives one tree for a value of
+// variable, with the variables in set beside it. It checks that two values name
+// two images and that one value names the same image twice.
+func itImageNamer(t *testing.T, variable string, set map[string]string) func(sum string) string {
+	t.Helper()
 	envWith := func(sum string) []string {
-		return environ([]string{"GO_BUILD_PROXY", "ITEST_IMAGE", "GIT_DIR", "GIT_WORK_TREE", "APK_INDEX_SUM"}, map[string]string{
-			"PATH": os.Getenv("PATH"), "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "APK_INDEX_SUM": sum,
-		})
+		vars := map[string]string{
+			"PATH": os.Getenv("PATH"), "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", variable: sum,
+		}
+		maps.Copy(vars, set)
+		return environ([]string{"GO_BUILD_PROXY", "ITEST_IMAGE", "GIT_DIR", "GIT_WORK_TREE"}, vars)
 	}
 	repo := itImageTree(t, envWith(""), true)
 	name := func(sum string) string {
@@ -816,12 +814,18 @@ func TestITImageHashesTheApkIndexSum(t *testing.T) {
 	}
 	x, y := name("x"), name("y")
 	if x == y {
-		t.Errorf("APK_INDEX_SUM x and y name the same image %s", x)
+		t.Errorf("%s x and y name the same image %s", variable, x)
 	}
 	if again := name("x"); again != x {
-		t.Errorf("APK_INDEX_SUM x names %s, then %s", x, again)
+		t.Errorf("%s x names %s, then %s", variable, x, again)
 	}
-	if none := name("none"); none == x || none != name("none") {
+	return name
+}
+
+// TestITImageHashesTheApkIndexSum: APK_INDEX_SUM names the integration image; this repository passes `none`.
+func TestITImageHashesTheApkIndexSum(t *testing.T) {
+	name := itImageNamer(t, "APK_INDEX_SUM", nil)
+	if none := name("none"); none == name("x") || none != name("none") {
 		t.Errorf("APK_INDEX_SUM none names %s, which is x's or unstable", none)
 	}
 }
@@ -830,27 +834,10 @@ func TestITImageHashesTheApkIndexSum(t *testing.T) {
 // so a Debian security fix renames the integration image and the "tag is the
 // content" reuse cannot keep an image built from a stale index.
 func TestITImageHashesTheAptIndexSum(t *testing.T) {
-	envWith := func(sum string) []string {
-		return environ([]string{"GO_BUILD_PROXY", "ITEST_IMAGE", "GIT_DIR", "GIT_WORK_TREE", "APK_INDEX_SUM", "APT_INDEX_SUM"}, map[string]string{
-			"PATH": os.Getenv("PATH"), "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "APK_INDEX_SUM": "none", "APT_INDEX_SUM": sum,
-		})
-	}
-	repo := itImageTree(t, envWith(""), true)
-	name := func(sum string) string {
-		t.Helper()
-		stdout, _ := runMakeIn(t, repo, envWith(sum), "-s", "it-image")
-		return strings.TrimSpace(stdout)
-	}
-	x, y := name("x"), name("y")
-	if x == y {
-		t.Errorf("APT_INDEX_SUM x and y name the same image %s", x)
-	}
-	if again := name("x"); again != x {
-		t.Errorf("APT_INDEX_SUM x names %s, then %s", x, again)
-	}
+	itImageNamer(t, "APT_INDEX_SUM", map[string]string{"APK_INDEX_SUM": "none"})
 }
 
-// apkDocker is a docker stand-in for `make -s apk-index-sum`. Each `docker
+// apkDocker is a docker stand-in for `make -s apk-index-sum` and apt-index-sum. Each `docker
 // run` appends its image, the argument after `--entrypoint /bin/sh`, to the
 // returned log, prints the returned output file and exits with exit.
 func apkDocker(t *testing.T, exit int) (path, log, out string) {
@@ -876,32 +863,92 @@ exit %d
 	return bin + string(os.PathListSeparator) + os.Getenv("PATH"), log, out
 }
 
-// apkIndexSum runs `make -s apk-index-sum` with docker on path and the given
-// APK_BASE_IMAGES and APK_DOCKERFILE (unset when empty).
-func apkIndexSum(t *testing.T, path, bases, dockerfile string) (stdout, stderr string, err error) {
+// indexSum runs `make -s <manager>-index-sum`, manager being apk or apt, with
+// docker on path and the given <MANAGER>_BASE_IMAGES and <MANAGER>_DOCKERFILE
+// (unset when empty).
+func indexSum(t *testing.T, manager, path, bases, dockerfile string) (stdout, stderr string, err error) {
 	t.Helper()
+	basesVar, dockerfileVar := strings.ToUpper(manager)+"_BASE_IMAGES", strings.ToUpper(manager)+"_DOCKERFILE"
 	set := map[string]string{"PATH": path}
 	if bases != "" {
-		set["APK_BASE_IMAGES"] = bases
+		set[basesVar] = bases
 	}
 	if dockerfile != "" {
-		set["APK_DOCKERFILE"] = dockerfile
+		set[dockerfileVar] = dockerfile
 	}
-	return runMakeErr(t, environ([]string{"APK_BASE_IMAGES", "APK_DOCKERFILE"}, set), "-s", "apk-index-sum")
+	return runMakeErr(t, environ([]string{basesVar, dockerfileVar}, set), "-s", manager+"-index-sum")
 }
 
-// aptIndexSum runs `make -s apt-index-sum` with docker on path and the given
-// APT_BASE_IMAGES and APT_DOCKERFILE (unset when empty).
-func aptIndexSum(t *testing.T, path, bases, dockerfile string) (stdout, stderr string, err error) {
+// indexSumWithoutManager checks that manager's sum is `none` when no base image
+// has it, and returns the devcontainer base images docker ran.
+func indexSumWithoutManager(t *testing.T, manager string) []string {
 	t.Helper()
-	set := map[string]string{"PATH": path}
-	if bases != "" {
-		set["APT_BASE_IMAGES"] = bases
+	path, log, _ := apkDocker(t, 0)
+	stdout, stderr, err := indexSum(t, manager, path, "", "")
+	if err != nil || stdout != "none\n" {
+		t.Fatalf("make -s %s-index-sum = %q, %v; want none\n%s", manager, stdout, err, stderr)
 	}
-	if dockerfile != "" {
-		set["APT_DOCKERFILE"] = dockerfile
+	return readImages(t, log)
+}
+
+// checkIndexSumHashes checks that manager's sum over base is a sha256 of the
+// image's name and its probe output: the same for the same index and another
+// for another. index is the probe output listing a package index with checksum
+// sum. It returns the sum printed.
+func checkIndexSumHashes(t *testing.T, manager, base string, index func(sum string) string) string {
+	t.Helper()
+	path, _, out := apkDocker(t, 0)
+	sum := func(probe string) string {
+		t.Helper()
+		if err := os.WriteFile(out, []byte(probe), 0o600); err != nil {
+			t.Fatalf("writing the stand-in's output: %v", err)
+		}
+		stdout, stderr, err := indexSum(t, manager, path, base, "")
+		if err != nil {
+			t.Fatalf("make -s %s-index-sum: %v\n%s", manager, err, stderr)
+		}
+		return stdout
 	}
-	return runMakeErr(t, environ([]string{"APT_BASE_IMAGES", "APT_DOCKERFILE"}, set), "-s", "apt-index-sum")
+	a := index(strings.Repeat("a", 64))
+	got := sum(a)
+	if want := fmt.Sprintf("%x\n", sha256.Sum256([]byte(base+"\n"+a))); got != want {
+		t.Errorf("make -s %s-index-sum = %q, want the v1 contract's %q", manager, got, want)
+	}
+	if again := sum(a); again != got {
+		t.Errorf("the same index summed to %q, then %q", got, again)
+	}
+	if moved := sum(index(strings.Repeat("b", 64))); moved == got {
+		t.Errorf("a new package index left the sum at %q", got)
+	}
+	return got
+}
+
+// checkIndexSumFailsUnread checks that a base image whose index cannot be read
+// fails manager's target, with no sum printed.
+func checkIndexSumFailsUnread(t *testing.T, manager, base string) {
+	t.Helper()
+	path, _, _ := apkDocker(t, 3)
+	stdout, stderr, err := indexSum(t, manager, path, base, "")
+	if err == nil {
+		t.Fatalf("make -s %s-index-sum passed with docker exiting 3: %q", manager, stdout)
+	}
+	if stdout != "" || !strings.Contains(stderr, "::error::"+manager+"-index-sum: ") {
+		t.Errorf("a failed read printed %q and %q; want no sum and an ::error:: line", stdout, stderr)
+	}
+}
+
+// checkIndexSumBaseImages checks that <MANAGER>_BASE_IMAGES replaces the
+// Dockerfile parse: the Dockerfile named here does not exist.
+func checkIndexSumBaseImages(t *testing.T, manager string) {
+	t.Helper()
+	path, log, _ := apkDocker(t, 0)
+	missing := filepath.Join(t.TempDir(), "Dockerfile")
+	if stdout, stderr, err := indexSum(t, manager, path, "a:1 b:2", missing); err != nil || stdout != "none\n" {
+		t.Fatalf("make -s %s-index-sum = %q, %v\n%s", manager, stdout, err, stderr)
+	}
+	if got := readImages(t, log); !slices.Equal(got, []string{"a:1", "b:2"}) {
+		t.Errorf("docker ran %v, want [a:1 b:2]", got)
+	}
 }
 
 func readImages(t *testing.T, log string) []string {
@@ -915,12 +962,7 @@ func readImages(t *testing.T, log string) []string {
 
 // TestApkIndexSumPrintsNoneWithoutApk.
 func TestApkIndexSumPrintsNoneWithoutApk(t *testing.T) {
-	path, log, _ := apkDocker(t, 0)
-	stdout, stderr, err := apkIndexSum(t, path, "", "")
-	if err != nil || stdout != "none\n" {
-		t.Fatalf("make -s apk-index-sum = %q, %v; want none\n%s", stdout, err, stderr)
-	}
-	if images := readImages(t, log); len(images) == 0 {
+	if images := indexSumWithoutManager(t, "apk"); len(images) == 0 {
 		t.Errorf("apk-index-sum ran no base image of the devcontainer Dockerfile")
 	}
 }
@@ -928,49 +970,19 @@ func TestApkIndexSumPrintsNoneWithoutApk(t *testing.T) {
 // The sum is a sha256 over each base image's name and its probe output, so a
 // new Alpine package index changes it and an unchanged one does not.
 func TestApkIndexSumHashesTheIndex(t *testing.T) {
-	path, _, out := apkDocker(t, 0)
-	index := func(sum string) string {
+	got := checkIndexSumHashes(t, "apk", "alpine:3.22", func(sum string) string {
 		return "https://dl-cdn.alpinelinux.org/alpine/v3.22/community\nhttps://dl-cdn.alpinelinux.org/alpine/v3.22/main\n" +
 			sum + " APKINDEX.0a1b2c3d.tar.gz\n"
-	}
-	sum := func(probe string) string {
-		t.Helper()
-		if err := os.WriteFile(out, []byte(probe), 0o600); err != nil {
-			t.Fatalf("writing the stand-in's output: %v", err)
-		}
-		stdout, stderr, err := apkIndexSum(t, path, "alpine:3.22", "")
-		if err != nil {
-			t.Fatalf("make -s apk-index-sum: %v\n%s", err, stderr)
-		}
-		return stdout
-	}
-	a := index(strings.Repeat("a", 64))
-	got := sum(a)
+	})
 	if !regexp.MustCompile(`^[0-9a-f]{64}\n$`).MatchString(got) {
 		t.Fatalf("make -s apk-index-sum = %q, not one sha256", got)
-	}
-	if want := fmt.Sprintf("%x\n", sha256.Sum256([]byte("alpine:3.22\n"+a))); got != want {
-		t.Errorf("make -s apk-index-sum = %q, want the v1 contract's %q", got, want)
-	}
-	if again := sum(a); again != got {
-		t.Errorf("the same index summed to %q, then %q", got, again)
-	}
-	if moved := sum(index(strings.Repeat("b", 64))); moved == got {
-		t.Errorf("a new APKINDEX left the sum at %q", got)
 	}
 }
 
 // A base image whose index cannot be read fails the target: a missing index
 // is never a pass.
 func TestApkIndexSumFailsWhenTheIndexCannotBeRead(t *testing.T) {
-	path, _, _ := apkDocker(t, 3)
-	stdout, stderr, err := apkIndexSum(t, path, "alpine:3.22", "")
-	if err == nil {
-		t.Fatalf("make -s apk-index-sum passed with docker exiting 3: %q", stdout)
-	}
-	if strings.Contains(stdout, "none") || !strings.Contains(stderr, "::error::apk-index-sum: ") {
-		t.Errorf("a failed read printed %q and %q; want no sum and an ::error:: line", stdout, stderr)
-	}
+	checkIndexSumFailsUnread(t, "apk", "alpine:3.22")
 }
 
 // APK_BASE_IMAGES replaces the Dockerfile parse; the parse reads each external
@@ -978,14 +990,7 @@ func TestApkIndexSumFailsWhenTheIndexCannotBeRead(t *testing.T) {
 // earlier stages, flags and comments.
 func TestApkIndexSumReadsTheBaseImages(t *testing.T) {
 	t.Run("APK_BASE_IMAGES overrides the Dockerfile", func(t *testing.T) {
-		path, log, _ := apkDocker(t, 0)
-		missing := filepath.Join(t.TempDir(), "Dockerfile")
-		if stdout, stderr, err := apkIndexSum(t, path, "a:1 b:2", missing); err != nil || stdout != "none\n" {
-			t.Fatalf("make -s apk-index-sum = %q, %v\n%s", stdout, err, stderr)
-		}
-		if got := readImages(t, log); !slices.Equal(got, []string{"a:1", "b:2"}) {
-			t.Errorf("docker ran %v, want [a:1 b:2]", got)
-		}
+		checkIndexSumBaseImages(t, "apk")
 	})
 	t.Run("the Dockerfile parse", func(t *testing.T) {
 		path, log, _ := apkDocker(t, 0)
@@ -1006,7 +1011,7 @@ FROM alpine:3.22
 		if err := os.WriteFile(dockerfile, []byte(content), 0o600); err != nil {
 			t.Fatalf("writing the Dockerfile: %v", err)
 		}
-		if stdout, stderr, err := apkIndexSum(t, path, "", dockerfile); err != nil || stdout != "none\n" {
+		if stdout, stderr, err := indexSum(t, "apk", path, "", dockerfile); err != nil || stdout != "none\n" {
 			t.Fatalf("make -s apk-index-sum = %q, %v\n%s", stdout, err, stderr)
 		}
 		want := []string{"alpine:3.22", "golang:1.25-alpine", "debian:13", "busybox:1"}
@@ -1044,12 +1049,7 @@ func itImageTree(t *testing.T, env []string, withGit bool) string {
 		{"-c", "user.name=it-image", "-c", "user.email=it-image@example.invalid", "-c", "commit.gpgsign=false",
 			"commit", "-q", "-m", "fixture"},
 	} {
-		cmd := exec.Command(lookPath(t, "git"), args...) // #nosec G204 -- git is resolved from PATH; arguments are test constants
-		cmd.Dir = dir
-		cmd.Env = env
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-		}
+		gitInEnv(t, dir, env, args...)
 	}
 	return dir
 }
@@ -1565,12 +1565,7 @@ func TestModuleEnvFileThatIsNotAFileFailsTheBuild(t *testing.T) {
 // apt-index-sum prints `none` when no base image has apt, and reads every base
 // image of the devcontainer Dockerfile through the shared FROM parse.
 func TestAptIndexSumPrintsNoneWithoutApt(t *testing.T) {
-	path, log, _ := apkDocker(t, 0)
-	stdout, stderr, err := aptIndexSum(t, path, "", "")
-	if err != nil || stdout != "none\n" {
-		t.Fatalf("make -s apt-index-sum = %q, %v; want none\n%s", stdout, err, stderr)
-	}
-	if images := readImages(t, log); len(images) == 0 || !strings.HasPrefix(images[0], "golang:") {
+	if images := indexSumWithoutManager(t, "apt"); len(images) == 0 || !strings.HasPrefix(images[0], "golang:") {
 		t.Errorf("apt-index-sum ran %v, want the devcontainer's golang base image", images)
 	}
 }
@@ -1578,54 +1573,24 @@ func TestAptIndexSumPrintsNoneWithoutApt(t *testing.T) {
 // The sum is a sha256 over each base image's name and its _Packages checksums,
 // so a new Debian index changes it and an unchanged one does not.
 func TestAptIndexSumHashesTheIndex(t *testing.T) {
-	path, _, out := apkDocker(t, 0)
-	index := func(sum string) string {
+	checkIndexSumHashes(t, "apt", "golang:1.27.4", func(sum string) string {
 		return sum + " deb.debian.org_debian_dists_trixie-updates_main_binary-amd64_Packages.lz4\n" +
 			strings.Repeat("c", 64) + " deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages.lz4\n"
-	}
-	sum := func(probe string) string {
-		t.Helper()
-		if err := os.WriteFile(out, []byte(probe), 0o600); err != nil {
-			t.Fatalf("writing the stand-in's output: %v", err)
-		}
-		stdout, stderr, err := aptIndexSum(t, path, "golang:1.27.4", "")
-		if err != nil {
-			t.Fatalf("make -s apt-index-sum: %v\n%s", err, stderr)
-		}
-		return stdout
-	}
-	a := index(strings.Repeat("a", 64))
-	got := sum(a)
-	if want := fmt.Sprintf("%x\n", sha256.Sum256([]byte("golang:1.27.4\n"+a))); got != want {
-		t.Errorf("make -s apt-index-sum = %q, want %q", got, want)
-	}
-	if again := sum(a); again != got {
-		t.Errorf("the same index summed to %q, then %q", got, again)
-	}
-	if moved := sum(index(strings.Repeat("b", 64))); moved == got {
-		t.Errorf("a new _Packages index left the sum at %q", got)
-	}
+	})
 }
 
 // A base image whose index cannot be refreshed fails the target, and so does a
 // probe line that is not a _Packages checksum: a missing index is never a pass.
 func TestAptIndexSumFailsWhenTheIndexCannotBeRead(t *testing.T) {
 	t.Run("apt-get update fails", func(t *testing.T) {
-		path, _, _ := apkDocker(t, 3)
-		stdout, stderr, err := aptIndexSum(t, path, "golang:1.27.4", "")
-		if err == nil {
-			t.Fatalf("make -s apt-index-sum passed with docker exiting 3: %q", stdout)
-		}
-		if stdout != "" || !strings.Contains(stderr, "::error::apt-index-sum: ") {
-			t.Errorf("a failed read printed %q and %q; want no sum and an ::error:: line", stdout, stderr)
-		}
+		checkIndexSumFailsUnread(t, "apt", "golang:1.27.4")
 	})
 	t.Run("a malformed probe line", func(t *testing.T) {
 		path, _, out := apkDocker(t, 0)
 		if err := os.WriteFile(out, []byte("not-a-sum Release\n"), 0o600); err != nil {
 			t.Fatalf("writing the stand-in's output: %v", err)
 		}
-		stdout, stderr, err := aptIndexSum(t, path, "golang:1.27.4", "")
+		stdout, stderr, err := indexSum(t, "apt", path, "golang:1.27.4", "")
 		if err == nil || stdout != "" || !strings.Contains(stderr, "not a _Packages checksum") {
 			t.Errorf("a malformed probe gave %q, %v, %q; want a failure naming it", stdout, err, stderr)
 		}
@@ -1634,14 +1599,7 @@ func TestAptIndexSumFailsWhenTheIndexCannotBeRead(t *testing.T) {
 
 // APT_BASE_IMAGES replaces the Dockerfile parse, as APK_BASE_IMAGES does.
 func TestAptIndexSumReadsTheBaseImages(t *testing.T) {
-	path, log, _ := apkDocker(t, 0)
-	missing := filepath.Join(t.TempDir(), "Dockerfile")
-	if stdout, stderr, err := aptIndexSum(t, path, "a:1 b:2", missing); err != nil || stdout != "none\n" {
-		t.Fatalf("make -s apt-index-sum = %q, %v\n%s", stdout, err, stderr)
-	}
-	if got := readImages(t, log); !slices.Equal(got, []string{"a:1", "b:2"}) {
-		t.Errorf("docker ran %v, want [a:1 b:2]", got)
-	}
+	checkIndexSumBaseImages(t, "apt")
 }
 
 // aptProbeDocker is a docker stand-in for `make -s apt-index-sum` that runs the
@@ -1682,14 +1640,14 @@ func TestAptIndexSumProbeFailsOnAPartialRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := aptProbeDocker(t, lists)
-	stdout, stderr, err := aptIndexSum(t, path, "golang:1.27.4", "")
+	stdout, stderr, err := indexSum(t, "apt", path, "golang:1.27.4", "")
 	if err != nil || !regexp.MustCompile(`^[0-9a-f]{64}\n$`).MatchString(stdout) {
 		t.Fatalf("the real probe over one readable index gave %q, %v\n%s", stdout, err, stderr)
 	}
 	if err := os.Mkdir(filepath.Join(lists, "deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages.lz4"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr, err = aptIndexSum(t, path, "golang:1.27.4", "")
+	stdout, stderr, err = indexSum(t, "apt", path, "golang:1.27.4", "")
 	if err == nil {
 		t.Fatalf("the real probe passed with one of two indexes unreadable: %q", stdout)
 	}
