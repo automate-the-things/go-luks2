@@ -43,9 +43,9 @@ const workflowDir = ".github/workflows/"
 
 // PublishedWorkflows is every workflow file the public release carries, by
 // exact name under workflowDir. It is an allow-list, not a deny-list: a
-// deny-list of the internal factory workflows is defeated by a `.yaml`
-// extension or a rename, and anything the factory adds later would ship by
-// default. Everything else under workflowDir fails the gate.
+// deny-list is defeated by a `.yaml` extension or a rename, and a workflow
+// added later would ship by default. Everything else under workflowDir fails
+// the gate.
 // signatures.yml is the commit signature gate: it runs on
 // pull_request_target from the base branch, so the public repository's
 // pull requests are judged by the base's verifier and registry.
@@ -104,8 +104,8 @@ var DefaultStripAtPublish = []Unpublishable{
 	{Path: "docs/plans/**", Reason: "working plans: tracked on main and not part of the published library"},
 }
 
-// fleetPatterns and fleetTests are the fleet pattern set and its tests. They
-// hold shapes and salted digests, never a fleet value, so neither needs an
+// fleetPatterns and fleetTests are the private pattern set and its tests. They
+// hold shapes and salted digests, never a private value, so neither needs an
 // entry in DefaultAllowList. Both are stripped at publish.
 const (
 	fleetPatterns = "test/internal/labstrings/fleet.go"
