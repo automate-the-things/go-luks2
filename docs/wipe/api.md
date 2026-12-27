@@ -1,6 +1,6 @@
 # Wipe — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against da60691e
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. go-luks2 is an embedded Go
@@ -27,8 +27,10 @@ takes a mode flag that selects the other. `Erase` on a volume opened with
 | `Standard`, `NoStandard`, `DoD3Pass`, `DoD7Pass`, `NIST`, `(Standard).String()`, `(Standard).Patterns()` | A fixed pass sequence; it overrides `Params.Patterns` |
 | `VerifyMode`, `VerifyDefault`, `VerifyAlways`, `VerifyNever` | Read-back verification: the standard's default (on for `DoD3Pass` and `DoD7Pass`), always, never |
 | `ErrVerification` | The medium does not hold what the last pass wrote |
-| `ErrDeviceInUse`, `ErrDeviceChanged`, `ErrPermissionDenied`, `ErrLockContended`, `LockTimeoutError` | The device is held, was replaced, may not be opened, or its lock is taken |
-| `Error` | The typed error every failure is (`errors.Is` against the sentinels above and `pkg/luks2`'s `ErrInvalidArgument`, `ErrUnsupported`, `ErrDeviceNotFound` and `ErrIO`) |
+| `ErrDeviceInUse`, `ErrPermissionDenied`, `ErrLockContended` | The device is held, may not be opened, or its lock stayed taken for the whole 30-second wait |
+| `ErrDeviceChanged` | Declared to match `pkg/luks2`; `Sanitize` never returns it, because it claims the locked descriptor and does not resolve the path again |
+| `LockTimeoutError` (`Path`, `Waited`, `Attempts`, `Err`) | What a lock timeout returns, as a `*LockTimeoutError` that is not wrapped in an `Error`; it matches `ErrLockContended` |
+| `Error` | The typed error every failure but a lock timeout is (`errors.Is` against the sentinels above, `pkg/luks2`'s `ErrInvalidArgument`, `ErrUnsupported`, `ErrDeviceNotFound`, `ErrMetadataLockUnavailable` and `ErrIO`, and `context.Canceled` or `context.DeadlineExceeded` when `ctx` ends) |
 
 An unknown `Standard` or `Pattern` value fails with
 `luks2.ErrInvalidArgument` before the device is opened. `ErrDeviceInUse`,
