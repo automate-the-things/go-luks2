@@ -1,6 +1,6 @@
 # Wipe — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against da60691e
 > Conflicts with this document are defects. Fix them here first.
 
 Prerequisites: the volume must be closed first
