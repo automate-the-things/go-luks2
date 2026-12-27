@@ -1,6 +1,6 @@
 # Header — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 A LUKS2 header is two copies of a 4096-byte binary header plus a JSON area,

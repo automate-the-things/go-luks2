@@ -118,7 +118,7 @@ out.
 | `ErrNodeUnverified` | No `/dev` node could be made or confirmed to name the new target | Treat as a failed activation (it was rolled back) |
 | `ErrDeviceChanged` | The target was replaced between create and load/resume, or an authenticated volume's path no longer names its device; a removed target is `luks2.ErrIO` | Retry the whole activation |
 | `ErrPermissionDenied` | The process lacks the privilege for device-mapper; a refused keyring is `ErrKeyringBlocked` (CLI exit 1) | Run as root |
-| `ErrIntegerOverflow` | A negative size or offset reached a narrowing conversion | Treat as a corrupt descriptor |
+| `ErrIntegerOverflow` | A negative sector size reached a narrowing conversion | Treat as a corrupt descriptor |
 | `ErrKeyring` | Root of every keyring failure | Branch only if no finer cause applies |
 | `ErrKeyringUnavailable` | Umbrella: the keyring cannot hold the key | Call `Remedy()` on the `*KeyringError` |
 | `ErrKeyringBlocked` | The keyring syscalls are refused by policy, almost always a container seccomp profile | Allow the keyring syscalls in the profile |

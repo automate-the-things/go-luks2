@@ -7,9 +7,7 @@
 package cli_test
 
 import (
-	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -36,30 +34,12 @@ func closeVolume(t *testing.T, name string) {
 	}
 }
 
-// perMountOptions returns the options the kernel holds for the mount at
-// mountPoint: field 6 of its /proc/self/mountinfo line.
-func perMountOptions(t *testing.T, mountPoint string) []string {
-	t.Helper()
-	data, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 6 && fields[4] == mountPoint {
-			return strings.Split(fields[5], ",")
-		}
-	}
-	t.Fatalf("%s is not in /proc/self/mountinfo", mountPoint)
-	return nil
-}
-
 // TestCLI_MountOptionsTheKernelHolds: `luks2 mount` mounts nosuid and nodev,
 // and each --allow flag drops only its own option.
 func TestCLI_MountOptionsTheKernelHolds(t *testing.T) {
 	const passphrase = "cli-mount-options"
 	loopDev, _ := blankLoop(t)
-	if err := formatForTest(loopDev, passphrase); err != nil {
+	if err := harness.FormatFast(loopDev, passphrase); err != nil {
 		t.Fatalf("format: %v", err)
 	}
 
@@ -110,7 +90,7 @@ func TestCLI_MountOptionsTheKernelHolds(t *testing.T) {
 				t.Fatalf("luks2 mount %v: %v\n%s", tc.flags, err, stderr)
 			}
 
-			options := perMountOptions(t, mountPoint)
+			options := harness.PerMountOptions(t, mountPoint)
 			if got := slices.Contains(options, "nosuid"); got != tc.nosuid {
 				t.Errorf("nosuid = %v, want %v; the kernel holds %q", got, tc.nosuid, options)
 			}

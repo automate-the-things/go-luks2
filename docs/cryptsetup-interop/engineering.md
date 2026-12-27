@@ -1,6 +1,6 @@
 # cryptsetup interop — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against ffd751c and cryptsetup 2.7.5
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 7e6cc9b1 and cryptsetup 2.7.5
 > Conflicts with this document are defects. Fix them here first.
 
 ## The interop matrix
@@ -28,7 +28,7 @@ Each row is done by one tool and checked by the other; the tests are in
 | Keyslot area cipher other than the default (`--keyslot-cipher`; `FormatParams.KeyslotCipher`) | ✓ | ✓ | `TestGoLUKS2KeyslotCipherOpensInCryptsetup`, `TestCryptsetupKeyslotCipherOpensInGoLUKS2` |
 | Header copy choice: with one copy torn, both tools use the valid one | ✓ | ✓ | `TestHeaderCopyChoiceMatchesCryptsetup` |
 | Reencryption: a finished rotation (`(*Volume).Reencrypt`) opens in cryptsetup | ✓ | – | `TestInteropOurRotationOpensInCryptsetup` |
-| Reencryption resumed by the other tool (`(*Volume).ResumeReencrypt`; `cryptsetup reencrypt --resume-only`), after `--init-only`, a killed run or a canceled rotation | ✓ | ✓ | `TestInteropCryptsetupResumesOurs`, `TestInteropResumeCryptsetupInitOnly`, `TestInteropResumeInterruptedCryptsetup` |
+| Reencryption resumed by the other tool (`(*Volume).ResumeReencrypt`; `cryptsetup reencrypt --resume-only`), after `--init-only`, a killed run or a canceled rotation | ✓ | ✓ | `TestInteropCryptsetupResumesOurs`, `TestInteropWeOpenWhatCryptsetupFinished` (this library opens and reads the volume after cryptsetup finished this library's canceled rotation), `TestInteropResumeCryptsetupInitOnly`, `TestInteropResumeInterruptedCryptsetup` |
 | 32 keyslots: the other tool's full header opens; neither tool adds a 33rd (`ErrNoSpace` here) | ✓ | ✓ | `TestCompatOurMaximumKeyslotsOpenInCryptsetup`, `TestCompatCryptsetupsMaximumKeyslotsAndCostsAreNotRefused` |
 | `--integrity` with an `integrity.key_size` that matches the integrity type (LUKS2 1.1.4; written by hand, cryptsetup 2.7.5 cannot): kept byte for byte by cryptsetup's rewrite; one that does not match is refused with `ErrUnsupported` | ✓ | ✓ | `TestCompatIntegrityKeySizeSurvivesBothTools`; the mismatch: `internal/integrity` `TestFromSegmentRefusals` |
 | Detached header (`--header`): read, keyslots managed | – | ✓ | `TestCompatMatrix/detached_header*`, `pkg/luks2` `TestDetachedHeaderKeyslotsAreManageable` |
@@ -76,6 +76,7 @@ Refused with a typed error and nothing written:
 | LUKS1 (convert it with `cryptsetup convert --type luks2`) | `ErrNotLUKS2` from `(*Volume).Header` | `pkg/luks2` `TestVolumeHeaderOnALUKS1VersionFailsWithErrNotLUKS2` |
 | Keyslot ciphers other than AES XTS/CBC | `ErrUnsupported` | `pkg/luks2` `TestParseKeyslotAreaEncryption` |
 | An integrity segment of a type other than `hmac(sha256)` or `hmac(sha512)` with `aes-xts-plain64`, or `aead` with `aes-gcm-random` (`crc32c`, `hmac(sha1)`, `cmac(aes)`, ...; `internal/integrity/integrity.go` table) | `Volume.Unlock`: `ErrUnsupported`, before any KDF runs; in FIPS 140-3 mode `aead` is `ErrFIPSNotApproved` | `pkg/luks2` `TestVolumeUnlockRefusesAnIntegritySegment` |
+| A header whose digests multiply the key derivation of one unlock past the most a cryptsetup header can ask for (32 digests over 32 keyslots, written by hand) | `Volume.Unlock`: `ErrInvalidHeader`. cryptsetup 2.7.5 refuses it as not a valid LUKS device | `TestCompatAmplifiedDigestsAreRefusedByBothTools` |
 
 ## Metadata lock
 
@@ -87,7 +88,7 @@ setuid child in the disk group):
 | State | cryptsetup 2.7.5 | go-luks2 |
 |---|---|---|
 | Missing, creatable | creates it 0700, proceeds | same |
-| Missing, not creatable (read-only `/run`) | every command, `isLuks` and `luksDump` included: exit 5, "Failed to acquire read lock" | every operation, `Header` and `Unlock` included: `ErrMetadataLockUnavailable`, header unchanged |
+| Missing, not creatable (read-only `/run`) | every command, `isLuks` and `luksDump` included: exit 5, "Failed to acquire read lock" (`isLuks` silently) | every operation, `Header` and `Unlock` included: `ErrMetadataLockUnavailable`, header unchanged |
 | A symlink | exit 5, "Locking aborted" | every operation: `ErrMetadataLockUnavailable`, nothing created through it |
 | Root's 0700, caller uid 1000 | every command: exit 5 (`isLuks` silently) | every operation, `Header` and `Unlock` included: `ErrMetadataLockUnavailable` wrapping `EACCES` |
 | 0770 group `disk`, caller uid 1000 | works | works |
@@ -114,12 +115,12 @@ The errors this matrix exercises are each feature's own
 `ErrUnsupportedRequirement`, `ErrNotLUKS2`, `ErrUnsupported`:
 [header/architecture.md](../header/architecture.md)).
 This folder does not define new error types; it is where their
-cryptsetup-interop behaviour is measured and asserted.
+cryptsetup-interop behavior is measured and asserted.
 
 ## Test strategy
 
 **Unit** (`make test-unit`): the detached-header keyslot test (needs the
-cryptsetup binary) and the `pkg/luks2` tests under
+cryptsetup binary), `TestFromSegmentRefusals` and the `pkg/luks2` tests under
 [Not opened here](#not-opened-here). **Integration**
 (`make integration-test`, build tag `integration`, run in the devcontainer's
 integration image as a compose service with `test/tools/docker-run`'s
@@ -137,7 +138,7 @@ compatibility policy; it is in
 [volumes/engineering.md](../volumes/engineering.md#the-integration-container).
 
 `compatmatrix`, `fipsimport`, `headercopies`, `keyslotparams`, `luks114`,
-`reencrypt`, `sha1af` and `zeropassfailure` live in
+`reencrypt`, `reencrypt_finish`, `sha1af` and `zeropassfailure` live in
 `test/integration/interop/`; `zeropassfailure` drives no cryptsetup. `lockcompat` and `lockwait` stay in `pkg/luks2`
 as `lockcompat_integration_test.go`/`lockwait_integration_test.go`, under
 `//go:build integration`, because each overrides a `volumeSys` seam

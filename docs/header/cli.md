@@ -1,6 +1,6 @@
 # Header — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ```
@@ -65,7 +65,9 @@ when the primary is intact and its sequence ID is not lower than the
 secondary's, since that would roll the volume back: a passphrase removed since
 may open it again. The refusal prints `Pass --force to roll back anyway.` on
 stderr. `--force` restores anyway; it still asks for `YES` unless
-`--batch-mode` or `--yes` is given. Keep a backup:
+`--batch-mode` or `--yes` is given. A block device that is mounted, mapped or
+held open exclusively is refused with exit status 5: close the volume first.
+Keep a backup:
 
 ```bash
 sudo cryptsetup luksHeaderBackup /dev/sdb1 --header-backup-file /root/sdb1.header

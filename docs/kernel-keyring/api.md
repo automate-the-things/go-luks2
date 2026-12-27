@@ -1,6 +1,6 @@
 # Kernel keyring — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. go-luks2 is an embedded Go
@@ -13,8 +13,8 @@ library; it has no REST, gRPC, QUIC, MCP or Unix-socket transport.
 | Match a failure | `errors.Is` against `dmcrypt.ErrKeyring`, `ErrKeyringUnavailable`, `ErrKeyringBlocked`, `ErrKeyringUnsupported`, `ErrKeyringQuotaExhausted`, `ErrKeyringFailed`, `ErrKeyringEntryExists`, `ErrKeyringKeyNotReleased` |
 
 The import path is `github.com/jeremyhahn/go-luks2/pkg/dmcrypt`. The keyring
-is also exercised, with no separate call, by `dmcrypt.Activate`; its errors
-are the same values.
+is also exercised, with no separate call, by `dmcrypt.Activate` and by
+`Volume.Format` on an authenticated volume; their errors are the same values.
 
 ```go
 if err := dmcrypt.CheckKeyring(ctx); err != nil {

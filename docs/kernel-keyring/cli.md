@@ -1,6 +1,6 @@
 # Kernel keyring — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 No verb of its own: the keyring is exercised by `luks2 open`, and by

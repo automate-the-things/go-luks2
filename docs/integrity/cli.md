@@ -1,6 +1,6 @@
 # Integrity — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 One flag on `luks2 create`. `open` and `close` need no flag: they read the
@@ -42,5 +42,5 @@ sudo luks2 close data              # removes data, then data_dif
 hmac-sha256` or `hmac-sha512`, or, outside FIPS mode, with `--cipher
 aes-gcm-random --integrity aead`. A combination outside those, a dm-integrity
 journal, or `aead` in FIPS mode is refused before any key is derived
-(exit 1). A dm-integrity superblock whose tag or block size does not match
-the header exits 4 (`ErrInvalidHeader`).
+(exit 1). A dm-integrity superblock that is damaged, or whose tag or block
+size does not match the header, exits 4 (`ErrInvalidHeader`).

@@ -1,6 +1,6 @@
 # go-luks2 specification
 
-> **Status: NORMATIVE** · Owner: Software Department · Last verified: 2026-12-27 against 0d118cf3
+> **Status: NORMATIVE** · Owner: Software Department · Last verified: 2026-12-27 against 0d118cf
 > Conflicts with this document are defects. Fix them here first.
 
 A feature listed in SPEC.md, in any status, is never deleted: not its docs,
@@ -12,7 +12,7 @@ SPEC.md.
 go-luks2 is a pure Go library and command-line tool for LUKS2 disk encryption:
 it formats, unlocks and manages volumes in process, without the cryptsetup
 binary, and interoperates with cryptsetup both ways. A Layer 0 library, it is
-consumed by go-xkms and, through go-quicbaas's re-export, go-trusted-platform;
+imported directly by go-xkms, go-xkey, go-blockstore and go-trusted-platform;
 it embeds one portfolio project, go-enclave, for locked-memory key custody.
 
 ## Boundaries
@@ -79,7 +79,7 @@ Status is one of shipped, in progress, planned or future.
 | online-key-rotation | in progress | Replace the key of an open, mounted volume in place and bind every keyslot to the new key. A run resumes after a crash with no data loss, in either tool, because the reencryption state is cryptsetup's. The same operation changes the cipher or integrity mode, so retiring an algorithm is a rotation. On main it rotates an inactive volume only, from the library only, and can change the cipher but not the integrity mode. Acceptance: while its filesystem stays mounted, a volume is re-encrypted in place under a new key and, when the caller asks, a new cipher or integrity mode; after a crash part-way, go-luks2 or cryptsetup resumes the run and no data is lost; and at the end every keyslot opens the volume with the new key. Row issue #598. | [key rotation of an inactive volume](volumes/architecture.md#key-rotation) |
 | public-surface-stability | in progress | List every public surface with its version: each `pkg/` package's exported API (semantic versioning), the `luks2` verbs, flags and output, and header token types. All may change until the platform's version 1 freeze; after it, a major version takes additive changes only, and CI tests the upgrade. A name deprecated after the freeze keeps working until the next major version and through at least two minor releases after the one that deprecates it. `make api-diff`, the interop matrix and golden release headers guard the surfaces. Acceptance: from the platform's version 1 freeze, every exported `pkg/` API, every `luks2` verb, flag and output, and every token type go-luks2 writes is listed with its version; CI fails when one is removed or changed incompatibly within a major version, when cryptsetup interop breaks, or when a volume from the previous release cannot be opened and upgraded; and the release notes state a deprecation period before any removal. Row issue #599. | [docs/public-surface-stability/](public-surface-stability/) |
 | keyslot-parameters | shipped | The keyslot-area cipher and key size and the FIPS-migration digest are header format parameters, written and read as cryptsetup does (defaults `aes-xts-plain64`/512 and PBKDF2-SHA-256). Acceptance: a volume cryptsetup formats with `--keyslot-cipher aes-cbc-essiv:sha256` opens here, and one go-luks2 formats with a non-default keyslot cipher opens in cryptsetup. Row issue #606. | [docs/keyslot-parameters/](keyslot-parameters/) |
-| sbom | in progress | Every release publishes a signed CycloneDX JSON SBOM for each artifact it ships, attached to the GitHub release. Every PR checks the license of each resolved dependency against `docs/licence-allowlist`, and a license off the list fails the PR. The list is MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC and file-level MPL-2.0, plus owner-approved exceptions with a reason. On main: the license check, no SBOM yet. Acceptance: every GitHub release carries a CycloneDX JSON SBOM with a signature that verifies for each artifact it ships, and a pull request fails CI when a resolved dependency has a licence that is neither listed in `docs/licence-allowlist` nor covered by an approved exception there. Row issue #633. | [docs/sbom/](sbom/) |
+| sbom | in progress | Every release publishes a signed CycloneDX JSON SBOM for each artifact it ships, attached to the GitHub release. Every PR checks the licence of each resolved dependency against `docs/licence-allowlist` (MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, file-level MPL-2.0, and owner-approved exceptions with a reason); a licence off the list fails the PR. Acceptance: every GitHub release carries a CycloneDX JSON SBOM with a signature that verifies for each artifact it ships, and a pull request fails CI when a resolved dependency has a licence that is neither listed in `docs/licence-allowlist` nor covered by an approved exception there. On main: the licence check; no release carries an SBOM yet. Row issue #633. | [docs/sbom/](sbom/) |
 | docs-match-main | in progress | The SPEC statuses, every `docs/<feature>/` folder, the README, the API and SDK reference and the operator guides describe what main does today. Acceptance: the SPEC statuses, every `docs/<feature>/` folder, the README, the API and SDK reference and the operator guides have each been checked against main and state what its code does. Row issue #652. | none |
 | maintenance | in progress | Dependency updates and CI-configuration changes land as pull requests from `row/564-maintenance`, never from a branch outside a row. They include Dependabot and manual updates, template adoptions and workflow fixes. The row stays open, has no dev-complete milestone and never gates a release. Row issue #564. | none |
 
@@ -121,7 +121,7 @@ Dev complete:
   go-luks2's side: the API, named here, and its tests. Today that is go-xkms's
   `luks` feature row, the direct consumer, and go-trusted-platform's `luks`
   release criterion "a real backend on go-luks2; FIPS activation restrictions
-  hold", met through go-xkms. go-luks2 ships each part in
+  hold", whose backend imports go-luks2 directly. go-luks2 ships each part in
   `pkg/luks2` unless named otherwise: add a passphrase (`Volume.AddKeyslot`);
   bind FIDO2 or the TPM by enrolling a credential provider (`Volume.Enroll`,
   `Volume.UnlockWithProvider`, with `keyprovider.NewFIDO2`, or

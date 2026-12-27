@@ -1,6 +1,6 @@
 # Loop devices — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 Turning a regular file into a block device and back. dm-crypt activates a
@@ -107,7 +107,9 @@ loop device, re-open the volume on the device's path, unlock it, activate
 the key over through the [kernel keyring](../kernel-keyring/)), then make the
 filesystem ([filesystems](../filesystems/)). On success the device stays
 attached for the open volume. On a failure after the attach, the device
-`Attach` returned is detached again.
+`Attach` returned is detached again, unless the filesystem could not be made
+and `luks-auto` could not be closed: the device then stays attached under the
+mapping.
 
 `open` does not attach. Given an image file it refuses with `not a block
 device: <path>`; the operator attaches one first (`losetup -f --show <file>`) and

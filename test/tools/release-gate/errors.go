@@ -19,7 +19,7 @@ type UsageError struct {
 }
 
 func (e *UsageError) Error() string {
-	return "usage: release-gate -sha <commit> -main-ref <ref> -status-context <context> -check-name <name>: " + e.Problem
+	return "usage: release-gate -sha <commit> -main-ref <ref> -status-context <context> -workflow <file> -job-name <name> [-timeout <duration>] [-poll <duration>]: " + e.Problem
 }
 
 // NotOnMainError reports a tag whose commit main never received. Both release

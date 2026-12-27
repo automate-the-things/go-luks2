@@ -120,7 +120,7 @@ func AcquireCryptsetupLock(ctx context.Context, dir string, rdev uint64, mode Lo
 		return nil, err
 	}
 
-	backoff := lockBackoffMin
+	backoff := LockBackoffMin
 	for attempt := 1; ; attempt++ {
 		f, err := openLockFile(dirFile, name)
 		if err != nil {
@@ -160,7 +160,7 @@ func AcquireCryptsetupLock(ctx context.Context, dir string, rdev uint64, mode Lo
 		if err := ctx.Err(); err != nil {
 			return fail(&errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "waiting to lock " + path, Err: err})
 		}
-		backoff = min(backoff*2, lockBackoffMax)
+		backoff = min(backoff*2, LockBackoffMax)
 	}
 }
 

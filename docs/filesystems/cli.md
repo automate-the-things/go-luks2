@@ -1,6 +1,6 @@
 # Filesystems — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 The `luks2` CLI reaches `pkg/filesystem` from four verbs. The verbs are
@@ -19,15 +19,20 @@ with the filesystem package. Code: `internal/cli/create.go`,
 
 | Flag | Type | Default | Effect |
 |---|---|---|---|
-| `--type`, `-t` | string | detected | Filesystem type passed to `mount(2)`. Without it, the type is what `blkid -p` finds on `/dev/mapper/<name>`; nothing found, more than one signature or a non-filesystem is refused with exit 1. Both spellings naming different types is a usage error. |
-| `--allow-suid` | bool | off | Drop `nosuid`: honour setuid and setgid bits. |
+| `--type`, `-t` | string | detected | Filesystem type passed to `mount(2)`. Without it, the type is what `blkid -p` finds on `/dev/mapper/<name>`; nothing found, more than one signature or a non-filesystem is refused with exit 1. An empty value, or both spellings naming different types, is a usage error (exit 1). |
+| `--allow-suid` | bool | off | Drop `nosuid`: honor setuid and setgid bits. |
 | `--allow-dev` | bool | off | Drop `nodev`: interpret device nodes. |
+
+`mount` and `unmount` resolve a relative mountpoint against the working
+directory. They do not follow symlinks when they look it up in `/proc/mounts`,
+which lists the real path: give the real path, not a symlink to it.
 
 ```bash
 sudo luks2 create /srv/data.luks 1G xfs
 sudo luks2 mount luks-auto /mnt/data
 sudo luks2 mount -t ext4 --allow-dev myvolume /mnt/other
 sudo luks2 unmount /mnt/data
+sudo luks2 close luks-auto
 ```
 
 A block-device `create` formats LUKS2 only and makes no filesystem; run

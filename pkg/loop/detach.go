@@ -19,8 +19,9 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
-// DetachState says what became of a detach request. Both values mean the
-// kernel accepted it; they differ in whether the release has happened yet.
+// DetachState says what became of a detach request the kernel accepted: whether
+// the release has happened yet. It has a meaning only when the error returned
+// with it is nil; a failed detach also returns the zero value, [Released].
 type DetachState int
 
 const (

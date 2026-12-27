@@ -1,6 +1,6 @@
 # Volumes — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against ffd751c
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 The volume lifecycle: creating a LUKS2 container, unlocking it to a
@@ -269,9 +269,10 @@ the library has to protect it itself.
 - Not enclaved, on purpose: encrypted keyslot material (it is on disk in that
   form), and salts and digests (cleartext header fields).
 - Plain bytes that reach the library from outside, before any enclave exists:
-  the CLI's terminal prompt and `--key-file` input, `keyprovider.WithStdin`
+  the CLI's terminal prompt, `keyprovider.WithStdin`
   (non-secret helper input only), and the `[]byte` credential id
-  `keyprovider.NewFIDO2Credential` returns (not secret).
+  `keyprovider.NewFIDO2Credential` returns (not secret). The CLI reads
+  `--key-file` and piped input one byte at a time into locked memory.
 - Raw bytes that cannot be avoided inside the library: the PBKDF2 password
   (`pbkdf2.Key` takes a `string`, and copies it again inside the Go
   Cryptographic Module), Argon2 input (copied into BLAKE2b state that is never

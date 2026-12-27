@@ -1,6 +1,6 @@
 # Keyslots — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 Prerequisites: an existing LUKS2 volume ([volumes/user.md](../volumes/user.md)).
@@ -24,6 +24,7 @@ compromised one to remove it:
 sudo luks2 killslot --key-file current.key /dev/sdb1 3
 ```
 
+Close the volume first: a block device that is mounted or mapped is refused.
 If you cannot name a slot number, list them first with `luks2 keyslots`.
 
 ## Rotate a passphrase without changing its slot
@@ -48,6 +49,7 @@ correctly before trusting it for unattended unlock.
 | `addkey`, `changekey`, `removekey` or `killslot` fails with `master key verification failed` (exit 2) | The existing passphrase is wrong; for `changekey` and `removekey` it must be the one in the named slot | Check it with `testkey`; use `killslot` to remove a slot with another slot's passphrase |
 | `removekey`/`killslot` fails with `removal would leave no keyslot that can open the volume` | It is the last keyslot that can open the volume | Add another keyslot or recovery key first |
 | `changekey`, `removekey` or `killslot` fails with `keyslot area overlaps a keyslot that can still open the volume` | The slot's area overlaps another keyslot that still holds a key, or a data segment, or lies outside the keyslots area | Leave the slot; inspect the header with `luks2 header show` |
+| `removekey` or `killslot` fails with `the device is in use` (exit 5) | The volume is mounted, mapped or held open exclusively | Unmount and close it, then run the command again |
 | `addkey` or `changekey` fails with `no space` | All 32 keyslots are used, or the keyslots area has no room for another keyslot or for the copy `changekey` writes | Remove an unused keyslot first |
 | `addkey --keyslot-cipher` is refused in FIPS 140-3 mode | FIPS mode takes only AES-XTS keyslot areas at 256 or 512 bits | Use `aes-xts-plain64` with `--keyslot-key-size 256` or `512` |
 | A credential from `cryptsetup luksAddKey --unbound` cannot authorize anything | Unbound keyslots are never tried by unlock and do not count toward the last-keyslot guard | Use a bound keyslot's credential instead |
