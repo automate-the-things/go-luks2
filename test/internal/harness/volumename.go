@@ -27,8 +27,8 @@ import (
 //
 //	<base>-<scope>-<run id>
 //
-//	scope   identifies the CONTAINER. Shared by the three test binaries that
-//	        run inside one container, and different for every container, which
+//	scope   identifies the CONTAINER. Shared by every test binary that runs
+//	        inside one container, and different for every container, which
 //	        is what lets the entrypoint guard recognize this invocation's own
 //	        mappings without knowing anything about the binaries.
 //	run id  identifies the PROCESS, and is the same id the ledger records, so
@@ -41,7 +41,7 @@ import (
 // ErrVolumeName is returned when a run-scoped name cannot be built.
 var ErrVolumeName = errors.New("harness: cannot build a run-scoped volume name")
 
-// VolumeNameError reports which term was missing or unusable.
+// VolumeNameError reports which term was empty. It matches ErrVolumeName.
 type VolumeNameError struct {
 	Base  string
 	Scope string
@@ -56,7 +56,8 @@ func (e *VolumeNameError) Error() string {
 
 func (e *VolumeNameError) Unwrap() error { return ErrVolumeName }
 
-// SanitizeNameTerm keeps a term inside what device-mapper accepts.
+// SanitizeNameTerm keeps a term inside the characters device-mapper accepts. It
+// does not limit the length.
 //
 // Anything outside [A-Za-z0-9-] becomes '-'. The callers' inputs -- a hostname
 // and "<pid>-<base36 nanos>" -- are already safe, but this does not depend on
@@ -93,6 +94,10 @@ var hostname = os.Hostname
 // concurrent runs. Names stay unique anyway because the run id term is
 // per-process; only the entrypoint guard's notion of "mine" widens, and that
 // guard runs in the container.
+//
+// A hostname that cannot be read is an error that matches ErrVolumeName. An
+// empty hostname is not an error here: the scope is then empty, and VolumeName
+// refuses it.
 func NewScope() (string, error) {
 	host, err := hostname()
 	if err != nil {
