@@ -87,8 +87,10 @@ func (e *KeyInputError) Unwrap() error { return e.Err }
 // go-enclave's protected pages, and a process that could dump them must not
 // read a credential (docs/volumes/architecture.md#key-custody).
 type HardeningError struct {
-	// Err is go-enclave's HardenProcess error: a *ProcessHardeningError or
-	// *CoreDumpLimitError, or ErrProcessHardeningUnsupported.
+	// Err is go-enclave's HardenProcess error: a *ProcessHardeningError,
+	// whose cause is a *CoreDumpLimitError when the core-dump limit was the
+	// step that failed, or ErrProcessHardeningUnsupported. It is an *Error
+	// when HardenProcess succeeded but reported a protection not in effect.
 	Err error
 }
 
@@ -101,8 +103,9 @@ func (e *HardeningError) Unwrap() error { return e.Err }
 // ConfirmationError reports that a destructive operation's confirmation was
 // refused or could not be read.
 type ConfirmationError struct {
-	// Err is ErrNotConfirmed for an answer other than YES, or the read
-	// failure -- io.ErrUnexpectedEOF for no answer at all.
+	// Err matches ErrNotConfirmed under errors.Is for an answer other than
+	// YES. Otherwise it is the read failure -- io.ErrUnexpectedEOF for no
+	// answer at all.
 	Err error
 }
 
