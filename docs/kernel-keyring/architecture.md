@@ -1,6 +1,6 @@
 # Kernel keyring — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 How a LUKS2 volume key gets from locked memory into dm-crypt without ever
@@ -60,8 +60,8 @@ there next.
 - **A `user` key instead of `logon`.** Rejected: any possessor of a `user`
   key can read the payload back. A `logon` key is write-only from user space.
 - **The dm UUID as the key description.** Rejected: the description sits inside
-  one space-delimited token of the table, and the UUID is built from a header
-  field and a caller-chosen name whose character set this library does not
+  one space-delimited token of the table, and the UUID is built from the
+  mapping name and a header field whose character set this library does not
   control. Hashing makes the description 64 hex characters whatever the input,
   by construction rather than by validation, and stays deterministic, which the
   pre-add collision check depends on.
@@ -95,7 +95,7 @@ activation will succeed: the quota can fill in between.
 | Path | Role |
 |---|---|
 | `internal/keyring` | Owns the sentinels, `Classify`, `Remedy`, the `logon` key add, the verified release, the description digest and the discarded-thread runner. A leaf package. |
-| `pkg/dmcrypt` | Re-exports the sentinels by value, owns the public `KeyringError`, and exposes `CheckKeyring`. Calls `internal/keyring` from `Activate`. |
+| `pkg/dmcrypt` | Re-exports the sentinels by value, owns the public `KeyringError`, and exposes `CheckKeyring`. Calls `internal/keyring` from `Activate`, and from the data-area pass that `Volume.Format` runs for an authenticated volume. |
 | `pkg/luks2` | Cannot import `internal/keyring`. `Unlock` derives and verifies the key and never touches the keyring. |
 
 The sentinels live in `internal/keyring`, the package that raises them.
