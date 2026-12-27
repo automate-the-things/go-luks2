@@ -12,7 +12,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
-// ReadPastCache fails closed off Linux (A.3): there is no portable O_DIRECT,
+// ReadPastCache fails closed off Linux: there is no portable O_DIRECT,
 // so what is on the medium can never be confirmed here.
 func ReadPastCache(ctx context.Context, op, path string, off int64, n int, openFile OpenFunc) ([]byte, error) {
 	return nil, &errs.Error{Kind: ErrUnsupported, Detail: path}
