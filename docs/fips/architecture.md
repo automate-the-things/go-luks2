@@ -1,6 +1,6 @@
 # FIPS 140-3 — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 go-luks2 runs under the Go Cryptographic Module in FIPS 140-3 mode. "FIPS
@@ -68,17 +68,18 @@ in play, and they differ by what they judge:
   policy on one volume without touching the others. The preflight of an
   explicit KDF in `Format`, `AddKeyslot`, `ChangeKeyslot`, `Enroll` and
   `AddRecoveryKey`, before the device lock is taken, reads it, and so do every
-  keyslot derivation, the digest check of an unlock and the area cipher on
-  that volume.
-- **Checks with no volume, and the screening of what is already on disk**,
-  use the process mode. The public `KDFParams.Validate()` and
+  keyslot derivation, the screen of a keyslot before an unlock derives from it,
+  the digest check of an unlock, the digest checks and data cipher of a
+  rotation, and the area cipher on that volume.
+- **Checks with no volume, and the checks that plan around what is already on
+  disk**, use the process mode. The public `KDFParams.Validate()` and
   `FormatParams.Validate()` read `fips.Probe` directly; they, and the
   Argon2 cost check of `AddKeyslot`, `ChangeKeyslot` and `Enroll` when no KDF
   type is named (`callerArgon2Options`), are the only checks of
-  caller-supplied KDF parameters that do. The screening of keyslots and
-  digests already on disk, and the digest derivations it makes (the scan's
-  cost budget, the digest a new keyslot joins, verification of a supplied volume key, `MigrateToFIPS`'s digest
-  walk), and digest calibration also read `fips.Probe` directly
+  caller-supplied KDF parameters that do. The unlock scan's cost budget, the
+  check that a removal leaves a usable keyslot, the choice of the digest a new
+  keyslot joins, verification of a supplied volume key, `MigrateToFIPS`'s
+  digest walk, and digest calibration also read `fips.Probe` directly
   (`pkg/luks2/kdfbudget.go`, `keyslotscreen.go`, `keyslot.go`, `unlock.go`,
   `fipsmigrate.go`, `format.go`, `kdf.go`).
 
