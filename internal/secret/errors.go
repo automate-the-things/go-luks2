@@ -19,8 +19,9 @@ import (
 // memory -- never key content and never a key length, which is a fact about
 // the volume the error path has no reason to publish. Its cause is
 // go-enclave's: it matches enclave.ErrLockedMemoryUnavailable when the kernel
-// refused the lock, enclave.ErrBudgetExhausted when the allocator did, and
-// enclave.ErrEnclaveDestroyed for a use after release.
+// refused the lock, enclave.ErrBudgetExhausted when the allocator did,
+// enclave.ErrEnclaveDestroyed for a use after release, and
+// enclave.ErrEmptyEnclave when there was nothing to hold.
 //
 // # Why this is fatal and never a degradation
 //
@@ -42,8 +43,8 @@ import (
 //
 // The locked memory one operation needs is dominated by the anti-forensic
 // stripes, key_size * stripes bytes, held alongside their decrypted
-// counterpart. For a plain container this library wrote that is 256 KiB each,
-// about 512 KiB per operation in flight. That is the DEFAULT GEOMETRY, not the
+// counterpart. For a plain container this library wrote that is 256,000 bytes
+// each, about 500 KiB per operation in flight. That is the DEFAULT GEOMETRY, not the
 // requirement: a keyslot is opened only when its key_size is an AES data key
 // or a supported dm-integrity combination (validateKeyslotVolumeKeySize in
 // pkg/luks2), at most 128 bytes (a 64-byte XTS key and a 64-byte
