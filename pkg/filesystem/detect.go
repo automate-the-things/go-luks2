@@ -8,6 +8,7 @@ package filesystem
 
 import (
 	"context"
+	"iter"
 	"strings"
 
 	"github.com/jeremyhahn/go-luks2/internal/errs"
@@ -60,11 +61,7 @@ func probeFilesystem(ctx context.Context, run commandRunner, devicePath string) 
 	}
 
 	var fsType, usage string
-	for line := range strings.SplitSeq(string(output), "\n") {
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
+	for key, value := range exportFields(output) {
 		switch key {
 		case "TYPE":
 			fsType = value
@@ -81,6 +78,19 @@ func probeFilesystem(ctx context.Context, run commandRunner, devicePath string) 
 			Detail: devicePath + " holds " + fsType + " (usage " + usageOrUnknown(usage) + "), which is not a mountable filesystem"}
 	}
 	return Type(fsType), nil
+}
+
+// exportFields yields the KEY=value lines of `blkid -o export` output in
+// order, skipping any line without "=".
+func exportFields(output []byte) iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		for line := range strings.SplitSeq(string(output), "\n") {
+			key, value, ok := strings.Cut(line, "=")
+			if ok && !yield(key, value) {
+				return
+			}
+		}
+	}
 }
 
 // usageOrUnknown spells an absent USAGE field for an error message.

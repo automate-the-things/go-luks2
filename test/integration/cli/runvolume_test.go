@@ -19,14 +19,5 @@ var runSuite *harness.Suite
 // runVolume returns a device-mapper name unique to this container and process (harness.VolumeName), failing the test rather than falling back.
 func runVolume(t *testing.T, base string) string {
 	t.Helper()
-
-	if runSuite == nil {
-		t.Fatalf("runVolume(%q): TestMain did not register the suite, so this name would be "+
-			"host-global and could collide with a concurrent run.", base)
-	}
-	name, err := runSuite.VolumeName(base)
-	if err != nil {
-		t.Fatalf("runVolume(%q): %v", base, err)
-	}
-	return name
+	return runSuite.RunVolume(t, base)
 }

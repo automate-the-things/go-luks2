@@ -11,8 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 
@@ -25,7 +23,7 @@ import (
 // Mount and MakeFilesystem resolve a mapping name through dmcrypt.Lookup before forwarding to pkg/filesystem.
 
 func TestMountUnmount(t *testing.T) {
-	requireRoot(t)
+	harness.RequireRoot(t)
 
 	tmpfile, err := os.CreateTemp("", "luks-mount-*.img")
 	if err != nil {
@@ -52,11 +50,11 @@ func TestMountUnmount(t *testing.T) {
 	}
 	defer harness.DetachLoopDevice(loopDev)
 
-	defer releaseVolume(t, volumeName)
+	defer harness.CloseVolume(t, volumeName)
 	if err := Unlock(loopDev, passphrase, volumeName); err != nil {
 		t.Fatalf("Unlock failed: %v", err)
 	}
-	defer releaseVolume(t, volumeName)
+	defer harness.CloseVolume(t, volumeName)
 
 	if err := harness.MakeFilesystem(volumeName, "ext4", "test-label"); err != nil {
 		t.Fatalf("Failed to create filesystem: %v", err)
@@ -94,7 +92,7 @@ func TestMountUnmount(t *testing.T) {
 }
 
 func TestMountErrors(t *testing.T) {
-	requireRoot(t)
+	harness.RequireRoot(t)
 
 	dir := t.TempDir()
 	existing := filepath.Join(dir, "target")
@@ -136,7 +134,7 @@ func TestMountErrors(t *testing.T) {
 }
 
 func TestMountDetectsTheFilesystemOnTheDevice(t *testing.T) {
-	requireRoot(t)
+	harness.RequireRoot(t)
 
 	volumePath := filepath.Join(t.TempDir(), "detect.img")
 	if err := os.WriteFile(volumePath, nil, 0o600); err != nil {
@@ -156,7 +154,7 @@ func TestMountDetectsTheFilesystemOnTheDevice(t *testing.T) {
 	defer harness.DetachLoopDevice(loopDev)
 
 	volumeName := runVolume(t, "mount-detect")
-	defer releaseVolume(t, volumeName)
+	defer harness.CloseVolume(t, volumeName)
 	if err := Unlock(loopDev, passphrase, volumeName); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
@@ -187,67 +185,14 @@ func TestMountDetectsTheFilesystemOnTheDevice(t *testing.T) {
 		}
 	}()
 
-	if fsType := mountedType(t, mountPoint); fsType != "xfs" {
+	if fsType := harness.MountedType(t, mountPoint); fsType != "xfs" {
 		t.Fatalf("%s is mounted as %q, want xfs", mountPoint, fsType)
 	}
 }
 
-func unescapeMountField(field string) string {
-	if !strings.Contains(field, "\\") {
-		return field
-	}
-	var out strings.Builder
-	out.Grow(len(field))
-	for i := 0; i < len(field); {
-		if field[i] == '\\' && i+3 < len(field) {
-			if value, err := strconv.ParseUint(field[i+1:i+4], 8, 8); err == nil {
-				out.WriteByte(byte(value))
-				i += 4
-				continue
-			}
-		}
-		out.WriteByte(field[i])
-		i++
-	}
-	return out.String()
-}
-
-func mountedType(t *testing.T, mountPoint string) string {
-	t.Helper()
-	data, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		pre, post, ok := strings.Cut(line, " - ")
-		fields, after := strings.Fields(pre), strings.Fields(post)
-		if ok && len(fields) >= 5 && len(after) >= 1 && unescapeMountField(fields[4]) == mountPoint {
-			return after[0]
-		}
-	}
-	return ""
-}
-
-// mountOptions returns the per-mount options of mountPoint: field 6 of its /proc/self/mountinfo line.
-func mountOptions(t *testing.T, mountPoint string) []string {
-	t.Helper()
-	data, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 6 && unescapeMountField(fields[4]) == mountPoint {
-			return strings.Split(fields[5], ",")
-		}
-	}
-	t.Fatalf("%s is not in /proc/self/mountinfo", mountPoint)
-	return nil
-}
-
 // TestMountReadOnly: MS_RDONLY reaches the kernel, which then refuses a write.
 func TestMountReadOnly(t *testing.T) {
-	requireRoot(t)
+	harness.RequireRoot(t)
 
 	volumePath := filepath.Join(t.TempDir(), "readonly.img")
 	if err := os.WriteFile(volumePath, nil, 0o600); err != nil {
@@ -271,14 +216,14 @@ func TestMountReadOnly(t *testing.T) {
 	}()
 
 	volumeName := runVolume(t, "mount-readonly")
-	defer releaseVolume(t, volumeName)
+	defer harness.CloseVolume(t, volumeName)
 	if err := Unlock(loopDev, passphrase, volumeName); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
 	if err := harness.MakeFilesystem(volumeName, "ext4", ""); err != nil {
 		t.Fatalf("MakeFilesystem: %v", err)
 	}
-	source, err := GetMappedDevicePath(volumeName)
+	source, err := harness.MappingPath(volumeName)
 	if err != nil {
 		t.Fatalf("GetMappedDevicePath: %v", err)
 	}
@@ -298,7 +243,7 @@ func TestMountReadOnly(t *testing.T) {
 		}
 	}()
 
-	if options := mountOptions(t, mountPoint); !slices.Contains(options, "ro") {
+	if options := harness.PerMountOptions(t, mountPoint); !slices.Contains(options, "ro") {
 		t.Errorf("the kernel holds options %q for a read-only mount, want ro", options)
 	}
 	if err := os.WriteFile(filepath.Join(mountPoint, "file"), nil, 0o600); !errors.Is(err, syscall.EROFS) {
@@ -308,7 +253,7 @@ func TestMountReadOnly(t *testing.T) {
 
 // TestIsMappingMountedSeesAMountedMapping: IsMappingMounted resolves the mapping itself.
 func TestIsMappingMountedSeesAMountedMapping(t *testing.T) {
-	requireRoot(t)
+	harness.RequireRoot(t)
 
 	tmpfile, err := os.CreateTemp("", "luks-mapping-mounted-*.img")
 	if err != nil {
@@ -332,7 +277,7 @@ func TestIsMappingMountedSeesAMountedMapping(t *testing.T) {
 	defer harness.DetachLoopDevice(loopDev)
 
 	name := runVolume(t, "mapping-mounted")
-	defer releaseVolume(t, name)
+	defer harness.CloseVolume(t, name)
 	if err := Unlock(loopDev, passphrase, name); err != nil {
 		t.Fatalf("Unlock failed: %v", err)
 	}

@@ -234,7 +234,7 @@ func EncodeMetadataIgnoringRequirements(hdr *BinaryHeader, metadata *Metadata) (
 
 	// config.json_size must equal the JSON area actually written.
 	if metadata.Config != nil {
-		metadata.Config.JSONSize = formatSize(int64(jsonSize))
+		metadata.Config.JSONSize = FormatSize(int64(jsonSize))
 	}
 
 	// Marshal JSON metadata.
@@ -256,7 +256,7 @@ func EncodeMetadataIgnoringRequirements(hdr *BinaryHeader, metadata *Metadata) (
 	return jsonData, area, nil
 }
 
-// marshalCanonicalJSON encodes the LUKS2 metadata exactly as it goes on disk:
+// MarshalCanonicalJSON encodes the LUKS2 metadata exactly as it goes on disk:
 // COMPACT, with no HTML escaping and no trailing newline. See unknownfields.go
 // for why each of those three is a correctness property.
 func MarshalCanonicalJSON(v any) ([]byte, error) {
@@ -427,7 +427,7 @@ func HeaderAreaSizeForWrite(hdr *BinaryHeader) (int, error) {
 		area = size
 	}
 
-	if area < HeaderMinSize || area > HeaderMaxSize || !isPowerOf2(area) {
+	if area < HeaderMinSize || area > HeaderMaxSize || !IsPowerOf2(area) {
 		return 0, &errs.Error{
 			Kind: errs.ErrInvalidHeader,
 			Detail: fmt.Sprintf("header area size %d is not a power of two in %d..%d",
@@ -708,19 +708,7 @@ func sortDroppedEntries(entries []DroppedEntry) {
 		if c := cmppkg.Compare(a.Kind, b.Kind); c != 0 {
 			return c
 		}
-		na, errA := strconv.Atoi(a.ID)
-		nb, errB := strconv.Atoi(b.ID)
-		switch {
-		case errA == nil && errB == nil:
-			if c := cmppkg.Compare(na, nb); c != 0 {
-				return c
-			}
-		case errA == nil:
-			return -1
-		case errB == nil:
-			return 1
-		}
-		return cmppkg.Compare(a.ID, b.ID)
+		return compareIDs(a.ID, b.ID)
 	})
 }
 
@@ -768,22 +756,19 @@ func VolumeKeyBits(metadata *Metadata, segmentID string) int {
 	return 0
 }
 
-// formatSize formats an int64 size as a string. Private copy of pkg/luks2's
-// helper of the same name; see ToKDFParams's sibling comment in keyslot.go.
-func formatSize(size int64) string {
+// FormatSize formats an int64 size as a string.
+func FormatSize(size int64) string {
 	return strconv.FormatInt(size, 10)
 }
 
-// isPowerOf2 checks if a number is a power of 2. Private copy of pkg/luks2's
-// helper of the same name.
-func isPowerOf2(n int) bool {
+// IsPowerOf2 checks if a number is a power of 2.
+func IsPowerOf2(n int) bool {
 	return n > 0 && (n&(n-1)) == 0
 }
 
 // SafeUint64ToInt64 converts uint64 to int64 safely, returning an error on
-// overflow. Private copy of pkg/luks2/security.go's helper of the same name:
-// both packages need it and header must not import luks2 to reach the one
-// luks2 already has.
+// overflow. The helper of the same name in pkg/luks2/security.go fails with
+// ErrInvalidArgument instead.
 func SafeUint64ToInt64(v uint64) (int64, error) {
 	if v > math.MaxInt64 {
 		return 0, errOverflow

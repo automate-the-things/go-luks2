@@ -585,18 +585,9 @@ func digestFIPSApproved(digest *header.Digest) bool {
 	return ok
 }
 
-// dataSegmentIDs returns every segment id the header declares, sorted. A
-// volume's data is reachable only through a key some digest binds to each of
-// them.
+// dataSegmentIDs is header.DataSegmentIDs.
 func dataSegmentIDs(metadata *header.Metadata) []string {
-	ids := make([]string, 0, len(metadata.Segments))
-	for id, segment := range metadata.Segments {
-		if segment != nil {
-			ids = append(ids, id)
-		}
-	}
-	slices.Sort(ids)
-	return ids
+	return header.DataSegmentIDs(metadata)
 }
 
 // keyslotDeclaredForAllSegments reports whether keyslot id's digests together name every data segment.

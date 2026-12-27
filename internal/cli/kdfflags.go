@@ -62,15 +62,23 @@ func declareKDFFlags(f *flags) *kdfFlags {
 	}
 }
 
-// resolve validates the options and returns their KDFParams and an operator label, before any device or passphrase is touched.
-func (f *kdfFlags) resolve() (luks2.KDFParams, string, error) {
-	for _, opt := range []struct {
-		name  string
-		value *string
-	}{
+// kdfOption is one KDF option: its flag name and the text it was given.
+type kdfOption struct {
+	name  string
+	value *string
+}
+
+// options lists every KDF option declareKDFFlags declares.
+func (f *kdfFlags) options() []kdfOption {
+	return []kdfOption{
 		{"pbkdf", f.pbkdf}, {"hash", f.hash}, {"iter-time", f.iterTime},
 		{"pbkdf-force-iterations", f.forceIterations}, {"pbkdf-memory", f.memory}, {"pbkdf-parallel", f.parallel},
-	} {
+	}
+}
+
+// resolve validates the options and returns their KDFParams and an operator label, before any device or passphrase is touched.
+func (f *kdfFlags) resolve() (luks2.KDFParams, string, error) {
+	for _, opt := range f.options() {
 		if f.given(opt.name) && *opt.value == "" {
 			return luks2.KDFParams{}, "", f.usage("--%s requires a value", opt.name)
 		}
@@ -198,14 +206,7 @@ func hashFromName(name string) (crypto.Hash, error) {
 
 // resolveOptional is resolve, but returns a zero KDFParams when no KDF option was given.
 func (f *kdfFlags) resolveOptional() (luks2.KDFParams, error) {
-	any := false
-	for _, name := range []string{"pbkdf", "hash", "iter-time", "pbkdf-force-iterations", "pbkdf-memory", "pbkdf-parallel"} {
-		if f.given(name) {
-			any = true
-			break
-		}
-	}
-	if !any {
+	if !slices.ContainsFunc(f.options(), func(opt kdfOption) bool { return f.given(opt.name) }) {
 		return luks2.KDFParams{}, nil
 	}
 	p, _, err := f.resolve()

@@ -7,10 +7,9 @@ package commands
 import "testing"
 
 // TestRequiredArgCount covers both branches RequiredArgCount's loop can take:
-// an argument marked Required, and one that is not. Every entry in Commands
-// today has every argument Required (see commands.go's doc comment), so the
-// table alone never exercises the "not required" branch; this constructs the
-// mixed case directly rather than waiting for the table to grow one.
+// an argument marked Required, and one that is not. In Commands only create has
+// optional arguments (its trailing size and filesystem), so the cases here are
+// built directly and do not depend on what the table holds.
 func TestRequiredArgCount(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -38,10 +37,9 @@ func TestRequiredArgCount(t *testing.T) {
 	}
 }
 
-// TestCommandsTableRequiredArgsAreLeading guards the invariant the parity
-// runner relies on: Commands lists only required positional arguments today
-// (commands.go's doc comment), so RequiredArgCount must equal len(Args) for
-// every entry the table currently carries.
+// TestCommandsTableRequiredArgsAreLeading checks the order the parity runner
+// relies on: in every entry of Commands the required arguments come first and
+// the optional ones, such as create's size and filesystem, follow them.
 func TestCommandsTableRequiredArgsAreLeading(t *testing.T) {
 	for _, c := range Commands {
 		seenOptional := false

@@ -28,7 +28,7 @@ const (
 
 	// DigestIterationTargetMs and DigestCalibrationKeyLen are the budget and
 	// probe key length digest calibration (createDigest) runs
-	// CalibrateWithTimer at.
+	// CalibratePBKDF2 at.
 	DigestIterationTargetMs = 100
 	DigestCalibrationKeyLen = 64
 )
@@ -66,8 +66,8 @@ func (d Deriver) Calibrate(ctx context.Context, hashAlgo string, keySize, target
 }
 
 // CalibrateWithTimer is Calibrate with the probe timer given explicitly, for
-// the digest-calibration caller which measures at a different key length and
-// budget, and for tests that model the timing instead of running it.
+// tests that model the timing instead of running it. Digest calibration does
+// not come through here: it calls CalibratePBKDF2.
 func (d Deriver) CalibrateWithTimer(ctx context.Context, hashAlgo string, keySize, targetMs int, timer Timer) (int, error) {
 	hashFunc, err := PBKDF2HashFunc(d.FIPS, hashAlgo)
 	if err != nil {

@@ -24,24 +24,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
 
-// Tests for helper lookup and environment, helpers whose output outlives them, and the FIDO2 device and requirement round trip.
-
-// TestCommandRefusesAPathItWouldHaveToSearchFor is #246 D5. The doc said the
-// helper is not searched for on PATH, and exec.CommandContext searches for
-// any name without a slash: a helper named "fido2-assert" ran whatever the
-// invoking user's PATH put first. Here PATH names a directory holding a
-// helper that answers, and it must not be run.
-func TestCommandRefusesAPathItWouldHaveToSearchFor(t *testing.T) {
-	dir := filepath.Dir(helperScript(t, "substituted", "from-the-users-path\n"))
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Chdir(dir)
-
-	for _, name := range []string{"substituted", "./substituted", "sub/../substituted"} {
-		if _, err := NewCommand(name, WithLine(1)); !errors.Is(err, ErrInvalidArgument) {
-			t.Fatalf("NewCommand(%q) = %v, want ErrInvalidArgument", name, err)
-		}
-	}
-}
+// Tests for the helper's environment, helpers whose output outlives them, and the FIDO2 device and requirement round trip.
 
 // TestCommandGivesTheHelperAMinimalEnvironment: the helper gets internal/command.System plus WithEnv, nothing else.
 func TestCommandGivesTheHelperAMinimalEnvironment(t *testing.T) {

@@ -6,7 +6,12 @@ package header
 
 import "errors"
 
-// Sentinels raised only by this package, re-exported by value from pkg/luks2.
+// Sentinels raised only by this package. pkg/luks2 re-exports
+// ErrUnsupportedRequirement, ErrPrimaryHeaderCurrent and
+// ErrUnsupportedLUKSVersion (as ErrNotLUKS2) by value. It maps
+// ErrMetadataTooLarge to its ErrNoSpace and ErrUnsupportedHeaderChecksum to
+// its ErrUnsupported. ErrAmbiguousJSONMember and ErrMetadataJSON are not
+// re-exported.
 var (
 	// ErrUnsupportedRequirement indicates the container declares a mandatory
 	// requirement this package does not implement, so it must not be

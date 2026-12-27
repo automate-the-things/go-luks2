@@ -252,6 +252,22 @@ func (k *Keyslot) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// EVERY MarshalJSON IN THIS FILE ENCODES THROUGH MarshalCanonicalJSON, NOT json.Marshal.
+//
+// encoding/json HTML-escapes <, > and & by default; json-c, which is what
+// cryptsetup writes the header with, emits them literally. The header's encoder
+// turns that off (MarshalCanonicalJSON, codec.go), but a type implementing
+// Marshaler is encoded by the bytes it RETURNS: the outer encoder compacts them
+// into the output and, with escaping off, neither adds escapes nor removes ones
+// already there. So a json.Marshal inside one of these methods reintroduces the
+// exact escapes the canonical encoder exists to avoid, and does it on the
+// members most likely to carry those characters -- a foreign token's strings and
+// the names of members this package does not model.
+//
+// Measured before the fix: a fido2-rp of `a<b>c&d` round-tripped as
+// `a\u003cb\u003ec\u0026d`, which is a different byte sequence for the same
+// string and breaks byte-for-byte conformance and the header digest with it.
+
 // MarshalJSON encodes a keyslot together with the members it carried in.
 //
 // The receiver is a VALUE so that it is in the method set reached wherever a
@@ -263,21 +279,6 @@ func (k *Keyslot) UnmarshalJSON(data []byte) error {
 // decided where the keyslot is BUILT, in createMetadata; a serializer that
 // silently dropped a value the caller set would be deciding it twice, in the
 // one place a caller cannot see.
-// EVERY MarshalJSON BELOW ENCODES THROUGH marshalCanonicalJSON, NOT json.Marshal.
-//
-// encoding/json HTML-escapes <, > and & by default; json-c, which is what
-// cryptsetup writes the header with, emits them literally. The header's encoder
-// turns that off (marshalCanonicalJSON, codec.go), but a type implementing
-// Marshaler is encoded by the bytes it RETURNS: the outer encoder compacts them
-// into the output and, with escaping off, neither adds escapes nor removes ones
-// already there. So a json.Marshal inside one of these methods reintroduces the
-// exact escapes the canonical encoder exists to avoid, and does it on the
-// members most likely to carry those characters -- a foreign token's strings and
-// the names of members this package does not model.
-//
-// Measured before the fix: a fido2-rp of `a<b>c&d` round-tripped as
-// `a<b>c&d`, which is a different byte sequence for the same
-// string and breaks byte-for-byte conformance and the header digest with it.
 func (k Keyslot) MarshalJSON() ([]byte, error) {
 	type alias Keyslot
 	typed, err := MarshalCanonicalJSON(alias(k))

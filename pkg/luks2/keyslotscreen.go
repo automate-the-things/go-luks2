@@ -245,7 +245,7 @@ func keyslotKeysIntegritySegments(id string, digests map[string]*header.Digest, 
 
 // digestCovers reports whether a digest attests the named keyslot.
 func digestCovers(digest *header.Digest, keyslotID string) bool {
-	return digest != nil && slices.Contains(digest.Keyslots, keyslotID)
+	return header.DigestCovers(digest, keyslotID)
 }
 
 // screenDigest makes every check verifyMasterKey makes before deriving and returns what the derivation needs; the caller must clearBytes expected on every path.
