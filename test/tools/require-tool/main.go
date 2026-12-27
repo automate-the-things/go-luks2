@@ -64,7 +64,7 @@ import (
 const manifestPath = "/etc/ci-runner-tools.txt"
 
 // githubServer is the one server on which a missing tool is installed rather
-// than refused.
+// than refused. test/tools/release-gate declares the same server.
 const githubServer = "https://github.com"
 
 // pinFile is the pin file the Makefile and the devcontainer image read,
@@ -277,7 +277,8 @@ func sameVersion(got, pin string) bool {
 }
 
 // indent prefixes every line of s with two spaces, for quoting a tool's output
-// inside an error.
+// inside an error. The result ends in a newline, because the manifest is printed
+// as it is; the indent of test/tools/consumercheck adds none.
 func indent(s string) string {
 	var b bytes.Buffer
 	for _, line := range strings.SplitAfter(s, "\n") {

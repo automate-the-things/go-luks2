@@ -257,10 +257,18 @@ func TestOpenLedgerRefusesALedgerPathItCannotOpen(t *testing.T) {
 // directory listing, and a ledger removed between the listing and the call is
 // an error, not an empty or unlocked ledger.
 func TestTryLockAndReadLedgerReportAMissingLedger(t *testing.T) {
-	missing := filepath.Join(stateDir(t), "gone"+ledgerSuffix)
-	if locked, _, err := TryLock(missing); locked || !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("TryLock = %v, %v; want not locked and ErrNotExist", locked, err)
+	dir := stateDir(t)
+	sd, err := openTrustedStateDir(dir)
+	if err != nil {
+		t.Fatalf("opening the state directory: %v", err)
 	}
+	defer func() { _ = sd.Close() }()
+
+	name := "gone" + ledgerSuffix
+	if locked, _, err := tryLockIn(sd, name); locked || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("tryLockIn = %v, %v; want not locked and ErrNotExist", locked, err)
+	}
+	missing := filepath.Join(dir, name)
 	if entries, err := ReadLedger(missing); entries != nil || !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("ReadLedger = %v, %v; want ErrNotExist", entries, err)
 	}

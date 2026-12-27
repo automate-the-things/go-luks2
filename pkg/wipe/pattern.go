@@ -8,6 +8,12 @@
 // every pass has landed.
 package wipe
 
+import (
+	"fmt"
+
+	"github.com/jeremyhahn/go-luks2/internal/errs"
+)
+
 // Pattern is the data written by one wipe pass.
 type Pattern uint8
 
@@ -33,5 +39,15 @@ func (p Pattern) String() string {
 		return "random"
 	default:
 		return "unknown"
+	}
+}
+
+// validate refuses a Pattern this package does not know.
+func (p Pattern) validate() error {
+	switch p {
+	case Zeros, Ones, Random:
+		return nil
+	default:
+		return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: fmt.Sprintf("unknown wipe pattern %d", p)}
 	}
 }
