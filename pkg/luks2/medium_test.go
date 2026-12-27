@@ -17,9 +17,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"golang.org/x/sys/unix"
 )
+
+// testBlockSize is the unit the direct-read cases are laid out in: a multiple
+// of every logical block size they meet.
+const testBlockSize = 4096
 
 // diskDir returns a directory on a filesystem with a medium behind its page
 // cache: the test's temp dir if it is one, else this package's own directory
@@ -29,9 +34,9 @@ func diskDir(t *testing.T) string {
 	t.Helper()
 
 	for _, candidate := range []string{t.TempDir(), "."} {
-		memory, err := cacheIsTheStorage(candidate)
+		memory, err := device.CacheIsTheStorage(candidate)
 		if err != nil {
-			t.Fatalf("cacheIsTheStorage(%s): %v", candidate, err)
+			t.Fatalf("device.CacheIsTheStorage(%s): %v", candidate, err)
 		}
 		if memory {
 			continue
@@ -68,7 +73,7 @@ func memoryDir(t *testing.T) string {
 			t.Errorf("removing %s: %v", dir, err)
 		}
 	})
-	memory, err := cacheIsTheStorage(dir)
+	memory, err := device.CacheIsTheStorage(dir)
 	if err != nil || !memory {
 		t.Fatalf("/dev/shm is not a memory filesystem here (%v, %v); the fallback cannot be exercised", memory, err)
 	}
@@ -96,11 +101,11 @@ func patternFile(t *testing.T, dir string, n int) (string, []byte) {
 func TestReadDirectAtReadsTheBytes(t *testing.T) {
 	for name, dir := range map[string]func(*testing.T) string{"disk": diskDir, "memory": memoryDir} {
 		t.Run(name, func(t *testing.T) {
-			path, data := patternFile(t, dir(t), 3*directIOAlign+100)
+			path, data := patternFile(t, dir(t), 3*testBlockSize+100)
 			for _, c := range []struct {
 				off int64
 				n   int
-			}{{0, directIOAlign}, {0, len(data)}, {0, len(data) + 5000}, {directIOAlign, 100}, {513, 2 * directIOAlign}, {int64(len(data)) + 10, 10}} {
+			}{{0, testBlockSize}, {0, len(data)}, {0, len(data) + 5000}, {testBlockSize, 100}, {513, 2 * testBlockSize}, {int64(len(data)) + 10, 10}} {
 				got, err := readDirectAt(context.Background(), path, c.off, c.n, os.OpenFile)
 				if err != nil {
 					t.Fatalf("readDirectAt(%d, %d): %v", c.off, c.n, err)
@@ -128,33 +133,19 @@ func TestReadDirectAtWhereODirectIsRefused(t *testing.T) {
 		return os.OpenFile(name, flag, perm)
 	}
 
-	disk, _ := patternFile(t, diskDir(t), directIOAlign)
-	if _, err := readDirectAt(context.Background(), disk, 0, directIOAlign, openFile); !errors.Is(err, ErrUnsupported) {
+	disk, _ := patternFile(t, diskDir(t), testBlockSize)
+	if _, err := readDirectAt(context.Background(), disk, 0, testBlockSize, openFile); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("on a disk filesystem: got %v, want ErrUnsupported", err)
 	}
 
-	memory, data := patternFile(t, memoryDir(t), directIOAlign)
+	memory, data := patternFile(t, memoryDir(t), testBlockSize)
 	got, err := readDirectAt(context.Background(), memory, 100, 200, openFile)
 	if err != nil || !bytes.Equal(got, data[100:300]) {
 		t.Fatalf("on a memory filesystem: got %d bytes, %v; want the file's bytes", len(got), err)
 	}
 
-	if _, err := readDirectAt(context.Background(), filepath.Join(t.TempDir(), "absent.img"), 0, directIOAlign, openFile); err == nil {
+	if _, err := readDirectAt(context.Background(), filepath.Join(t.TempDir(), "absent.img"), 0, testBlockSize, openFile); err == nil {
 		t.Fatal("readDirectAt of a missing device reported success")
-	}
-}
-
-// TestCacheIsTheStorage: memory filesystems yes, disk no, a missing path is an
-// error.
-func TestCacheIsTheStorage(t *testing.T) {
-	if memory, err := cacheIsTheStorage(diskDir(t)); err != nil || memory {
-		t.Fatalf("disk dir: %v, %v", memory, err)
-	}
-	if memory, err := cacheIsTheStorage(memoryDir(t)); err != nil || !memory {
-		t.Fatalf("/dev/shm: %v, %v", memory, err)
-	}
-	if _, err := cacheIsTheStorage(filepath.Join(t.TempDir(), "absent")); err == nil {
-		t.Fatal("a missing path reported a filesystem")
 	}
 }
 
@@ -458,7 +449,7 @@ func TestRequireCacheMatchesMedium(t *testing.T) {
 	})
 
 	t.Run("a primary whose size is not a header size is left to the reader", func(t *testing.T) {
-		plain, _ := patternFile(t, diskDir(t), 4*directIOAlign)
+		plain, _ := patternFile(t, diskDir(t), 4*testBlockSize)
 		if err := requireCacheMatchesMedium(plain, testVolumeSys()); err != nil {
 			t.Fatalf("got %v", err)
 		}
@@ -505,33 +496,5 @@ func TestMigrateToFIPSNeverReadsTheDataSegmentToCompare(t *testing.T) {
 	}
 	if furthest == 0 || furthest > 2*(32<<10) {
 		t.Fatalf("the comparison read up to byte %d; want it confined to the two 32 KiB header copies", furthest)
-	}
-}
-
-// TestIsMemoryFilesystemMagic: tmpfs and ramfs, and nothing else -- including
-// RAMFS_MAGIC, whose high bit is set, so it survives the int32 Statfs_t.Type
-// of the 32-bit targets as the same 32 bits.
-func TestIsMemoryFilesystemMagic(t *testing.T) {
-	// The ramfs magic as the int32 f_type field of the 32-bit targets holds
-	// it: a variable, as that field is, not a constant the compiler folds.
-	var ramfsAsInt32 int32 = -2054924042
-	for _, tc := range []struct {
-		name  string
-		magic uint32
-		want  bool
-	}{
-		{"tmpfs", uint32(unix.TMPFS_MAGIC), true},
-		{"ramfs", uint32(unix.RAMFS_MAGIC), true},
-		{"ramfs through an int32 field", uint32(ramfsAsInt32), true}, // #nosec G115 -- the conversion under test
-		{"ext4", uint32(unix.EXT4_SUPER_MAGIC), false},
-		{"xfs", uint32(unix.XFS_SUPER_MAGIC), false},
-		{"overlayfs", uint32(unix.OVERLAYFS_SUPER_MAGIC), false},
-		{"zero", 0, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isMemoryFilesystemMagic(tc.magic); got != tc.want {
-				t.Fatalf("isMemoryFilesystemMagic(%#x) = %v, want %v", tc.magic, got, tc.want)
-			}
-		})
 	}
 }

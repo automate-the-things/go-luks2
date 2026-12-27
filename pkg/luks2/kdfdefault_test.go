@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/kdf"
 )
 
 // The default KDF is PBKDF2-SHA512 in FIPS 140-3 mode and Argon2id otherwise; resolveKDFTypeFor is tested for both modes.
@@ -493,7 +494,7 @@ func TestAddRecoveryKeyPassesTheIterTimeThrough(t *testing.T) {
 	}
 	defer rk.Destroy()
 
-	if _, err := v.AddRecoveryKey(ctx, key, rk, KeyslotParams{KDF: KDFParams{Type: KDFPBKDF2, IterTime: (maxPBKDF2IterTimeMs + 1) * time.Millisecond}}); err == nil {
+	if _, err := v.AddRecoveryKey(ctx, key, rk, KeyslotParams{KDF: KDFParams{Type: KDFPBKDF2, IterTime: (kdf.MaxPBKDF2IterTimeMs + 1) * time.Millisecond}}); err == nil {
 		t.Fatal("AddRecoveryKey accepted a PBKDF2 budget above the maximum; the field did not reach AddKeyslot")
 	}
 	if !bytes.Equal(before, readAreaBytes(t, path, 0, goldenPrefixBytes)) {

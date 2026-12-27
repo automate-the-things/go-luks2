@@ -196,23 +196,9 @@ func validateMetadataSize(size int) error {
 	return nil
 }
 
-// ConstantTimeEqual compares two byte slices in constant time
-// checkOverflow checks if a*b would overflow
-func checkOverflow(a, b int) error {
-	if a > 0 && b > 0 && a > math.MaxInt/b {
-		return ErrInvalidArgument
-	}
-	return nil
-}
-
 // openDevice opens a device through sys.openFile (internal/device.Open), classifying failures such as ErrPermissionDenied.
 func openDevice(op, path string, flag int, sys volumeSys) (*os.File, error) {
 	return device.Open(context.Background(), op, path, flag, sys.openFile)
-}
-
-// classifyDeviceOpen types an open failure (internal/device.ClassifyOpen) and returns anything else unchanged.
-func classifyDeviceOpen(op string, err error) error {
-	return device.ClassifyOpen(op, err)
 }
 
 // deviceLock wraps internal/device's Pinned/Locked pair: the node flock, then cryptsetup's lock for a block device.
@@ -220,10 +206,10 @@ type deviceLock struct {
 	locked *device.Locked
 }
 
-// DefaultLockWait is what acquireDeviceLock spends before giving up. It is a
-// BOUND, not a target: an uncontended lock is taken on the first attempt and
-// costs nothing, and the budget is consumed only when another holder has the
-// device.
+// DefaultLockWait is how long a Volume waits for a device lock before giving
+// up, unless WithLockWait says otherwise (volumeSys.lockWait). It is a BOUND,
+// not a target: an uncontended lock is taken on the first attempt and costs
+// nothing, and the budget is consumed only when another holder has the device.
 //
 // 30s is chosen against the thing actually being waited for. The longest lock
 // hold in this library is a format, whose cost is dominated by the KDF -- and
@@ -273,15 +259,6 @@ func (l *deviceLock) Release() error {
 	}
 	_ = l.locked.Unlock()
 	return l.locked.File().Close()
-}
-
-// OpenFileSecure opens a file with proper permissions
-// safeUint64ToInt64 converts uint64 to int64 safely, returning error on overflow
-func safeUint64ToInt64(v uint64) (int64, error) {
-	if v > math.MaxInt64 {
-		return 0, ErrInvalidArgument
-	}
-	return int64(v), nil
 }
 
 // safeUint64ToInt converts uint64 to int safely, returning error on overflow
