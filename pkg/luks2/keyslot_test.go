@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/areacipher"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/kdf"
 )
 
 func TestFindAvailableKeyslot(t *testing.T) {
@@ -1264,8 +1265,12 @@ func TestZeroStillMeansUseTheDefault(t *testing.T) {
 
 // argon2Derivations is every function that converts a signed KDF cost to uint32 and calls x/crypto/argon2; the tests below are tables over it.
 var argon2Derivations = map[string]func([]byte, []byte, *header.KDF, int) ([]byte, error){
-	"deriveArgon2i":  deriveArgon2i,
-	"deriveArgon2id": deriveArgon2id,
+	"DeriveArgon2i": func(passphrase, salt []byte, k *header.KDF, keySize int) ([]byte, error) {
+		return kdf.DeriveArgon2i(passphrase, salt, toKDFParams(k), keySize)
+	},
+	"DeriveArgon2id": func(passphrase, salt []byte, k *header.KDF, keySize int) ([]byte, error) {
+		return kdf.DeriveArgon2id(passphrase, salt, toKDFParams(k), keySize)
+	},
 }
 
 // aboveUint32 returns a value above MaxUint32 and true where an int can hold one, false on 32-bit.

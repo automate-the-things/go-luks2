@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/kdf"
 
 	"golang.org/x/sys/unix"
 )
@@ -182,7 +183,7 @@ func TestBenchmarkPBKDF2MeetsRecommendedMinimum(t *testing.T) {
 				t.Fatalf("BenchmarkPBKDF2(%q, %d, %d): %v", tt.hashAlgo, tt.keySize, pbkdf2ReferenceTargetMs, err)
 			}
 
-			want := pbkdf2RecommendedIterations[tt.hashAlgo]
+			want := kdf.PBKDF2RecommendedIterations[tt.hashAlgo]
 			t.Logf("%s at %dms: %d iterations (recommended minimum %d)", tt.hashAlgo, pbkdf2ReferenceTargetMs, iterations, want)
 
 			if iterations < want {
@@ -207,7 +208,7 @@ func TestBenchmarkPBKDF2RejectsUnusableTarget(t *testing.T) {
 	}{
 		{"zero", 0},
 		{"negative", -1},
-		{"past the supported range", maxPBKDF2IterTimeMs + 1},
+		{"past the supported range", kdf.MaxPBKDF2IterTimeMs + 1},
 	}
 
 	for _, tt := range tests {
@@ -246,7 +247,7 @@ func TestCalibratePBKDF2FailsClosedWhenUnmeasurable(t *testing.T) {
 	}
 
 	rate := &knownRate{perIteration: time.Microsecond}
-	iterations, err := calibratePBKDF2(hashFunc, "sha256", 32, 2000, time.Hour, pbkdf2ProbeStart, rate.time)
+	iterations, err := calibratePBKDF2(hashFunc, "sha256", 32, 2000, time.Hour, kdf.ProbeStart, rate.time)
 	if err == nil {
 		t.Fatalf("an immeasurable calibration returned %d iterations and no error", iterations)
 	}
@@ -264,12 +265,12 @@ func TestCalibratePBKDF2FailsClosedWhenUnmeasurable(t *testing.T) {
 	if !errors.As(err, &calErr) {
 		t.Fatalf("got error %v, want a *KDFCalibrationError", err)
 	}
-	if calErr.Probe != pbkdf2ProbeStart {
-		t.Fatalf("error reports probe %d, want the %d that was run", calErr.Probe, pbkdf2ProbeStart)
+	if calErr.Probe != kdf.ProbeStart {
+		t.Fatalf("error reports probe %d, want the %d that was run", calErr.Probe, kdf.ProbeStart)
 	}
 	// The probe did run, and its measurement is what could not be used: the
 	// error carries exactly what was measured.
-	if want := pbkdf2ProbeStart * time.Microsecond; calErr.Elapsed != want {
+	if want := kdf.ProbeStart * time.Microsecond; calErr.Elapsed != want {
 		t.Fatalf("error reports elapsed %v, want the probe's measured %v", calErr.Elapsed, want)
 	}
 }
@@ -284,7 +285,7 @@ func TestCalibratePBKDF2StopsDoublingAtTheCeiling(t *testing.T) {
 	// A ceiling of 4000 admits probes of 1000, 2000 and 4000 and then refuses:
 	// 4000 is not <= 4000/2. The largest probe RUN is the ceiling itself, never
 	// a doubling past it.
-	const ceiling = 4 * pbkdf2ProbeStart
+	const ceiling = 4 * kdf.ProbeStart
 
 	rate := &knownRate{perIteration: time.Microsecond}
 	_, err = calibratePBKDF2(hashFunc, "sha256", 32, 2000, time.Hour, ceiling, rate.time)
@@ -293,14 +294,14 @@ func TestCalibratePBKDF2StopsDoublingAtTheCeiling(t *testing.T) {
 		t.Fatalf("got error %v, want a *KDFCalibrationError", err)
 	}
 
-	// This also pins the doubling: a fixed probe would report pbkdf2ProbeStart.
-	if calErr.Probe == pbkdf2ProbeStart {
-		t.Fatalf("the probe never grew past its starting size of %d; the calibration is not scaling the probe to the machine", pbkdf2ProbeStart)
+	// This also pins the doubling: a fixed probe would report kdf.ProbeStart.
+	if calErr.Probe == kdf.ProbeStart {
+		t.Fatalf("the probe never grew past its starting size of %d; the calibration is not scaling the probe to the machine", kdf.ProbeStart)
 	}
 	if calErr.Probe != ceiling {
 		t.Fatalf("largest probe run was %d, want the ceiling %d", calErr.Probe, ceiling)
 	}
-	if want := []int{pbkdf2ProbeStart, 2 * pbkdf2ProbeStart, 4 * pbkdf2ProbeStart}; !slices.Equal(rate.probes, want) {
+	if want := []int{kdf.ProbeStart, 2 * kdf.ProbeStart, 4 * kdf.ProbeStart}; !slices.Equal(rate.probes, want) {
 		t.Fatalf("probes run: %v, want %v -- doubling, and stopping at the ceiling", rate.probes, want)
 	}
 }
@@ -386,7 +387,7 @@ func TestScalePBKDF2IterationsClamps(t *testing.T) {
 			// ceiling: the floor is applied first and the ceiling second.
 			name:     "the ceiling wins over a floor that exceeds it",
 			hashAlgo: "sha1", probe: 1000, elapsed: time.Second,
-			targetMs: maxPBKDF2IterTimeMs, want: header.MaxKDFIterations,
+			targetMs: kdf.MaxPBKDF2IterTimeMs, want: header.MaxKDFIterations,
 		},
 		{
 			name:     "a measurement between the two is used as measured",
@@ -397,9 +398,9 @@ func TestScalePBKDF2IterationsClamps(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := scalePBKDF2Iterations(tt.hashAlgo, tt.probe, tt.elapsed, tt.targetMs)
+			got := kdf.ScalePBKDF2Iterations(tt.hashAlgo, tt.probe, tt.elapsed, tt.targetMs)
 			if got != tt.want {
-				t.Fatalf("scalePBKDF2Iterations(%q, %d, %v, %d) = %d, want %d",
+				t.Fatalf("kdf.ScalePBKDF2Iterations(%q, %d, %v, %d) = %d, want %d",
 					tt.hashAlgo, tt.probe, tt.elapsed, tt.targetMs, got, tt.want)
 			}
 			if got < minPBKDF2Iterations {
@@ -413,27 +414,27 @@ func TestScalePBKDF2IterationsClamps(t *testing.T) {
 func TestCreateKDFPBKDF2CalibratesTheKeyslot(t *testing.T) {
 	defer parallel(t)()
 
-	kdf, err := createKDFStrictAtProductionFloor(formatOptionsForTest{KDFType: kdfTypePBKDF2SHA256}, 32)
+	created, err := createKDFStrictAtProductionFloor(formatOptionsForTest{KDFType: kdfTypePBKDF2SHA256}, 32)
 	if err != nil {
 		t.Fatalf("CreateKDF: %v", err)
 	}
-	if kdf.Iterations == nil {
+	if created.Iterations == nil {
 		t.Fatal("CreateKDF produced a pbkdf2 KDF with no iteration count")
 	}
 
 	// createPBKDF2KDF defaults an unset PBKDFIterTime to the reference budget,
 	// so the recommended minimum for sha256 applies in full.
-	want := pbkdf2RecommendedIterations["sha256"]
-	t.Logf("default pbkdf2-sha256 keyslot: %d iterations", *kdf.Iterations)
+	want := kdf.PBKDF2RecommendedIterations["sha256"]
+	t.Logf("default pbkdf2-sha256 keyslot: %d iterations", *created.Iterations)
 
-	if *kdf.Iterations < want {
+	if *created.Iterations < want {
 		t.Fatalf("default keyslot got %d iterations, want at least the recommended %d -- the count written to the header is not calibrated",
-			*kdf.Iterations, want)
+			*created.Iterations, want)
 	}
 
 	// A count outside the read-back bounds would produce a keyslot this package
 	// refuses to open, which is the other way a wrong count breaks a volume.
-	if err := header.ValidateKDFCost(kdf); err != nil {
+	if err := header.ValidateKDFCost(created); err != nil {
 		t.Fatalf("the KDF CreateKDF produced does not pass its own read-back validation: %v", err)
 	}
 }
@@ -462,7 +463,7 @@ func TestAddKeyFormatOptionsPropagatesTheIterTime(t *testing.T) {
 		{"unset stays unset so the default applies", &addKeyOptionsForTest{KDFType: kdfTypePBKDF2}, 0},
 		{"a usable budget is carried", &addKeyOptionsForTest{KDFType: kdfTypePBKDF2, PBKDFIterTime: 500}, 500},
 		{"a negative budget is carried, not dropped", &addKeyOptionsForTest{KDFType: kdfTypePBKDF2, PBKDFIterTime: -1}, -1},
-		{"an out-of-range budget is carried, not dropped", &addKeyOptionsForTest{KDFType: kdfTypePBKDF2, PBKDFIterTime: maxPBKDF2IterTimeMs + 1}, maxPBKDF2IterTimeMs + 1},
+		{"an out-of-range budget is carried, not dropped", &addKeyOptionsForTest{KDFType: kdfTypePBKDF2, PBKDFIterTime: kdf.MaxPBKDF2IterTimeMs + 1}, kdf.MaxPBKDF2IterTimeMs + 1},
 	}
 
 	for _, tt := range tests {

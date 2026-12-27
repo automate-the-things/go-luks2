@@ -143,14 +143,6 @@ func keySize256Volume(t *testing.T) string {
 	})
 }
 
-func TestClassifyDeviceOpenReportsABusyDeviceAsInUse(t *testing.T) {
-	cause := &fs.PathError{Op: "open", Path: "/dev/sdb1", Err: syscall.EBUSY}
-	err := classifyDeviceOpen("format the device", cause)
-	if !errors.Is(err, ErrDeviceInUse) || !errors.Is(err, syscall.EBUSY) || !strings.Contains(err.Error(), "format the device") {
-		t.Fatalf("classifyDeviceOpen(EBUSY) = %v, want ErrDeviceInUse naming the operation and keeping the errno", err)
-	}
-}
-
 // TestFormatClaimsTheLockedDescriptorRegardlessOfASymlinkRetarget: the format lands on the locked file, not the symlink's new target.
 func TestFormatClaimsTheLockedDescriptorRegardlessOfASymlinkRetarget(t *testing.T) {
 	defer parallel(t)()

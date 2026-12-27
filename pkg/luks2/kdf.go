@@ -368,41 +368,21 @@ func hashOutputLen(hashAlgo string) (int, error) {
 	return kdf.HashOutputLen(fips.Probe(), hashAlgo)
 }
 
-// deriveArgon2i derives a key using Argon2i.
-func deriveArgon2i(passphrase, salt []byte, k *header.KDF, keySize int) ([]byte, error) {
-	return kdf.DeriveArgon2i(passphrase, salt, toKDFParams(k), keySize)
-}
-
-// deriveArgon2id derives a key using Argon2id.
-func deriveArgon2id(passphrase, salt []byte, k *header.KDF, keySize int) ([]byte, error) {
-	return kdf.DeriveArgon2id(passphrase, salt, toKDFParams(k), keySize)
-}
-
 // PBKDF2 iteration calibration: the probe doubles until it runs past a floor, timed with full Duration resolution, then extrapolates.
 const (
-	// pbkdf2ProbeStart is where the doubling begins -- the count the old
-	// implementation used as its entire measurement.
-	pbkdf2ProbeStart = kdf.ProbeStart
-
 	// pbkdf2ProbeFloor is how long a probe must run before its measurement is trusted, long enough to absorb a preemption.
 	pbkdf2ProbeFloor = kdf.ProbeFloor
 
 	// pbkdf2ProbeCeiling bounds the doubling so a clock that never advances fails instead of looping.
 	pbkdf2ProbeCeiling = kdf.ProbeCeiling
 
-	// maxPBKDF2IterTimeMs bounds the requested budget so Duration arithmetic cannot overflow.
-	maxPBKDF2IterTimeMs = kdf.MaxPBKDF2IterTimeMs
-
 	// minPBKDF2Iterations is the floor for a keyslot this package writes; header.MinKDFIterations governs what it reads.
 	minPBKDF2Iterations = kdf.MinPBKDF2Iterations
 
-	// pbkdf2ReferenceTargetMs is the budget the recommended minima below are
+	// pbkdf2ReferenceTargetMs is the budget kdf.PBKDF2RecommendedIterations is
 	// stated against, and is this library's own default (see createPBKDF2KDF).
 	pbkdf2ReferenceTargetMs = kdf.PBKDF2ReferenceTargetMs
 )
-
-// pbkdf2RecommendedIterations is OWASP's recommended count per hash at pbkdf2ReferenceTargetMs, a floor scaled by the requested budget.
-var pbkdf2RecommendedIterations = kdf.PBKDF2RecommendedIterations
 
 // benchmarkPBKDF2 returns the iteration count costing about targetMs here, clamped to [floor, header.MaxKDFIterations]; a failed calibration returns a *KDFCalibrationError, never a default.
 func benchmarkPBKDF2(fipsMode fips.Mode, hashAlgo string, keySize, targetMs int) (int, error) {
@@ -420,12 +400,6 @@ func wallClockPBKDF2(hashFunc func() hash.Hash, iterations, keySize int) (time.D
 // calibratePBKDF2 is the calibration, with the probe bounds and timer as parameters.
 func calibratePBKDF2(hashFunc func() hash.Hash, hashAlgo string, keySize, targetMs int, probeFloor time.Duration, probeCeiling int, timer pbkdf2Timer) (int, error) {
 	return kdf.CalibratePBKDF2(context.Background(), hashFunc, hashAlgo, keySize, targetMs, probeFloor, probeCeiling, timer)
-}
-
-// scalePBKDF2Iterations extrapolates a timed probe to the requested budget and
-// clamps the result into the range this package is willing to write.
-func scalePBKDF2Iterations(hashAlgo string, probe int, elapsed time.Duration, targetMs int) int {
-	return kdf.ScalePBKDF2Iterations(hashAlgo, probe, elapsed, targetMs)
 }
 
 // pbkdf2IterationFloor returns the smallest count written for a hash and budget, unrounded.

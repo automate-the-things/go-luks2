@@ -31,9 +31,8 @@ type (
 
 	// LegacyToken is the on-disk token shape (systemd's FIDO2 fields and all)
 	// that Token aliased before the generic, value-returning
-	// Token{Type, Keyslots, Members} took the name. The pre-existing free functions in token.go (GetToken,
-	// ListTokens, ImportToken, ImportTokenJSON) and this package's own old
-	// enrollment path (keyprovider.go, recovery.go) still read and write this
+	// Token{Type, Keyslots, Members} took the name. This package's own
+	// enrollment path (keyprovider.go, recovery.go) still reads and writes this
 	// shape directly; Token.toLegacyToken/tokenFromLegacy convert between the
 	// two at the one boundary that needs both.
 	LegacyToken = header.Token
@@ -88,19 +87,4 @@ type formatOptionsForTest struct {
 	// key size; zero values resolve as resolveKeyslotArea states.
 	KeyslotCipher  string
 	KeyslotKeySize int
-}
-
-// volumeInfoForTest contains information about a LUKS volume
-type volumeInfoForTest struct {
-	UUID    string
-	Label   string
-	Version int
-	Cipher  string
-	// KeySize is the volume key size in BITS, as formatOptionsForTest.KeySize states
-	// it: the key_size of a keyslot attested for the crypt segment, times 8.
-	// It is 0 when no keyslot is attested for that segment.
-	KeySize        int
-	SectorSize     int
-	ActiveKeyslots []int
-	Metadata       *header.Metadata
 }

@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
-	"os"
 
 	"golang.org/x/sys/unix"
 
@@ -17,10 +16,6 @@ import (
 )
 
 // Confirming that what is read through the page cache is on the medium; the I/O is in internal/device, the header size fields here.
-
-// directIOAlign is the buffer, offset and length alignment O_DIRECT reads
-// use: the largest logical block size a device this library opens presents.
-const directIOAlign = 4096
 
 // sysDevBlockRoot is where the kernel exposes each block device by its device
 // number. A variable, like devDir, so this package's tests can stand a sysfs
@@ -62,17 +57,7 @@ func mediumSources(path string, nodeRdev func(string) (uint64, error)) ([]medium
 	return out, nil
 }
 
-// requireCacheMatchesMedium refuses with ErrDeviceCacheStale if the header copies read through the cache differ from the medium.
-func requireCacheMatchesMedium(path string, sys volumeSys) error {
-	f, err := openDevice("read the device", path, os.O_RDONLY, sys)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }() // read-only: a close error loses nothing
-	return requireCacheMatchesMediumOf(context.Background(), f, path, sys)
-}
-
-// requireCacheMatchesMediumOf is requireCacheMatchesMedium through an already-held descriptor, with path for the reads past the cache.
+// requireCacheMatchesMediumOf refuses with ErrDeviceCacheStale if the header copies read through cached differ from the medium; path is for the reads past the cache.
 func requireCacheMatchesMediumOf(ctx context.Context, cached io.ReaderAt, path string, sys volumeSys) error {
 	sources, err := device.MediumSources(path, sysDevBlockRoot, sys.nodeRdev)
 	if err != nil {

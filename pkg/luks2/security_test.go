@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,53 +248,6 @@ func TestValidateFormatOptionsForTest(t *testing.T) {
 	}
 }
 
-func TestCheckOverflow(t *testing.T) {
-	tests := []struct {
-		name    string
-		a, b    int
-		wantErr bool
-	}{
-		{"no overflow small numbers", 100, 200, false},
-		{"no overflow zero values", 0, 1000000, false},
-		{"no overflow zero a", 0, math.MaxInt, false},
-		{"no overflow zero b", math.MaxInt, 0, false},
-		{"no overflow negative", -100, 200, false},
-		{"large but safe", 1000000, 1000, false},
-		{"overflow at max", math.MaxInt, 2, true},
-		{"overflow large numbers", math.MaxInt / 2, 3, true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := checkOverflow(tt.a, tt.b)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("CheckOverflow(%d, %d) error = %v, wantErr %v", tt.a, tt.b, err, tt.wantErr)
-			}
-			if err != nil && err != ErrInvalidArgument {
-				t.Errorf("CheckOverflow() error = %v, want %v", err, ErrInvalidArgument)
-			}
-		})
-	}
-}
-
-func TestCheckOverflow_EdgeCases(t *testing.T) {
-	t.Run("exactly at boundary", func(t *testing.T) {
-		// math.MaxInt / 2 * 2 should not overflow
-		err := checkOverflow(math.MaxInt/2, 2)
-		if err != nil {
-			t.Errorf("CheckOverflow(MaxInt/2, 2) = %v, want nil", err)
-		}
-	})
-
-	t.Run("just over boundary", func(t *testing.T) {
-		// (math.MaxInt / 2 + 1) * 2 should overflow
-		err := checkOverflow(math.MaxInt/2+1, 2)
-		if err == nil {
-			t.Error("CheckOverflow(MaxInt/2+1, 2) = nil, want error")
-		}
-	})
-}
-
 func TestFileLock(t *testing.T) {
 	// Create a temp file
 	tmpFile, err := os.CreateTemp("", "luks-lock-test-*")
@@ -436,65 +388,6 @@ func failOpensWith(t *testing.T, err error) volumeSys {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 	}
 	return sys
-}
-
-// TestClassifyDeviceOpen_TypesAPermissionFailure is the contract itself: both
-// errnos the kernel uses for "you may not", classified, with the cause still
-// reachable.
-func TestClassifyDeviceOpen_TypesAPermissionFailure(t *testing.T) {
-	for _, errno := range []syscall.Errno{syscall.EACCES, syscall.EPERM} {
-		t.Run(errno.Error(), func(t *testing.T) {
-			cause := &fs.PathError{Op: "open", Path: "/dev/sdb1", Err: errno}
-
-			err := classifyDeviceOpen("read the LUKS2 header", cause)
-			if !errors.Is(err, ErrPermissionDenied) {
-				t.Fatalf("classifyDeviceOpen = %v, want an error wrapping ErrPermissionDenied", err)
-			}
-			// A caller that already branched on the standard library's sentinel
-			// must not have to change.
-			if !errors.Is(err, os.ErrPermission) {
-				t.Fatalf("the classified error no longer matches os.ErrPermission: %v", err)
-			}
-			if !errors.Is(err, errno) {
-				t.Fatalf("the classified error no longer reaches the errno: %v", err)
-			}
-			// Naming the operation is the difference between a verdict and a
-			// remedy: the message has to say what was being attempted.
-			if !strings.Contains(err.Error(), "read the LUKS2 header") {
-				t.Fatalf("the classified error does not name the operation: %v", err)
-			}
-			if !strings.Contains(err.Error(), "RAW BLOCK DEVICE") {
-				t.Fatalf("the classified error carries no remedy: %v", err)
-			}
-		})
-	}
-}
-
-// TestClassifyDeviceOpen_LeavesEverythingElseAlone is the other half. Wrapping
-// every open failure would rewrite the message of every failure in the package
-// to buy a distinction only one of them needs.
-func TestClassifyDeviceOpen_LeavesEverythingElseAlone(t *testing.T) {
-	for errno, kind := range map[syscall.Errno]error{syscall.ENOENT: ErrDeviceNotFound, syscall.ENOTDIR: ErrIO, syscall.EIO: ErrIO} {
-		t.Run(errno.Error(), func(t *testing.T) {
-			cause := &fs.PathError{Op: "open", Path: "/dev/sdb1", Err: errno}
-
-			err := classifyDeviceOpen("read the LUKS2 header", cause)
-			var e *Error
-			if !errors.As(err, &e) || !errors.Is(err, kind) {
-				t.Fatalf("classifyDeviceOpen of a %v failure = %v, want an *Error of kind %v", errno, err, kind)
-			}
-			if !errors.Is(err, cause) {
-				t.Fatalf("the cause of a %v failure is not reachable: %v", errno, err)
-			}
-			if errors.Is(err, ErrPermissionDenied) {
-				t.Fatalf("a %v failure was classified as a permission failure: %v", errno, err)
-			}
-		})
-	}
-
-	if err := classifyDeviceOpen("read the LUKS2 header", nil); err != nil {
-		t.Fatalf("classifyDeviceOpen(nil) = %v, want nil", err)
-	}
 }
 
 // TestOpenDeviceClassifiesAPermissionFailure covers the wrapper rather than the

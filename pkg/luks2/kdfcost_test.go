@@ -252,8 +252,8 @@ func TestCreateArgon2KDFRefusesANegativeCostRatherThanDefaultingIt(t *testing.T)
 
 	// And the end of the chain refuses it too, so a KDF that reached it some
 	// other way would not be derived.
-	if _, err := deriveArgon2id([]byte("passphrase"), []byte("saltsaltsaltsalt"), argon2KDF(1, -1, 1), 32); err == nil {
-		t.Fatal("deriveArgon2id() accepted a memory cost of -1")
+	if _, err := argon2Derivations["DeriveArgon2id"]([]byte("passphrase"), []byte("saltsaltsaltsalt"), argon2KDF(1, -1, 1), 32); err == nil {
+		t.Fatal("DeriveArgon2id() accepted a memory cost of -1")
 	}
 
 	kdf, err = createKDFStrict(formatOptionsForTest{KDFType: "argon2id", Argon2Memory: -1}, 32)
