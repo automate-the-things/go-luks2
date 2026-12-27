@@ -22,7 +22,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
-// Unlock, Lock, IsUnlocked and GetMappedDevicePath combine pkg/luks2 key derivation with pkg/dmcrypt activation.
+// Unlock and Lock combine pkg/luks2 key derivation with pkg/dmcrypt activation.
 func Unlock(device string, passphrase []byte, name string) error {
 	ctx := context.Background()
 	v, err := luks2.Open(ctx, device)
@@ -58,19 +58,6 @@ func Unlock(device string, passphrase []byte, name string) error {
 
 func Lock(name string) error {
 	return dmcrypt.Deactivate(context.Background(), name)
-}
-
-func IsUnlocked(name string) bool {
-	_, err := dmcrypt.Lookup(context.Background(), name)
-	return err == nil
-}
-
-func GetMappedDevicePath(name string) (string, error) {
-	m, err := dmcrypt.Lookup(context.Background(), name)
-	if err != nil {
-		return "", err
-	}
-	return m.Path(), nil
 }
 
 // runSuite is the harness suite this process registered; see

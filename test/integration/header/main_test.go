@@ -8,12 +8,8 @@ package header_test
 
 import (
 	"context"
-	"errors"
 	"os"
-	"os/exec"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/jeremyhahn/go-enclave"
 
@@ -22,7 +18,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
-// Unlock, Lock, IsUnlocked and GetMappedDevicePath forward to pkg/luks2 for the key and pkg/dmcrypt for activation.
+// Unlock, Lock and IsUnlocked forward to pkg/luks2 for the key and pkg/dmcrypt for activation.
 func Unlock(device string, passphrase []byte, name string) error {
 	ctx := context.Background()
 	v, err := luks2.Open(ctx, device)
@@ -65,14 +61,6 @@ func IsUnlocked(name string) bool {
 	return err == nil
 }
 
-func GetMappedDevicePath(name string) (string, error) {
-	m, err := dmcrypt.Lookup(context.Background(), name)
-	if err != nil {
-		return "", err
-	}
-	return m.Path(), nil
-}
-
 var runSuite *harness.Suite
 
 func runVolume(t *testing.T, base string) string {
@@ -86,35 +74,6 @@ func runVolume(t *testing.T, base string) string {
 		t.Fatalf("runVolume(%q): %v", base, err)
 	}
 	return name
-}
-
-func releaseVolume(t *testing.T, volumeName string) {
-	t.Helper()
-
-	const timeout = 10 * time.Second
-	var last error
-	deadline := time.Now().Add(timeout)
-	for {
-		if err := Lock(volumeName); err != nil && !errors.Is(err, dmcrypt.ErrNotActive) {
-			last = err
-		}
-		if mappingConfirmedGone(volumeName) {
-			return
-		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Errorf("device-mapper mapping %q is STILL PRESENT after %s. Last error from Lock: %v", volumeName, timeout, last)
-}
-
-func mappingConfirmedGone(volumeName string) bool {
-	out, err := exec.Command("dmsetup", "info", volumeName).CombinedOutput()
-	if err == nil {
-		return false
-	}
-	return strings.Contains(strings.ToLower(string(out)), "device does not exist")
 }
 
 func requireRoot(t *testing.T) {
