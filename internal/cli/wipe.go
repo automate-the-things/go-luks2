@@ -16,17 +16,18 @@ import (
 const maxWipePasses = 100
 
 // wipeUsage is also printed directly to stdout by runWipe when <device> is
-// missing, matching the pre-rewrite CLI (docs/wipe/cli.md).
+// missing or is not the only argument, matching the pre-rewrite CLI (docs/wipe/cli.md).
 const wipeUsage = "Usage: luks2 wipe [--full] [options] <device>\n\n" +
 	"Without --full, zeroes the header and keyslot areas (a crypto-erase).\n" +
 	"With --full, overwrites the entire device.\n\n" +
 	"Options:\n" +
 	"  --full             Overwrite the whole device instead of just the header\n" +
-	"  --passes N         Number of overwrite passes (default: 1); --full only\n" +
+	"  --passes N         Number of overwrite passes, 1-100 (default: 1); --full only\n" +
 	"  --random           Use random data instead of zeros; --full only\n" +
 	"  --trim             Issue TRIM/DISCARD after wipe (for SSDs); --full only\n" +
-	"  --standard <name>  Use a named wipe standard: nist, dod3, dod7; --full only\n" +
-	"  --verify           Enable verification; --full only\n" +
+	"  --standard <name>  Use a named wipe standard: nist, dod3, dod7; --full only.\n" +
+	"                     Replaces --passes and --random; dod3 and dod7 verify\n" +
+	"  --verify           Read the device back and compare it with the last pass; --full only\n" +
 	"  --no-verify        Disable verification (overrides --standard); --full only\n" +
 	"  --batch-mode, --yes  Do not ask for confirmation\n"
 
