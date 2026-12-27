@@ -1,6 +1,6 @@
 # Keyslots — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 ```
@@ -118,3 +118,7 @@ until [`token remove`](../tokens/cli.md), as with `cryptsetup
 luksKillSlot`. Removing the last slot that can open the volume is refused; a
 slot created with `cryptsetup luksAddKey --unbound` does not count, and its
 passphrase cannot authorize `addkey` or `killslot`.
+
+`removekey` and `killslot` refuse a block device that is mounted, mapped or
+held open exclusively (exit 5), so close the volume first. `addkey` and
+`changekey` work on an open volume.
