@@ -30,13 +30,16 @@ func tokenCommand() *command {
 			"list <device>            Show every token on the volume\n" +
 			"show <device> <id>       Show one token\n" +
 			"export <device> <id>     Write one token as JSON\n" +
-			"import <device> <id>     Read a token as JSON and store it\n" +
+			"import <device> <id>     Read a token as JSON and store it, replacing any\n" +
+			"                         token with that id\n" +
 			"remove <device> <id>     Delete a token (the keyslot is NOT touched)\n" +
 			"free <device>            Report the first free token slot\n" +
 			"exists <device> <id>     Exit 0 if the token is there, 1 if not\n" +
 			"count <device>           Report how many tokens there are\n\n" +
 			"Options:\n" +
-			"  --file <path>          Read (import) or write (export) JSON here; \"-\" is stdin/stdout\n",
+			"  --file <path>          Read (import) or write (export) JSON here; \"-\" is stdin/stdout.\n" +
+			"                         import requires it; export defaults to stdout and overwrites\n" +
+			"                         an existing file\n",
 		sub: map[string]*command{
 			"list":   {name: "token list", synopsis: "Show every token on the volume", usage: "Usage: luks2 token list <device>\n", run: runTokenList},
 			"show":   {name: "token show", synopsis: "Show one token", usage: "Usage: luks2 token show <device> <id>\n", run: runTokenShow},
