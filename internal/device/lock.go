@@ -50,9 +50,6 @@ const (
 	// seven steps, so a 30s wait is roughly 300 attempts rather than 30000.
 	LockBackoffMin = time.Millisecond
 	LockBackoffMax = 100 * time.Millisecond
-
-	lockBackoffMin = LockBackoffMin
-	lockBackoffMax = LockBackoffMax
 )
 
 // Pinned is a descriptor opened on a device or file path, not yet locked.
@@ -99,7 +96,7 @@ func (p *Pinned) Close() error { return p.file.Close() }
 //
 // IT WAITS, AND THAT IS THE POINT: a bare LOCK_NB with no retry turns
 // ordinary contention for a host-global device into an immediate failure.
-// See pollFlock.
+// See pollLock.
 func (p *Pinned) Lock(ctx context.Context, mode LockMode, wait time.Duration, clk clock.Clock, lockDir string, openLockFile OpenLockFileFunc, held func(string)) (*Locked, error) {
 	started := clk.Now()
 	deadline := started.Add(wait)
@@ -155,34 +152,12 @@ func (p *Pinned) release(mode LockMode) error {
 	return unix.Flock(int(p.file.Fd()), unix.LOCK_UN)
 }
 
-// LockExisting takes the node flock and cryptsetup's lock, in mode, on a
-// descriptor the caller already opened for its own reasons and whose device
-// number (rdev) it already knows -- the shape an activation's metadata read
-// lock needs, as opposed to Lock's, which opens the descriptor itself.
-func LockExisting(ctx context.Context, f *os.File, path string, rdev uint64, mode LockMode, wait time.Duration, clk clock.Clock, lockDir string, openLockFile OpenLockFileFunc) (*Locked, error) {
-	started := clk.Now()
-	deadline := started.Add(wait)
-	if err := pollFlock(ctx, f, path, mode, started, deadline, clk); err != nil {
-		return nil, err
-	}
-	cs, err := AcquireCryptsetupLock(ctx, lockDir, rdev, mode, started, deadline, clk, openLockFile)
-	if err != nil {
-		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-		return nil, err
-	}
-	return &Locked{path: path, file: f, cryptsetup: cs}, nil
-}
-
-// pollFlock flocks f in mode, retrying with backoff while another holder has
-// it, until deadline. It always makes one attempt, so a lock that is free is
-// never reported as contended, whatever the budget.
-func pollFlock(ctx context.Context, f *os.File, path string, mode LockMode, started, deadline time.Time, clk clock.Clock) error {
-	return pollLock(ctx, path, started, deadline, clk, func() error { return unix.Flock(int(f.Fd()), mode.flockOp()) })
-}
-
-// pollLock is pollFlock's loop over one non-blocking attempt, try.
+// pollLock runs try, one non-blocking lock attempt, retrying with backoff
+// while another holder has the lock, until deadline. It always makes one
+// attempt, so a lock that is free is never reported as contended, whatever
+// the budget.
 func pollLock(ctx context.Context, path string, started, deadline time.Time, clk clock.Clock, try func() error) error {
-	backoff := lockBackoffMin
+	backoff := LockBackoffMin
 	for attempt := 1; ; attempt++ {
 		err := try()
 		if err == nil {
@@ -212,7 +187,7 @@ func pollLock(ctx context.Context, path string, started, deadline time.Time, clk
 		if err := ctx.Err(); err != nil {
 			return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "waiting to lock " + path, Err: err}
 		}
-		backoff = min(backoff*2, lockBackoffMax)
+		backoff = min(backoff*2, LockBackoffMax)
 	}
 }
 
@@ -224,8 +199,7 @@ type Locked struct {
 	cryptsetup *CryptsetupLock
 	released   bool
 
-	// pinned is the descriptor whose holder count this hold is part of, nil
-	// for LockExisting's caller-owned descriptor.
+	// pinned is the descriptor whose holder count this hold is part of.
 	pinned *Pinned
 	mode   LockMode
 }
@@ -237,9 +211,9 @@ func (l *Locked) File() *os.File { return l.file }
 func (l *Locked) Path() string { return l.path }
 
 // Unlock gives up both locks. It does not close the descriptor: ownership of
-// it stays with whoever opened it (Pinned.Close for Lock's own open, or the
-// caller itself for LockExisting). It is idempotent, so an early unlock on a
-// success path and a deferred one for every other path can both be written.
+// it stays with whoever opened it (Pinned.Close). It is idempotent, so an
+// early unlock on a success path and a deferred one for every other path can
+// both be written.
 func (l *Locked) Unlock() error {
 	if l.released {
 		return nil
@@ -247,10 +221,7 @@ func (l *Locked) Unlock() error {
 	l.released = true
 	// cryptsetup's lock is released first: it was taken second.
 	_ = l.cryptsetup.release()
-	if l.pinned != nil {
-		return l.pinned.release(l.mode)
-	}
-	return unix.Flock(int(l.file.Fd()), unix.LOCK_UN)
+	return l.pinned.release(l.mode)
 }
 
 // Claim reopens the locked descriptor's own inode -- via its /proc/self/fd
