@@ -123,7 +123,16 @@ func (e *Error) Error() string {
 	}
 	part(e.Detail)
 	if e.Err != nil {
-		part(e.Err.Error())
+		// A cause is usually classified too. Its prefix is dropped once this
+		// message has named the package, in the head or in the kind.
+		cause := e.Err.Error()
+		if head != "" {
+			cause = strings.TrimPrefix(cause, e.pkg+": ")
+		}
+		if head != "" || strings.HasPrefix(tail.String(), "luks2: ") {
+			cause = strings.TrimPrefix(cause, "luks2: ")
+		}
+		part(cause)
 	}
 
 	switch {
