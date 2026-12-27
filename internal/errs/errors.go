@@ -6,7 +6,9 @@ package errs
 
 import "errors"
 
-// Kinds raised by more than one internal package; pkg/luks2 re-exports each by value.
+// Kinds raised by more than one internal package. pkg/luks2 re-exports each by
+// value, ErrInvalidKeyslot under the name ErrKeyslotNotFound, except
+// ErrUnsupportedHash and ErrSHA1NotWritten.
 var (
 	// ErrInvalidHeader indicates a LUKS header is invalid or corrupted.
 	ErrInvalidHeader = errors.New("luks2: invalid LUKS header")
@@ -30,15 +32,15 @@ var (
 	// refuses: out of range, malformed, or structurally wrong for the call.
 	// It has no single owner below the public API -- every package from
 	// internal/af to pkg/luks2 refuses a bad argument somewhere -- so it
-	// lives here, the H3c rule generalised. Re-exported by value from every
-	// top-level package that needs it.
+	// lives here. Re-exported by value from every top-level package that
+	// needs it.
 	ErrInvalidArgument = errors.New("luks2: invalid argument")
 
 	// ErrInvalidCredential indicates a caller-supplied passphrase, recovery
 	// key or other credential this module refuses before it is ever
-	// compared against a keyslot: too short, too long, or empty. It is
-	// distinct from ErrWrongKey, which is a comparison that ran and matched
-	// nothing.
+	// compared against a keyslot: too short, too long, empty, or malformed
+	// for its kind. It is distinct from ErrWrongKey, which is a comparison
+	// that ran and matched nothing.
 	ErrInvalidCredential = errors.New("luks2: invalid credential")
 
 	// ErrIO indicates a read, write or other I/O operation failed for a
