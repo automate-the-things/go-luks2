@@ -18,6 +18,8 @@ var (
 	ErrOtherModule = errors.New("binary of another module")
 	// ErrModuleList reports a module list without exactly one main module.
 	ErrModuleList = errors.New("unusable module list")
+	// ErrSameName reports two binaries whose SBOMs would have one file name.
+	ErrSameName = errors.New("two binaries with one name")
 )
 
 // UsageError reports command-line arguments the command does not accept.

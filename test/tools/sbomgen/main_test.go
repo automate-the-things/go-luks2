@@ -164,6 +164,56 @@ func TestBinarySBOMRefusesAnotherModulesBinary(t *testing.T) {
 	refuse(t, ErrOtherModule, nil, "-version", testVersion, "-binary", filepath.Join(dir, "other"))
 }
 
+// `make sbom` names an SBOM after its binary alone, so two binaries of one
+// name would share a file, and the second SBOM would replace the first.
+func TestBinarySBOMRefusesTwoBinariesOfOneName(t *testing.T) {
+	path := executable(t)
+	dir := t.TempDir()
+	var same []string
+	for _, arch := range []string{"amd64", "arm64"} {
+		file := filepath.Join(dir, arch, "luks")
+		if err := os.Mkdir(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		same = append(same, file)
+	}
+	for name, list := range map[string]string{
+		"listed":           path + " " + strings.Join(same, "\n"),
+		"matched by globs": path + " " + filepath.Join(dir, "*", "luks"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(binariesEnv, list)
+			// The first binary is fine itself: the list is refused before its
+			// SBOM is written.
+			refuse(t, ErrSameName, nil, "-version", testVersion, "-binary", path)
+
+			err := run([]string{"-version", testVersion, "-binary", path}, io.Discard, nil)
+			for _, file := range same {
+				if err == nil || !strings.Contains(err.Error(), file) {
+					t.Errorf("error %v does not name %s", err, file)
+				}
+			}
+		})
+	}
+}
+
+func TestBinarySBOMAcceptsBinariesOfDifferentNames(t *testing.T) {
+	path := executable(t)
+	for name, list := range map[string]string{
+		"none":           "",
+		"release names":  "luks-v1.2.3-linux-amd64 luks-v1.2.3-linux-arm64",
+		"one file twice": path + "  " + path,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(binariesEnv, list)
+			generate(t, nil, "-binary", path)
+		})
+	}
+}
+
 func TestModuleSBOMListsEveryGraphModule(t *testing.T) {
 	_, doc := generate(t, fakeGo(graph, nil), "-module", ".")
 
