@@ -1,6 +1,6 @@
 # Filesystems — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 How to put a filesystem on an unlocked volume, mount it and take it down again.
@@ -58,7 +58,7 @@ block device it formats LUKS2 only; open it and run `mkfs.<type>` on
 | `which is not a mountable filesystem`, naming LUKS, swap, RAID or LVM | The mapping holds something else | Check you opened the right device |
 | `was not found in any of ...`, or `... so it could have been replaced` (owned by another user, or writable by group or others) | A tool is missing, or in a place or with permissions the library does not trust | Install the package; fix ownership and mode so only root can write the tool and its directories |
 | `mount point ... does not exist` from the library | Target directory missing (the CLI creates it for you) | Create it |
-| `Not mounted: <mountpoint>` on unmount | Nothing is mounted there | Check the path with `findmnt` |
+| `Not mounted: <mountpoint>` on unmount | Nothing is mounted there, or the path goes through a symlink | Find the real mountpoint with `findmnt` and pass that |
 | `<mountpoint> is already mounted` on mount | Something is mounted there | Unmount it, or pick another mountpoint |
 | `volume is still mounted; unmount it first` on close | A filesystem on the mapping is mounted, at any path | `luks2 unmount` it, then close |
 | Unmount fails as busy | A process holds the filesystem | Find it with `fuser -mv <mountpoint>`; `umount -l` is the last resort |

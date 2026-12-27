@@ -1,6 +1,6 @@
 # Filesystems — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against fa84020
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 Package `github.com/jeremyhahn/go-luks2/pkg/filesystem`. Linux only. Every name
@@ -10,7 +10,7 @@ below is checked against `go doc -all ./pkg/filesystem`.
 
 ### Functions
 
-| Function | Behaviour |
+| Function | Behavior |
 |---|---|
 | `Supported() []Type` | The types `Make` and `Check` accept. Returns a copy. |
 | `Make(ctx, device string, t Type, p MakeParams) error` | Creates a filesystem of type `t` on a device path. |
@@ -29,7 +29,7 @@ below is checked against `go doc -all ./pkg/filesystem`.
 |---|---|
 | `Type` | `string`, spelled as `blkid` and the tools spell it (`vfat`, not `fat32`) |
 | `Ext4`, `XFS`, `ZFS`, `FAT32` | `"ext4"`, `"xfs"`, `"zfs"`, `"vfat"`. `Supported()` returns these four. |
-| `MakeParams` | `Label string`, `BlockSize int` (ext4 only, 0 = default; xfs takes `XFSParams.BlockSize`), `Force bool`, `Ext4 *Ext4Params`, `XFS *XFSParams`, `ZFS *ZFSParams`. The zero value means library policy. |
+| `MakeParams` | `Label string`, `BlockSize int` (ext4 only, 0 = default; xfs takes `XFSParams.BlockSize`), `Force bool`, `Ext4 *Ext4Params`, `XFS *XFSParams`, `ZFS *ZFSParams`. A field left at zero leaves that choice to the tool. |
 | `Ext4Params` | `JournalSize`, `InodeSize`, `InodesPerGroup int`; `ReservedBlocksPercent float64`; `StrideSize`, `StripeWidth int`; `DisableMetadataChecksums`, `EnableLargeDir`, `Enable64bit bool` |
 | `XFSParams` | `AgCount`, `BlockSize`, `InodeSize`, `SectorSize`, `LogSize int`; `RealTime`, `RefLink`, `BigTime`, `NoAlign bool` |
 | `ZFSParams` | `PoolName`, `DatasetName`, `Compression`, `RecordSize`, `MountPoint string`; `Ashift int`; `EnableDedup bool`; `Features []string`; `Properties map[string]string` |
@@ -69,12 +69,17 @@ Create the dataset by hand, or destroy the pool. `Force` reaches `mkfs.ext4`, `m
 
 ## Invariants
 
-- Every function returns `ctx.Err()` as its error kind, without running
-  anything, when `ctx` is already done.
-- Every function takes a device path. A device-mapper mapping name is the
-  caller's to resolve and verify first. ZFS `Check`/`Repair` take a pool name.
-- An unsupported type is refused with `ErrUnsupported` before a device is
-  touched. That includes the empty type.
+- Every function that takes a `ctx` returns `ctx.Err()` as its error kind,
+  without running anything, when `ctx` is already done.
+- When `ctx` ends while a tool runs, the tool's process group gets `SIGTERM`,
+  then `SIGKILL` if it is still there 5 seconds later. A run that fails
+  because of it matches the context error. A canceled `Make` or `Repair` can leave the device part-written.
+- A device is named by path, or by number in `DeviceMounted`. A device-mapper
+  mapping name is the caller's to resolve and verify first. ZFS
+  `Check`/`Repair` take a pool name.
+- `Make`, `Check` and `Repair` refuse an unsupported type, the empty type
+  included, with `ErrUnsupported` before a device is touched. `Mount` passes a
+  named type to the kernel unchecked.
 - Tools are resolved from a fixed set of system directories, never `PATH`, and
   run with `PATH` limited to those directories and `LC_ALL=C`; operands follow
   `--` ([architecture.md](architecture.md#trust-boundary-external-programs)).
@@ -95,6 +100,9 @@ Create the dataset by hand, or destroy the pool. `Force` reaches `mkfs.ext4`, `m
   error. A vfat repair that `fsck.fat` reports by exiting 1 is confirmed with a
   read-only recheck. `xfs_repair` and `zpool scrub` report neither, so their
   `CheckResult` is always zero. ZFS ignores repair.
+- `IsMounted` compares `target`, as text, with the mount points in
+  `/proc/mounts` after decoding their octal escapes. A relative path or a path
+  through a symlink does not match; pass the absolute real path.
 - `DeviceMounted` matches the device number, so a filesystem mounted through
   an alias path is still seen.
 - Nothing here holds state across calls.
@@ -106,7 +114,7 @@ Create the dataset by hand, or destroy the pool. `Force` reaches `mkfs.ext4`, `m
 | `ErrInvalidArgument` | A ZFS pool, dataset, feature or property name could be read as an option or breaks the tool's naming rules (also the pool name of a ZFS `Check` or `Repair`); a ZFS `Compression` or `RecordSize` that is not such a token; `Ashift` other than 0 or 9 to 16; a `MountPoint` that is not an absolute path, `none` or `legacy`; a property value with a NUL or newline; `ZFSParams` missing or `PoolName` empty on a ZFS `Make`; a bad `UnmountFlags`; a `Mount` target that does not exist. |
 | `ErrUnsupported` | `Make`, `Check` or `Repair` is given a type outside `Supported()`, including `ext2`, `ext3` and the empty string. |
 | `ErrNotDetected` | `Detect`, or `Mount` with no type, found no signature, more than one, or one that is not a filesystem. The message names what was found. |
-| `ErrTool` | A program is not in the fixed directories, or it or a directory above it is owned by another user or writable by group or others. |
+| `ErrTool` | A program is not in the fixed directories or is not an executable regular file, or it or a directory above it is owned by another user or writable by group or others. |
 | `ErrNotMounted` | `Unmount`'s target is not a mount point. |
 | `*CommandError` | A creator, checker or `blkid` ran and exited unsuccessfully, or could not be started. `ExitCode` is -1 when it did not start or did not exit normally. `Output` is its combined stdout and stderr, except for `blkid` in `Detect` and type-detecting `Mount`, where it is stdout only. `Command` is the program, or `zpool create` / `zfs create` for ZFS `Make`; a `zfs create` failure arrives inside an `Error` that says the pool was created. `Unwrap` reaches the run error, so a program that was not found also matches `ErrTool`. |
 | `Error` with an I/O kind | Any failed `mount(2)`, a failed `umount2(2)` other than `EINVAL`, or an unreadable mount table. |
@@ -124,7 +132,7 @@ location or another tool.
 
 ## Configuration
 
-None. No environment variables, files or options; behaviour is set by the
+None. No environment variables, files or options; behavior is set by the
 arguments. The tool directory list and the tool environment are fixed in the
 package.
 
