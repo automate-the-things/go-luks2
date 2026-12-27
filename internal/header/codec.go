@@ -427,7 +427,7 @@ func HeaderAreaSizeForWrite(hdr *BinaryHeader) (int, error) {
 		area = size
 	}
 
-	if area < HeaderMinSize || area > HeaderMaxSize || !IsPowerOf2(area) {
+	if !IsLegalHeaderSize(uint64(area)) { // #nosec G115 -- SafeUint64ToInt returned it, so it is not negative
 		return 0, &errs.Error{
 			Kind: errs.ErrInvalidHeader,
 			Detail: fmt.Sprintf("header area size %d is not a power of two in %d..%d",
@@ -436,6 +436,14 @@ func HeaderAreaSizeForWrite(hdr *BinaryHeader) (int, error) {
 	}
 
 	return area, nil
+}
+
+// IsLegalHeaderSize reports whether size is a header area size LUKS2 admits: a
+// power of two from HeaderMinSize to HeaderMaxSize. It takes the uint64 of the
+// on-disk field and compares it unconverted, so a huge value cannot wrap into
+// the range.
+func IsLegalHeaderSize(size uint64) bool {
+	return size >= HeaderMinSize && size <= HeaderMaxSize && size&(size-1) == 0
 }
 
 // HeaderAreaSize returns the on-disk header size, bounded. hdr.HeaderSize is a

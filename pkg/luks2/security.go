@@ -189,7 +189,7 @@ func validateMetadataSize(size int) error {
 	if size == 0 {
 		return nil
 	}
-	if size < header.HeaderMinSize || size > header.HeaderMaxSize || !isPowerOf2(size) {
+	if !header.IsLegalHeaderSize(uint64(size)) { // #nosec G115 -- a negative size converts to one far above header.HeaderMaxSize and is refused
 		return &errs.Error{Kind: ErrInvalidArgument,
 			Detail: fmt.Sprintf("MetadataSize %d (must be a power of two from %d to %d bytes)", size, header.HeaderMinSize, header.HeaderMaxSize)}
 	}
