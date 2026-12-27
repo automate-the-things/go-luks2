@@ -1,6 +1,6 @@
 # Reference standards
 
-> **Status: NORMATIVE** · Scope: go-luks2 · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-luks2 · Last verified: 2026-12-27 against 0d118cf3
 > The code implements these documents precisely. A divergence between the code and a document listed here is a defect.
 
 Where an industry standard exists, go-luks2 implements it and designs nothing in its place. This directory holds a copy of each standard the code implements, fetched from its publisher, where the licence permits redistribution. A standard whose licence does not permit a copy is listed with where to obtain it.
@@ -14,6 +14,7 @@ A draft is adopted at one pinned revision. A new revision, or the final text, up
 | [luks2-on-disk-format-1.1.4.pdf](luks2-on-disk-format-1.1.4.pdf) | LUKS2 On-Disk Format Specification, version 1.1.4 (2025-06-16) | Draft: the publisher calls the document work in progress. **Pinned: version 1.1.4, LUKS2-docs commit `a81aa2fe`** | CC BY-SA 4.0 ([luks2-on-disk-format-LICENSE](luks2-on-disk-format-LICENSE)) | `internal/header` (binary header, JSON metadata), `pkg/luks2` (keyslots, segments, digests, tokens), `internal/areacipher` (keyslot area encryption) |
 | not copied: licence | LUKS1 On-Disk Format Specification, version 1.2.3 (2018-01-20). The document states no licence. It defines the anti-forensic splitter that LUKS2 keyslots of AF type `luks1` use. Obtain it from the cryptsetup project: <https://gitlab.com/cryptsetup/cryptsetup/-/wikis/LUKS-standard/on-disk-format.pdf> | Final | None stated | `internal/af` |
 | [rfc8018.txt](rfc8018.txt) | RFC 8018, PKCS #5: Password-Based Cryptography Specification, Version 2.1 (January 2017); PBKDF2 is section 5.2 | Final | IETF Trust Legal Provisions | `internal/kdf`, `pkg/luks2` (`sha1kdf.go`) |
+| not copied | NIST SP 800-132, Recommendation for Password-Based Key Derivation, Part 1: Storage Applications (December 2010); the 128-bit salt and 112-bit output minimums for PBKDF2 in FIPS 140-3 mode. Obtain it from NIST: <https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-132.pdf> | Final | US government work | `pkg/luks2` (`fipsmigrate.go`) |
 | [rfc9106.txt](rfc9106.txt) | RFC 9106, Argon2 Memory-Hard Function for Password Hashing and Proof-of-Work Applications (September 2021); Argon2 version 0x13 | Final | IETF Trust Legal Provisions | `internal/kdf` (argon2i, argon2id) |
 | [NIST.FIPS.197-upd1.pdf](NIST.FIPS.197-upd1.pdf) | FIPS 197, Advanced Encryption Standard (AES), updated 2023-05-09 | Final | US government work, not subject to copyright in the United States | `internal/areacipher`, `pkg/wipe` |
 | [NIST.SP.800-38A.pdf](NIST.SP.800-38A.pdf) | NIST SP 800-38A, Recommendation for Block Cipher Modes of Operation: Methods and Techniques (December 2001); CBC mode | Final | US government work | `internal/areacipher` (`aes-cbc-plain`, `aes-cbc-plain64`, `aes-cbc-essiv:sha256`) |
@@ -21,12 +22,12 @@ A draft is adopted at one pinned revision. A new revision, or the final text, up
 | not copied | NIST SP 800-38D, Recommendation for Block Cipher Modes of Operation: Galois/Counter Mode (GCM) and GMAC (November 2007); section 8.3 bounds random-IV GCM invocations under one key, the reason `aes-gcm-random` with `aead` integrity is refused in FIPS 140-3 mode. Obtain it from NIST: <https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf> | Final | US government work | `internal/integrity` (`aes-gcm-random` refusal in FIPS mode) |
 | not copied: licence | IEEE Std 1619-2018, IEEE Standard for Cryptographic Protection of Data on Block-Oriented Storage Devices; defines XTS-AES, which SP 800-38E approves by reference. IEEE copyright; the text is not redistributable. Obtain it from IEEE: <https://standards.ieee.org/ieee/1619/5880/> | Final | IEEE copyright | `internal/areacipher` |
 | [NIST.FIPS.180-4.pdf](NIST.FIPS.180-4.pdf) | FIPS 180-4, Secure Hash Standard (SHS) (August 2015); SHA-1, SHA-256, SHA-384, SHA-512 | Final | US government work | `internal/kdf`, `internal/af`, `internal/header` (header checksum), `pkg/luks2` (digests) |
-| [NIST.FIPS.198-1.pdf](NIST.FIPS.198-1.pdf) | FIPS 198-1, The Keyed-Hash Message Authentication Code (HMAC) (July 2008); the PBKDF2 pseudorandom function; the `hmac(sha256)` and `hmac(sha512)` integrity tags | Final | US government work | `internal/kdf`, `pkg/luks2` (`sha1kdf.go`), `internal/integrity` |
+| [NIST.FIPS.198-1.pdf](NIST.FIPS.198-1.pdf) | FIPS 198-1, The Keyed-Hash Message Authentication Code (HMAC) (July 2008); the PBKDF2 pseudorandom function; the `hmac(sha256)` and `hmac(sha512)` integrity tags | Final | US government work | `internal/kdf`, `internal/integrity` |
 | [NIST.FIPS.140-3.pdf](NIST.FIPS.140-3.pdf) | FIPS 140-3, Security Requirements for Cryptographic Modules (March 2019) | Final | US government work | `internal/fips`, `pkg/luks2` (`fips.go`, `fipsmigrate.go`) |
 | [NIST.FIPS.140-3-IG.pdf](NIST.FIPS.140-3-IG.pdf) | Implementation Guidance for FIPS 140-3 and the Cryptographic Module Validation Program, last updated 2026-08-19; IG C.I, the XTS-AES key check | Final; revised in place by its publisher | US government work | `internal/areacipher` (`WithFIPS`), `internal/fips` |
 | [NIST.SP.800-88r1.pdf](NIST.SP.800-88r1.pdf) | NIST SP 800-88 Revision 1, Guidelines for Media Sanitization (December 2014). The publisher has withdrawn it, superseded by Revision 2. The code implements Revision 1's single pass of random data | Final, withdrawn | US government work | `pkg/wipe` (`NIST`) |
 | not copied: not fetched | DoD 5220.22-M, National Industrial Security Program Operating Manual; the source of the `DoD3Pass` and `DoD7Pass` sequences. A US government work, but the publisher's server refused the download. Obtain it from the DoD issuances site: <https://www.esd.whs.mil/Directives/issuances/dodm/> | Final, cancelled | US government work | `pkg/wipe` (`DoD3Pass`, `DoD7Pass`) |
-| [rfc4648.txt](rfc4648.txt) | RFC 4648, The Base16, Base32, and Base64 Data Encodings (October 2006) | Final | IETF Trust Legal Provisions | `internal/recoverykey` (hex, base64), `internal/header` (base64 JSON fields) |
+| [rfc4648.txt](rfc4648.txt) | RFC 4648, The Base16, Base32, and Base64 Data Encodings (October 2006) | Final | IETF Trust Legal Provisions | `internal/recoverykey` (hex, base64), `pkg/luks2` and `internal/kdf` (base64 JSON fields), `pkg/keyprovider` (base64 helper input and output) |
 | [rfc9562.txt](rfc9562.txt) | RFC 9562, Universally Unique IDentifiers (UUIDs) (May 2024) | Final | IETF Trust Legal Provisions | `internal/header`, `pkg/luks2` (volume UUID) |
 | [linux-v6.12-dm-crypt.rst](linux-v6.12-dm-crypt.rst) | Linux kernel documentation, dm-crypt target: the table format, IV generators, the keyring key reference, the `integrity:<bytes>:<type>` option; tag `v6.12` | Final (kernel ABI) | GPL-2.0 | `pkg/dmcrypt`, `internal/dm`, `internal/integrity` |
 | not copied | Linux kernel documentation, dm-integrity target `Documentation/admin-guide/device-mapper/dm-integrity.rst`: the table arguments, the superblock and the first-use format sequence; tag `v6.12`. Obtain it from <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/Documentation/admin-guide/device-mapper/dm-integrity.rst?h=v6.12> | Final (kernel ABI) | GPL-2.0 | `pkg/dmcrypt` (`formatintegrity.go`, `activate.go`), `internal/dm` (`IntegritySuperblock`), `internal/integrity` |
@@ -37,9 +38,9 @@ A draft is adopted at one pinned revision. A new revision, or the final text, up
 
 ## Formats with no published standard
 
-- The `systemd-fido2`, `systemd-recovery` and `systemd-tpm2` token JSON schemas are defined by systemd's source, not by a standard. `internal/header` and `pkg/luks2` carry them field for field, as systemd 255 and cryptsetup 2.7.0 write them.
+- The `systemd-fido2`, `systemd-recovery` and `systemd-tpm2` token JSON schemas are defined by systemd's source, not by a standard. `internal/header` and `pkg/luks2` keep every member of a token, and `pkg/keyprovider` writes the `systemd-fido2` one, as systemd 255 and cryptsetup 2.7.0 write them.
 - TPM: the code implements no TPM protocol. A `systemd-tpm2` token is preserved unchanged through a header rewrite.
-- `pkg/filesystem` drives each filesystem's own tools (`mkfs.*`, `fsck.*`, `blkid`) and implements no on-disk filesystem format.
+- `pkg/filesystem` drives each filesystem's own tools (`mkfs.*`, `e2fsck`, `xfs_repair`, `fsck.fat`, `zpool`, `zfs`, `blkid`) and implements no on-disk filesystem format.
 
 ## Sources
 
