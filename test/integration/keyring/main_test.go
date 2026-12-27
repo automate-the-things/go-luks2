@@ -13,7 +13,9 @@ import (
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
-// TestMain records the host state this suite is about to create.
+// TestMain runs the tests between BeginSuite, which records this run's temp root
+// and reaps what dead runs left behind, and Finish, which removes what this run
+// recorded.
 func TestMain(m *testing.M) {
 	suite, err := harness.BeginSuite(os.Stderr)
 	if err != nil {
