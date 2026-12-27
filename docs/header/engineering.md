@@ -189,6 +189,7 @@ fixture and checks that `ReencryptInit` rebuilds it byte for byte.
 | `ErrUnsupported` | The checksum algorithm field names anything but `sha256`; on unlock, a header with other than one segment, or a segment on dm-integrity that is not a supported combination for its volume key size; on reencryption, a mode other than `reencrypt`, a direction other than `forward`, a resilience other than `checksum`, `journal` or `none`, a data cipher other than `aes-xts-plain64` or `aes-cbc-essiv:sha256`, or a segment with integrity (`checkReencryptSupported`, `reencryptSideOf` in `pkg/luks2/reencrypt.go`) |
 | `ErrUnsupportedRequirement` | A write or unlock met a mandatory requirement this library does not implement |
 | `ErrPrimaryHeaderCurrent` | `RestorePrimaryHeader` would roll the volume back; use `ReplacePrimaryHeader` deliberately |
+| `ErrNoSpace` | The metadata, encoded again, does not fit in the header area, on a restore as on any other header write; nothing is written |
 | `ErrDeviceChanged` | Not returned by the header operations: a claim re-opens the locked descriptor itself, not the path, so a re-pointed path cannot reach it; the sentinel stays exported for `errors.Is` |
 | `LockTimeoutError` | The device's lock was held in a conflicting mode (a writer against a read, or anyone against a write) for the lock wait, `DefaultLockWait` unless `WithLockWait` sets another |
 

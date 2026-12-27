@@ -156,3 +156,43 @@ func TestRestorePrimaryHeaderDoesNotRollBackACurrentPrimary(t *testing.T) {
 		}
 	})
 }
+
+// TestRestoreReportsMetadataThatDoesNotFitAsNoSpace: a foreign writer may store
+// a character as itself where this encoder writes a longer escape, so a copy
+// that fits as read can outgrow the header area when it is restored.
+func TestRestoreReportsMetadataThatDoesNotFitAsNoSpace(t *testing.T) {
+	defer parallel(t)()
+	path := newImage(t, "restore-no-space.img")
+	formatWithLibrary(t, path)
+	hdr, metadata, err := readHeaderForTest(path)
+	if err != nil {
+		t.Fatalf("ReadHeader: %v", err)
+	}
+
+	const placeholder = "placeholder"
+	metadata.Tokens = map[string]*header.Token{"0": {Type: placeholder, Keyslots: []string{}}}
+	encoded, area, err := encodeMetadata(hdr, metadata)
+	if err != nil {
+		t.Fatalf("encodeMetadata: %v", err)
+	}
+	// Three bytes each as stored, six as Go escapes them.
+	encoded = bytes.Replace(encoded, []byte(placeholder), bytes.Repeat([]byte("\u2028"), 2500), 1)
+
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := header.WriteEncodedHeader(f, hdr, encoded, area, (*os.File).Sync); err != nil {
+		t.Fatalf("WriteEncodedHeader: %v", err)
+	}
+	writeBytesAt(t, path, header.HeaderSize, []byte("torn"))
+	before := readAreaBytes(t, path, 0, 2*header.HeaderMinSize)
+
+	if err := restorePrimaryHeaderForTest(path); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("RestorePrimaryHeader = %v, want ErrNoSpace", err)
+	}
+	if !bytes.Equal(before, readAreaBytes(t, path, 0, 2*header.HeaderMinSize)) {
+		t.Fatal("a refused restore changed the header")
+	}
+}

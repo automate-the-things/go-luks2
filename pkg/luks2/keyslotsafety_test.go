@@ -559,6 +559,43 @@ func TestAKeyslotThatDoesNotOpenOnceWrittenIsRolledBack(t *testing.T) {
 	})
 }
 
+// TestARolledBackChangeKeepsTheOldPriority: the keyslot a failed ChangeKeyslot
+// restores is the old one whole, not the old one at the priority asked for.
+func TestARolledBackChangeKeepsTheOldPriority(t *testing.T) {
+	defer parallel(t)()
+	path := formattedVolumeImage(t, "rollback-priority.img", "", "")
+	ctx := context.Background()
+
+	v, err := Open(ctx, path, withTestSys(corruptTheNextWrittenArea(t)))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = v.Close() }()
+
+	original := newTestPassphrase(t)
+	defer func() { _ = original.Destroy() }()
+	key, err := v.Unlock(ctx, original)
+	if err != nil {
+		t.Fatalf("Unlock failed: %v", err)
+	}
+	defer key.Destroy()
+
+	rotated := newPassphraseEnclave(t, rotatedPassphrase)
+	defer func() { _ = rotated.Destroy() }()
+	if _, err := v.ChangeKeyslot(ctx, key, rotated, KeyslotParams{Priority: PriorityIgnore}); !errors.Is(err, ErrWrongKey) {
+		t.Fatalf("ChangeKeyslot = %v, want ErrWrongKey from the rolled-back write", err)
+	}
+
+	h, err := v.Header(ctx)
+	if err != nil {
+		t.Fatalf("Header failed: %v", err)
+	}
+	slots := h.Keyslots()
+	if len(slots) != 1 || slots[0].Priority != PriorityNormal {
+		t.Fatalf("keyslots after the rollback = %+v, want one at PriorityNormal", slots)
+	}
+}
+
 // TestRecoveryKeysAreAtLeast256BitsInAKnownFormat is A4.
 func TestRecoveryKeysAreAtLeast256BitsInAKnownFormat(t *testing.T) {
 	defer parallel(t)()

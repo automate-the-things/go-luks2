@@ -42,7 +42,7 @@ type mutualWriteOp struct {
 
 var mutualWriteOps = []mutualWriteOp{
 	{"AddKey", func(d string, sys volumeSys) error {
-		_, err := addKeyWithPolicy(context.Background(), d, []byte(laneDPassphrase), []byte(mutualNewPassphrase),
+		_, err := addKeyWithPolicy(context.Background(), d, []byte(formattedLoopPassphrase), []byte(mutualNewPassphrase),
 			&addKeyOptionsForTest{KDFType: kdfTypePBKDF2, PBKDFIterTime: 1}, callerSuppliedCredential, sys)
 		return err
 	}, func(t *testing.T, d string) {
@@ -52,7 +52,7 @@ var mutualWriteOps = []mutualWriteOp{
 		return removeKeyForTest(d, []byte(mutualSlotOnePassphrase), 1, withTestSys(sys))
 	}, func(t *testing.T, d string) { assertNoKeyslot(t, d, "1") }},
 	{"KillSlot", func(d string, sys volumeSys) error {
-		return killSlotForTest(d, []byte(laneDPassphrase), 1, withTestSys(sys))
+		return killSlotForTest(d, []byte(formattedLoopPassphrase), 1, withTestSys(sys))
 	}, func(t *testing.T, d string) { assertNoKeyslot(t, d, "1") }},
 	{"ChangeKey", func(d string, sys volumeSys) error {
 		return changeKeyWithSys(d, []byte(mutualSlotOnePassphrase), []byte(mutualNewPassphrase), 1, sys)
@@ -91,8 +91,8 @@ var mutualWriteOps = []mutualWriteOp{
 // every operation has something to act on.
 func mutualFixture(t *testing.T) string {
 	t.Helper()
-	loop, _ := laneDLoop(t)
-	if _, err := addKeyForTest(loop, []byte(laneDPassphrase), []byte(mutualSlotOnePassphrase), &addKeyOptionsForTest{KDFType: kdfTypePBKDF2, PBKDFIterTime: 1}); err != nil {
+	loop, _ := formattedLoop(t)
+	if _, err := addKeyForTest(loop, []byte(formattedLoopPassphrase), []byte(mutualSlotOnePassphrase), &addKeyOptionsForTest{KDFType: kdfTypePBKDF2, PBKDFIterTime: 1}); err != nil {
 		t.Fatalf("AddKey: %v", err)
 	}
 	if err := setTokenJSONForTest(loop, 2, []byte(`{"type":"x-mutual-fixture","keyslots":[]}`)); err != nil {
@@ -108,8 +108,8 @@ func assertMutualResult(t *testing.T, device string, sequenceBefore uint64, op m
 	t.Helper()
 	mustCryptsetupPassphrase(t, "", "isLuks", device)
 	mustCryptsetupPassphrase(t, "", "luksDump", device)
-	mustCryptsetupPassphrase(t, laneDPassphrase, "open", "--test-passphrase", "--key-slot", "0", device)
-	if err := testKeyForTest(device, []byte(laneDPassphrase)); err != nil {
+	mustCryptsetupPassphrase(t, formattedLoopPassphrase, "open", "--test-passphrase", "--key-slot", "0", device)
+	if err := testKeyForTest(device, []byte(formattedLoopPassphrase)); err != nil {
 		t.Errorf("TestKey: %v", err)
 	}
 	primary, metadata, err := readHeaderForTest(device)

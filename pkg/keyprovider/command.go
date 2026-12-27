@@ -280,13 +280,18 @@ func (p *Command) run(ctx context.Context) (enclave.ByteAccess, int, error) {
 		return nil, 0, readErr
 	case waitErr != nil:
 		custody.Release(buf)
-		return nil, 0, &HelperError{
+		failed := &HelperError{
 			Path:     p.path,
 			ExitCode: exitCodeOf(waitErr),
 			Stderr:   stderr.String(),
 			Kind:     ErrHelperFailed,
 			Err:      waitErr,
 		}
+		// The helper can die of ctx ending before the watcher above sees Done.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, 0, &errs.Error{Kind: ctxErr, Detail: p.path + " did not finish", Err: failed}
+		}
+		return nil, 0, failed
 	}
 
 	return buf, n, nil
