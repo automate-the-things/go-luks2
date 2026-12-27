@@ -350,9 +350,9 @@ honest if one is ever added.
 Integration tests live under `test/integration/<package>/`, except
 `test/internal/harness/system_integration_test.go` and five white-box files in
 `pkg/luks2` (`canonicalconformance_integration_test.go`,
-`laneloop_integration_test.go`, `lockcompat_integration_test.go`,
+`formattedloop_integration_test.go`, `lockcompat_integration_test.go`,
 `lockwait_integration_test.go` and `pinnedpaths_integration_test.go`).
-`laneloop_integration_test.go` tests `laneDLoop`, the loop device helper that
+`formattedloop_integration_test.go` tests `formattedLoop`, the loop device helper that
 three of the others share. Each of the other four overrides a `volumeSys` field that
 no exported API may carry: `cryptoRand`, `newUUID` and `digestIterationsFor`
 for byte-for-byte conformance against a cryptsetup-written image,
@@ -473,9 +473,9 @@ identity derived from its header before it is activated
 fails on a test under `test/integration` or `pkg/` that creates either any
 other way, except the functions it names with a reason.
 
-The exception is `laneDLoop` in `pkg/luks2/pinnedfixtures_test.go`. `pkg/luks2`
+The exception is `formattedLoop` in `pkg/luks2/pinnedfixtures_test.go`. `pkg/luks2`
 cannot import the harness, so no ledger records its loop devices. They release
-themselves instead: `laneDLoop` sets the autoclear flag and holds a descriptor
+themselves instead: `formattedLoop` sets the autoclear flag and holds a descriptor
 on the device for the whole test, and the kernel detaches the device when that
 descriptor closes, at the test's cleanup or when the process is killed. A
 process killed in the short time between attaching the device and setting the

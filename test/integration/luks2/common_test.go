@@ -490,13 +490,13 @@ func readJSONArea(t *testing.T, path string) []byte {
 	return buf[:end]
 }
 
-// laneDLoop formats a fresh image attached to a loop device and returns the
+// formattedLoop formats a fresh image attached to a loop device and returns the
 // loop device and the image path.
-func laneDLoop(t *testing.T) (loop, image string) {
+func formattedLoop(t *testing.T) (loop, image string) {
 	t.Helper()
 	requireRoot(t)
 
-	image = canonicalImage(t, "lane-d.img")
+	image = canonicalImage(t, "formatted-loop.img")
 	loopDev, err := harness.SetupLoopDevice(image)
 	if err != nil {
 		t.Fatalf("SetupLoopDevice: %v", err)

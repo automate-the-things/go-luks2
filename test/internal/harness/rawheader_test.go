@@ -192,32 +192,32 @@ func TestWipeKeyslotOnAMissingFileFails(t *testing.T) {
 	}
 }
 
-func TestGetVolumeInfoReportsTheFormattedContainer(t *testing.T) {
+func TestVolumeInfoReportsTheFormattedContainer(t *testing.T) {
 	path := formatRawHeaderFixture(t)
-	info, err := GetVolumeInfo(path)
+	info, err := VolumeInfo(path)
 	if err != nil {
-		t.Fatalf("GetVolumeInfo(%q) = %v", path, err)
+		t.Fatalf("VolumeInfo(%q) = %v", path, err)
 	}
 	if info.UUID == "" {
-		t.Error("GetVolumeInfo().UUID is empty")
+		t.Error("VolumeInfo().UUID is empty")
 	}
 	if info.Version != 2 {
-		t.Errorf("GetVolumeInfo().Version = %d, want 2", info.Version)
+		t.Errorf("VolumeInfo().Version = %d, want 2", info.Version)
 	}
 	if info.Cipher == "" {
-		t.Error("GetVolumeInfo().Cipher is empty")
+		t.Error("VolumeInfo().Cipher is empty")
 	}
 	if len(info.ActiveKeyslots) == 0 {
-		t.Error("GetVolumeInfo().ActiveKeyslots is empty, want the formatting keyslot")
+		t.Error("VolumeInfo().ActiveKeyslots is empty, want the formatting keyslot")
 	}
 	if info.Metadata == nil {
-		t.Error("GetVolumeInfo().Metadata is nil")
+		t.Error("VolumeInfo().Metadata is nil")
 	}
 }
 
-func TestGetVolumeInfoOnAMissingFileFails(t *testing.T) {
-	if _, err := GetVolumeInfo(filepath.Join(t.TempDir(), "absent.img")); err == nil {
-		t.Fatal("GetVolumeInfo on a missing file = nil, want the open error")
+func TestVolumeInfoOnAMissingFileFails(t *testing.T) {
+	if _, err := VolumeInfo(filepath.Join(t.TempDir(), "absent.img")); err == nil {
+		t.Fatal("VolumeInfo on a missing file = nil, want the open error")
 	}
 }
 
