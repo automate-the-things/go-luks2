@@ -77,10 +77,8 @@ func (p Params) validate() error {
 	}
 	if p.Standard == NoStandard {
 		for _, pattern := range p.Patterns {
-			switch pattern {
-			case Zeros, Ones, Random:
-			default:
-				return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: fmt.Sprintf("unknown wipe pattern %d", pattern)}
+			if err := pattern.validate(); err != nil {
+				return err
 			}
 		}
 	}
@@ -187,13 +185,12 @@ type passStream struct {
 // newPassStream draws a fresh key and IV for a Random pass. Zeros and Ones
 // need neither.
 func newPassStream(pattern Pattern) (*passStream, error) {
+	if err := pattern.validate(); err != nil {
+		return nil, err
+	}
 	s := &passStream{pattern: pattern}
-	switch pattern {
-	case Zeros, Ones:
+	if pattern != Random {
 		return s, nil
-	case Random:
-	default:
-		return nil, &errs.Error{Kind: errs.ErrInvalidArgument, Detail: fmt.Sprintf("unknown wipe pattern %d", pattern)}
 	}
 
 	key := make([]byte, 32)

@@ -544,9 +544,9 @@ func TestSanitizeVerifyAlwaysRunsEvenWithoutAStandard(t *testing.T) {
 	}
 }
 
-// TestSanitizeVerifyNeverSkipsAStandardsVerification: NoVerify's successor,
-// VerifyNever, turns verification off even for a standard that requires it --
-// the medium here would fail it if it ran.
+// TestSanitizeVerifyNeverSkipsAStandardsVerification: VerifyNever turns
+// verification off even for a standard that requires it -- the medium here
+// would fail it if it ran.
 func TestSanitizeVerifyNeverSkipsAStandardsVerification(t *testing.T) {
 	path := writeFixture(t, 16*1024, 0xAA)
 	s := baseSys()
