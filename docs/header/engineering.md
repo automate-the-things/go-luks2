@@ -184,12 +184,15 @@ fixture and checks that `ReencryptInit` rebuilds it byte for byte.
 | Error | Meaning |
 |---|---|
 | `ErrInvalidHeader` | A rule about the header as a whole failed (magic, checksum, structure, a member named twice) |
-| `ErrInvalidArgument` | `FormatParams.MetadataSize` is neither zero nor a power of two from 16 KiB to 4 MiB (`validateMetadataSize`) |
-| `ErrNotLUKS2` | The device is LUKS1, not LUKS2 |
+| `ErrInvalidArgument` | `FormatParams.MetadataSize` is neither zero nor a power of two from 16 KiB to 4 MiB (`validateMetadataSize`); on a restore, the path is neither a regular file nor a device |
+| `ErrNotLUKS2` | The primary header names a LUKS version other than 2, such as LUKS1. `SecondaryHeader` and both restore methods return `ErrInvalidHeader` for such a device, because it has no secondary copy |
 | `ErrUnsupported` | The checksum algorithm field names anything but `sha256`; on unlock, a header with other than one segment, or a segment on dm-integrity that is not a supported combination for its volume key size; on reencryption, a mode other than `reencrypt`, a direction other than `forward`, a resilience other than `checksum`, `journal` or `none`, a data cipher other than `aes-xts-plain64` or `aes-cbc-essiv:sha256`, or a segment with integrity (`checkReencryptSupported`, `reencryptSideOf` in `pkg/luks2/reencrypt.go`) |
 | `ErrUnsupportedRequirement` | A write or unlock met a mandatory requirement this library does not implement |
 | `ErrPrimaryHeaderCurrent` | `RestorePrimaryHeader` would roll the volume back; use `ReplacePrimaryHeader` deliberately |
 | `ErrNoSpace` | The metadata, encoded again, does not fit in the header area, on a restore as on any other header write; nothing is written |
+| `ErrDeviceInUse` | A restore could not claim the block device exclusively: it is mounted, mapped or held open exclusively; nothing is written |
+| `ErrReadOnly` | A restore on a volume opened with `WithReadOnly` |
+| `ErrClosed` | A header method on a closed `*Volume` |
 | `ErrDeviceChanged` | Not returned by the header operations: a claim re-opens the locked descriptor itself, not the path, so a re-pointed path cannot reach it; the sentinel stays exported for `errors.Is` |
 | `LockTimeoutError` | The device's lock was held in a conflicting mode (a writer against a read, or anyone against a write) for the lock wait, `DefaultLockWait` unless `WithLockWait` sets another |
 
