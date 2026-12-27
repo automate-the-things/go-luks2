@@ -1,6 +1,6 @@
 # FIPS 140-3 — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
 > Conflicts with this document are defects. Fix them here first.
 
 The Go API, embedded transport only. go-luks2 is an embedded Go
@@ -60,7 +60,7 @@ non-approved keyslots removed.
 
 | Identifier | Meaning |
 |---|---|
-| `ErrFIPSNotApproved` | The requested algorithm is not approved by the Go Cryptographic Module and the process runs in FIPS mode (Argon2, SHA-1, or `aes-cbc-essiv:sha256` as the data cipher of a rotation; the cipher refusal matches `ErrUnsupported` too) |
+| `ErrFIPSNotApproved` | The requested algorithm is not approved by the Go Cryptographic Module and the process runs in FIPS mode: Argon2, SHA-1, `aead` integrity, an AES-CBC keyslot area or one whose key is not 256 or 512 bits, or `aes-cbc-essiv:sha256` as the data cipher of a rotation. The keyslot area and rotation refusals match `ErrUnsupported` too |
 | `ErrFIPSImportRequired`, `*FIPSImportRequiredError` (`Device`, `Keyslots`, `Digests`) | The refusal of a volume that needs `MigrateToFIPS`; `Keyslots` and `Digests` are `[]NonApprovedKDF` |
 | `NonApprovedKDF` (`ID`, `Type`, `Hash`, `Reason`), `(NonApprovedKDF).String()` | One keyslot or digest the policy does not approve, and why |
 | `ErrFIPSMigration`, `*FIPSMigrationError` (`Device`, `Stage`, `State`, `Err`) | A failed `MigrateToFIPS` |
