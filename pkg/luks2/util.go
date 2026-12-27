@@ -25,7 +25,7 @@ var custody = secret.System()
 // custody, its randomness and its FIPS mode, read at the call so a test that
 // substitutes one of them is honored.
 func afCodec(sys volumeSys) af.Codec {
-	return af.Codec{Custody: custody, Rand: sys.cryptoRand, FIPS: sys.fipsMode()}
+	return af.Codec{Custody: sys.custody, Rand: sys.cryptoRand, FIPS: sys.fipsMode()}
 }
 
 // kdfDeriver builds the internal/kdf.Deriver each KDF call runs through,
