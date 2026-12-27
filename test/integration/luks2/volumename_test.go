@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
 // Every device-mapper name a call here creates or removes must come from runVolume; calleeName resolves qualified calls to their selector name.
@@ -214,8 +216,8 @@ func TestTheGateCatchesEveryCallItCovers(t *testing.T) {
 	}
 }
 
-// TestSanitizeNameTermKeepsNamesLegal pins the character rule at this end
-// too, matching test/internal/harness.SanitizeNameTerm's own cases.
+// TestSanitizeNameTermKeepsNamesLegal pins the character rule of
+// harness.SanitizeNameTerm, which runVolume's names go through.
 func TestSanitizeNameTermKeepsNamesLegal(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"1774-dl4fv4rhvelp", "1774-dl4fv4rhvelp"},
@@ -224,27 +226,10 @@ func TestSanitizeNameTermKeepsNamesLegal(t *testing.T) {
 		{"tab\there", "tab-here"},
 		{"unicode-é", "unicode--"},
 	} {
-		if got := sanitizeNameTerm(tc.in); got != tc.want {
-			t.Errorf("sanitizeNameTerm(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := harness.SanitizeNameTerm(tc.in); got != tc.want {
+			t.Errorf("SanitizeNameTerm(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
-}
-
-// sanitizeNameTerm mirrors test/internal/harness.SanitizeNameTerm's
-// character rule for the test above; this package otherwise reaches the
-// real one only indirectly, through runSuite.VolumeName.
-func sanitizeNameTerm(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('-')
-		}
-	}
-	return b.String()
 }
 
 func callsRunVolume(e ast.Expr) bool {
