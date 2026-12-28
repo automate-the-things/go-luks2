@@ -221,7 +221,7 @@ volume. Selection follows go-xkms's
 A `*luks2.Volume` handle (`Open`) pins one descriptor and nothing else; every
 method takes the lock it needs on that descriptor, does its I/O, and releases
 the lock — no lock is held between calls, matching cryptsetup's own
-behaviour. Unlock and activation are two calls: `(*Volume).Unlock(ctx, pass)
+behavior. Unlock and activation are two calls: `(*Volume).Unlock(ctx, pass)
 (*Key, error)` derives and verifies the key without touching dm-crypt, and
 `dmcrypt.Activate(ctx, v, key, name)` calls `v.Target(ctx, key)` (re-reads the
 header under the shared lock and re-verifies the key against its digest, so a
