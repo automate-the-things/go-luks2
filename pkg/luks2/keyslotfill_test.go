@@ -74,7 +74,7 @@ func requireRandomFill(t *testing.T, what string, b []byte) {
 func TestWriteRandomFillsExactlyTheRequestedRange(t *testing.T) {
 	const (
 		prefix = 512
-		fill   = 128 * 1024 // spans several randomFillChunk writes
+		fill   = 128 * 1024 // spans more than one keyslotWipeChunk write
 		suffix = 512
 	)
 
@@ -143,7 +143,7 @@ func TestWriteRandomWritesNothingForANonPositiveSize(t *testing.T) {
 }
 
 // TestWriteRandomCancelledBeforeTheFirstChunkWritesNothing pins that a
-// random fill checks ctx per 1 MiB chunk: ctx is checked before every chunk,
+// random fill checks ctx once per chunk: ctx is checked before every chunk,
 // including the first, so a ctx already canceled leaves the file untouched
 // and reports ctx.Err()'s kind with how many bytes were written (zero).
 func TestWriteRandomCancelledBeforeTheFirstChunkWritesNothing(t *testing.T) {
