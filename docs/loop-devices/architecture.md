@@ -111,8 +111,8 @@ attached for the open volume. On a failure after the attach, the device
 and `luks-auto` could not be closed: the device then stays attached under the
 mapping.
 
-`open` does not attach. Given an image file it refuses with `not a block
-device: <path>`; the operator attaches one first (`losetup -f --show <file>`) and
+`open` does not attach. Given an image file it refuses with `identify the
+device to map <path>`; the operator attaches one first (`losetup -f --show <file>`) and
 opens the loop device.
 
 Nothing is persisted. The only state is the kernel's, read back from
