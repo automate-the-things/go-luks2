@@ -52,7 +52,7 @@ chosen when a caller does not set one (see
   platform's IAM. `RemoveKeyslot(ctx, slot)` (`pkg/luks2/keyslot_v2.go`)
   takes no credential.
 - **`ChangeKeyslot` ignoring `KeyslotParams.KDF`.** Rejected: cryptsetup's
-  luksChangeKey honours `--pbkdf`, `--iter-time` and
+  luksChangeKey honors `--pbkdf`, `--iter-time` and
   `--pbkdf-force-iterations`, and a CLI flag that does nothing is a defect
   (`TestVolumeChangeKeyslotWithAnExplicitKDFRecostsTheSlot`).
 - **`PriorityNormal`, or a `*Priority`, as "not asked for".** Rejected:
@@ -175,7 +175,7 @@ to completion, and are never moved into a goroutine that a cancellation would
 abandon. `ctx` is observed at the boundaries around derivations instead:
 
 - before each derivation, and again after it: a derivation that finishes
-  after `ctx` was cancelled has its output cleared and returns `ctx.Err()`
+  after `ctx` was canceled has its output cleared and returns `ctx.Err()`
   (`Deriver.DerivePlain` in `internal/kdf/kdf.go`);
 - between keyslots in a scan, before the next keyslot's derivation starts
   (`getMasterKeySlot` in `pkg/luks2/keyslot.go`);
@@ -190,7 +190,7 @@ probe, but `benchmarkPBKDF2` (`pkg/luks2/kdf.go`) passes
 therefore at most one derivation, which the per-keyslot cost ceilings and the
 per-operation budget above bound, or one calibration when a PBKDF2 keyslot is
 being written.
-`kdfcancellation_test.go` pins the destroyed-output behaviour, and
+`kdfcancellation_test.go` pins the destroyed-output behavior, and
 `TestVerifyKeyAgainstDigestsObservesCancellationBetweenDigests` pins the
 digest checks: a cancellation during the first of several digests stops the
 next one from running.
