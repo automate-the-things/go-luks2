@@ -474,7 +474,7 @@ func reencryptStart(ctx context.Context, dev *keyslotDevice, oldKey, newKey encl
 	}
 	final := side
 	if p.SectorSize > side.sectorSize {
-		final.sectorBytes = uint64(p.SectorSize)
+		final.sectorBytes = uint64(p.SectorSize) // #nosec G115 -- above side.sectorSize, which reencryptSideOf holds to at least 512
 	}
 	if err := reencryptHoldsData(reencryptAlignedSize(size, side, final)); err != nil {
 		return err

@@ -40,9 +40,10 @@ func requireCacheMatchesMediumOf(ctx context.Context, cached io.ReaderAt, path s
 		return nil
 	}
 	size := binary.BigEndian.Uint64(head[8:16])
-	if !header.IsLegalHeaderSize(size) {
+	area, err := safeUint64ToInt(size)
+	if err != nil || !header.IsLegalHeaderSize(size) {
 		return nil
 	}
-	_, err = device.CompareRegion(ctx, cached, path, sources, 2*int(size), sys.readDeviceDirect)
+	_, err = device.CompareRegion(ctx, cached, path, sources, 2*area, sys.readDeviceDirect)
 	return err
 }

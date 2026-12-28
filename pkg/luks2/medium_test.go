@@ -9,8 +9,10 @@ package luks2
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
+	"github.com/jeremyhahn/go-luks2/internal/header"
 	"golang.org/x/sys/unix"
 )
 
@@ -452,6 +455,14 @@ func TestRequireCacheMatchesMedium(t *testing.T) {
 		plain, _ := patternFile(t, diskDir(t), 4*testBlockSize)
 		if err := requireCacheMatchesMedium(plain, testVolumeSys()); err != nil {
 			t.Fatalf("got %v", err)
+		}
+		for _, size := range []uint64{0, 3 * header.HeaderMinSize, 2 * header.HeaderMaxSize, 1 << 63, math.MaxUint64} {
+			image := readPrefix(t, device, headers)
+			binary.BigEndian.PutUint64(image[8:16], size)
+			placeImage(t, plain, image)
+			if err := requireCacheMatchesMedium(plain, testVolumeSys()); err != nil {
+				t.Fatalf("a header size field of %d: got %v", size, err)
+			}
 		}
 	})
 }
