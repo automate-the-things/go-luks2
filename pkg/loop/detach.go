@@ -21,7 +21,8 @@ import (
 
 // DetachState says what became of a detach request the kernel accepted: whether
 // the release has happened yet. It has a meaning only when the error returned
-// with it is nil; a failed detach also returns the zero value, [Released].
+// with it is nil: [Released] is the zero value, so a failed detach returns it
+// too.
 type DetachState int
 
 const (
@@ -43,9 +44,10 @@ const (
 // Detach detaches the device and waits until the release is OBSERVED before
 // returning.
 //
-// That is the promise callers have always read into it, and it holds in
-// every case but one. If something else still holds the device when the
-// wait's bound expires -- a mounted filesystem, a dm-crypt mapping -- the
+// That is the promise callers have always read into it, and with a nil error
+// it holds in every case but one. If something else still holds the device
+// when the wait's bound of two seconds expires -- a mounted filesystem, a
+// dm-crypt mapping -- the
 // kernel has accepted the request and will complete it when the last user
 // goes away, and this returns [Deferred] with the device still attached.
 // That case is a success: it is what `losetup -d` reports for a busy
@@ -65,9 +67,16 @@ const (
 // The device is detached only while it is still backed by the file it was
 // backed by when this Device was obtained -- the same device and inode, read
 // with LOOP_GET_STATUS64 on the descriptor LOOP_CLR_FD is then sent on. A
-// device since released and attached to another file is refused with
-// [ErrDeviceReassigned], and one with nothing attached any more with an
-// error matching ErrIO; neither is touched.
+// device since released and attached to another file, or attached to one when
+// [Lookup] found it with none, is refused with [ErrDeviceReassigned], and one
+// with nothing attached any more with an error matching luks2.ErrIO and
+// unix.ENXIO; neither is touched. So a second Detach after a release fails.
+//
+// Two errors can follow a request the kernel accepted, and the device may
+// still be released after them: [ErrDetachIncomplete], when the bound expires
+// with no release and no autoclear flag observed, and the error of ctx, when
+// ctx ends during the wait. A ctx that has already ended sends no request. Any
+// other failure matches luks2.ErrIO and the system error.
 func (d *Device) Detach(ctx context.Context) (DetachState, error) {
 	state, err := detachDevice(ctx, d.path, d.ident, d.sys, d.sys.readState)
 	return state, errs.At("loop", "Device.Detach", d.path, err)

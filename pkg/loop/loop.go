@@ -5,10 +5,11 @@
 //go:build linux
 
 // Package loop attaches and detaches Linux loop devices and finds the one
-// backing a given file. It is root-only: LOOP_SET_FD and LOOP_CLR_FD require
-// CAP_SYS_ADMIN (or, with LOOP_SET_FD, ownership-equivalent privilege on most
-// kernels), and /sys/block is readable but the device nodes under /dev
-// generally are not, to an unprivileged caller.
+// backing a given file. It is meant to run as root: /sys/block is readable to
+// an unprivileged caller, but /dev/loop-control and the loop device nodes
+// generally are not. [Attach] and [Device.Detach] open them read-write, and
+// [Find] and [Lookup] open the node of a device that is attached to a file. An
+// open refused for lack of access matches luks2.ErrIO and os.ErrPermission.
 package loop
 
 import (
@@ -35,7 +36,7 @@ const defaultNodeTimeout = 2 * time.Second
 // defaultNodePoll is the re-check interval while waiting for the node.
 const defaultNodePoll = 500 * time.Microsecond
 
-// defaultDetachTimeout bounds [Device.Detach]'s wait; reaching it means something still holds the device.
+// defaultDetachTimeout bounds [Device.Detach]'s wait; reaching it means no release was observed.
 const defaultDetachTimeout = 2 * time.Second
 
 // defaultDetachPoll is the re-check interval while waiting for release.
@@ -112,7 +113,8 @@ func (s sys) readState(device string) (loopState, error) {
 }
 
 // Device is a handle to a Linux loop device, obtained from [Attach], [Find]
-// or [Lookup].
+// or [Lookup]. It holds no open descriptor, so there is nothing to close, and
+// dropping it leaves the loop device attached: only [Device.Detach] detaches.
 type Device struct {
 	path    string
 	backing string
@@ -129,13 +131,21 @@ type backingIdentity struct {
 // Path returns the device's node, such as "/dev/loop0".
 func (d *Device) Path() string { return d.path }
 
-// BackingFile returns the absolute path of the file the device is attached
-// to, or "" if it is not currently attached to one (possible only for a
-// [Device] obtained from [Lookup]).
+// BackingFile returns the absolute path of the file the device was attached
+// to when this [Device] was obtained, or "" if it was attached to none
+// (possible only for a [Device] obtained from [Lookup]). It is not read again,
+// so it does not change after [Device.Detach].
 func (d *Device) BackingFile() string { return d.backing }
 
-// Attach creates a loop device backed by file and waits for its device node
-// to appear.
+// Attach attaches file, read-write and whole, to a free loop device. The
+// device stays attached until it is detached, also after this process exits.
+//
+// The kernel names a free device without reserving it, so Attach waits up to
+// two seconds for the device's node to appear and asks for another device when
+// a concurrent attach takes this one, up to 16 times. No node in that time is
+// [ErrNodeAbsent]. Every other failure matches luks2.ErrIO and the system
+// error, unix.EBUSY when every attempt lost its device, or the error of ctx
+// when ctx ended. Nothing is attached when Attach returns an error.
 func Attach(ctx context.Context, file string) (*Device, error) {
 	d, err := attach(ctx, file, defaultSys())
 	return d, errs.At("loop", "Attach", file, err)
