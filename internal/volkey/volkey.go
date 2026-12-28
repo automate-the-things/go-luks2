@@ -36,15 +36,21 @@ func New(e enclave.ByteAccess, keyslot int) *Key {
 // supplied directly rather than recovered from a keyslot.
 func (k *Key) Keyslot() int { return k.keyslot }
 
-// Size is the key's length in bytes.
-func (k *Key) Size() int { return k.enclave.Size() }
+// Size is the key's length in bytes, or 0 for a nil Key or one holding no
+// enclave.
+func (k *Key) Size() int {
+	if k == nil || k.enclave == nil {
+		return 0
+	}
+	return k.enclave.Size()
+}
 
 // Destroy releases the key's protected memory. It is safe to call on a nil
-// Key. The release outcome is dropped on purpose, matching
+// Key and on one holding no enclave. The release outcome is dropped on purpose, matching
 // secret.Custody.Release: there is nothing a caller can do differently for
 // any outcome go-enclave's Destroy can report on a release path.
 func (k *Key) Destroy() {
-	if k == nil {
+	if k == nil || k.enclave == nil {
 		return
 	}
 	_ = k.enclave.Destroy()

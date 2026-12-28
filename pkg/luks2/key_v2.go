@@ -87,8 +87,12 @@ func (v *Volume) unlockHeader(ctx context.Context, op string) (*device.Locked, s
 	if err := metadata.CheckRequirementsImplemented(); err != nil {
 		_ = locked.Unlock()
 		detail, _ := unsupportedRequirementDetail(err)
+		finish := "cryptsetup reencrypt --resume-only"
+		if resumableReencryption(metadata, v.sys) {
+			finish = "this library's (*Volume).ResumeReencrypt, or " + finish
+		}
 		return nil, "", nil, errAt(op, v.path, &errs.Error{Kind: ErrUnsupportedRequirement, Err: err,
-			Detail: "activate the volume: " + detail + "; the container must be finished or recovered with the tool that set the requirement (for an interrupted reencryption: cryptsetup reencrypt --resume-only) before it can be activated"})
+			Detail: "activate the volume: " + detail + "; the container must be finished or recovered with the tool that set the requirement (for an interrupted reencryption: " + finish + ") before it can be activated"})
 	}
 
 	segmentID, _, err := activationSegmentWithFIPS(metadata, v.sys.fipsMode)
@@ -98,6 +102,34 @@ func (v *Volume) unlockHeader(ctx context.Context, op string) (*device.Locked, s
 	}
 
 	return locked, segmentID, metadata, nil
+}
+
+// resumableReencryption reports whether the header records an interrupted
+// reencryption ResumeReencrypt accepts, as far as the header alone tells: the
+// credentials and the data are checked by the resume itself. A checksum run
+// stopped inside a hot zone is not reported, because ResumeReencrypt refuses
+// it when the data shows the zone written in part.
+func resumableReencryption(m *header.Metadata, sys volumeSys) bool {
+	state, in, err := m.ReencryptState()
+	if err != nil || !in || m.CheckRequirementsImplementedInReencryption() != nil {
+		return false
+	}
+	cipher := segmentEncryption(m, state.BackupFinal)
+	if checkReencryptSupported(state.Keyslot, cipher) != nil || reencryptFIPSCipher(sys.fipsMode(), cipher) != nil {
+		return false
+	}
+	from, err := reencryptSideOf(m, state.BackupPrevious, sys)
+	if err != nil {
+		return false
+	}
+	to, err := reencryptSideOf(m, state.BackupFinal, sys)
+	if err != nil || from.offset != to.offset {
+		return false
+	}
+	if state.Version < 2 || state.VerificationDigest == "" {
+		return false
+	}
+	return state.Keyslot.Resilience != header.ReencryptResilienceChecksum || len(state.InReencryption) == 0
 }
 
 // Unlock recovers the volume key by trying the keyslots bound to the volume's

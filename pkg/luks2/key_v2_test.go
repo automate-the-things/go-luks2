@@ -13,10 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/internal/volkey"
 )
@@ -489,6 +491,10 @@ func TestVolumeUnlockRefusesAContainerMidReencryption(t *testing.T) {
 	if !errors.As(err, &reqErr) || reqErr.Requirement != "online-reencrypt-v2" {
 		t.Fatalf("Unlock = %v, want the requirement named", err)
 	}
+	// The header carries no reencrypt keyslot, so ResumeReencrypt refuses it.
+	if text := err.Error(); strings.Contains(text, "ResumeReencrypt") || !strings.Contains(text, "cryptsetup reencrypt --resume-only") {
+		t.Fatalf("Unlock = %v, want cryptsetup named alone", err)
+	}
 	if kdfCalls != 0 {
 		t.Fatalf("the keyslot KDF ran %d time(s) for a container that cannot be activated", kdfCalls)
 	}
@@ -503,6 +509,119 @@ func TestVolumeUnlockRefusesAContainerMidReencryption(t *testing.T) {
 	if _, err := v.UnlockWithVolumeKey(context.Background(), vk); !errors.Is(err, ErrUnsupportedRequirement) {
 		t.Fatalf("UnlockWithVolumeKey = %v, want ErrUnsupportedRequirement", err)
 	}
+}
+
+// TestVolumeUnlockNamesResumeReencryptForARunItFinishes: the refusal of a
+// canceled rotation names ResumeReencrypt, which then finishes it.
+func TestVolumeUnlockNamesResumeReencryptForARunItFinishes(t *testing.T) {
+	f := rotFixture(t, 512)
+	v := rotOpen(t, f.path, reencTestSys())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := v.Reencrypt(ctx, rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t), Progress: func(ReencryptProgress) { cancel() }})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Reencrypt canceled after one zone: %v", err)
+	}
+
+	_, err = v.Unlock(context.Background(), txnPassphrase(t, conformancePassphrase))
+	if !errors.Is(err, ErrUnsupportedRequirement) {
+		t.Fatalf("Unlock = %v, want ErrUnsupportedRequirement", err)
+	}
+	for _, want := range []string{"(*Volume).ResumeReencrypt", "cryptsetup reencrypt --resume-only"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Unlock = %v, want it to name %s", err, want)
+		}
+	}
+	key, err := v.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{})
+	if err != nil {
+		t.Fatalf("ResumeReencrypt: %v", err)
+	}
+	key.Destroy()
+}
+
+// TestResumableReencryption: only a run ResumeReencrypt accepts is reported.
+func TestResumableReencryption(t *testing.T) {
+	f := newReencFixture(t, 512)
+	if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	edited := func(from, to string) func(*testing.T, *header.Metadata) {
+		return func(t *testing.T, m *header.Metadata) {
+			t.Helper()
+			id := reencryptStateOf(t, m).KeyslotID
+			raw, err := json.Marshal(m.Keyslots[id])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(raw), from) {
+				t.Fatalf("the reencrypt keyslot %s has no %s", raw, from)
+			}
+			var ks header.Keyslot
+			if err := json.Unmarshal([]byte(strings.Replace(string(raw), from, to, 1)), &ks); err != nil {
+				t.Fatal(err)
+			}
+			m.Keyslots[id] = &ks
+		}
+	}
+	segment := func(backup func(*header.ReencryptState) string, edit func(*header.Segment)) func(*testing.T, *header.Metadata) {
+		return func(t *testing.T, m *header.Metadata) {
+			t.Helper()
+			edit(m.Segments[backup(reencryptStateOf(t, m))])
+		}
+	}
+	previous := func(s *header.ReencryptState) string { return s.BackupPrevious }
+	final := func(s *header.ReencryptState) string { return s.BackupFinal }
+
+	for name, tc := range map[string]struct {
+		edit func(*testing.T, *header.Metadata)
+		fips bool
+		want bool
+	}{
+		"as started":       {want: true},
+		"as started, FIPS": {fips: true, want: true},
+		"no reencryption":  {edit: func(_ *testing.T, m *header.Metadata) { m.Config.Requirements = nil }},
+		"other requirement": {edit: func(_ *testing.T, m *header.Metadata) {
+			m.Config.Requirements.Mandatory = append(m.Config.Requirements.Mandatory, "inline-hw-tags")
+		}},
+		"unknown version": {edit: func(_ *testing.T, m *header.Metadata) {
+			m.Config.Requirements.Mandatory = []string{"online-reencrypt-v9"}
+		}},
+		"first version":      {edit: func(_ *testing.T, m *header.Metadata) { m.Config.Requirements.Mandatory = []string{"online-reencrypt"} }},
+		"backward":           {edit: edited(`"direction":"forward"`, `"direction":"backward"`)},
+		"unknown cipher":     {edit: segment(final, func(s *header.Segment) { s.Encryption = "serpent-xts-plain64" })},
+		"unknown old cipher": {edit: segment(previous, func(s *header.Segment) { s.Encryption = "serpent-xts-plain64" })},
+		"bad new sector":     {edit: segment(final, func(s *header.Segment) { s.SectorSize = 100 })},
+		"moved data":         {edit: segment(final, func(s *header.Segment) { s.Offset = "33554432" })},
+		"CBC":                {edit: segment(final, func(s *header.Segment) { s.Encryption = "aes-cbc-essiv:sha256" }), want: true},
+		"CBC, FIPS":          {edit: segment(final, func(s *header.Segment) { s.Encryption = "aes-cbc-essiv:sha256" }), fips: true},
+		"checksum hot zone": {edit: func(_ *testing.T, m *header.Metadata) {
+			m.Segments["0"].SetUnknownMember("flags", json.RawMessage(`["in-reencryption"]`))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, m, err := readHeaderForTest(f.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.edit != nil {
+				tc.edit(t, m)
+			}
+			sys := reencTestSys()
+			sys.fipsMode = func() fips.Mode { return fips.Mode(tc.fips) }
+			if got := resumableReencryption(m, sys); got != tc.want {
+				t.Errorf("resumableReencryption = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func reencryptStateOf(t *testing.T, m *header.Metadata) *header.ReencryptState {
+	t.Helper()
+	state, in, err := m.ReencryptState()
+	if err != nil || !in {
+		t.Fatalf("ReencryptState: in=%v, %v", in, err)
+	}
+	return state
 }
 
 // TestVolumeUnlockRefusesInlineHWTags: LUKS2 On-Disk Format 1.1.4's
