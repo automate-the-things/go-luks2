@@ -9,8 +9,6 @@ import (
 	"encoding/binary"
 	"io"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 )
@@ -26,35 +24,6 @@ var sysDevBlockRoot = device.DefaultSysDevBlockRoot
 // bytes from off, past the page cache.
 func readDirectAt(ctx context.Context, path string, off int64, n int, openFile device.OpenFunc) ([]byte, error) {
 	return device.ReadPastCache(ctx, "read the device past the page cache", path, off, n, openFile)
-}
-
-// statRdev stats path, following symlinks, and returns its raw device number.
-func statRdev(path string) (uint64, error) {
-	var st unix.Stat_t
-	if err := unix.Stat(path, &st); err != nil {
-		return 0, err
-	}
-	return uint64(st.Rdev), nil //nolint:unconvert // Rdev is not uint64 on every GOARCH
-}
-
-// mediumSource is one place the bytes of a device can be read past a cache:
-// path at offset.
-type mediumSource struct {
-	path   string
-	offset int64
-}
-
-// mediumSources returns every place device's bytes must be read past a cache (internal/device.MediumSources).
-func mediumSources(path string, nodeRdev func(string) (uint64, error)) ([]mediumSource, error) {
-	srcs, err := device.MediumSources(path, sysDevBlockRoot, nodeRdev)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]mediumSource, len(srcs))
-	for i, s := range srcs {
-		out[i] = mediumSource{path: s.Path, offset: s.Offset}
-	}
-	return out, nil
 }
 
 // requireCacheMatchesMediumOf refuses with ErrDeviceCacheStale if the header copies read through cached differ from the medium; path is for the reads past the cache.

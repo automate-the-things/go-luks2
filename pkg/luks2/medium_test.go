@@ -169,7 +169,7 @@ func newFakeSysfs(t *testing.T) *fakeSysfs {
 		if rdev, ok := f.rdev[path]; ok {
 			return rdev, nil
 		}
-		return statRdev(path)
+		return device.StatRdev(path)
 	}
 	if err := os.MkdirAll(sysDevBlockRoot, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
@@ -232,16 +232,16 @@ func TestMediumSourcesWalksTheStack(t *testing.T) {
 	}
 
 	t.Run("a regular file is its own medium", func(t *testing.T) {
-		got, err := mediumSources(file, statRdev)
-		if err != nil || !slices.Equal(got, []mediumSource{{path: file}}) {
+		got, err := device.MediumSources(file, sysDevBlockRoot, device.StatRdev)
+		if err != nil || !slices.Equal(got, []device.MediumSource{{Path: file}}) {
 			t.Fatalf("got %v, %v", got, err)
 		}
 	})
 	t.Run("a loop device with direct I/O adds its backing too", func(t *testing.T) {
 		f := newFakeSysfs(t)
 		f.loop(f.device("/dev/loop0", 7, 0, "loop0"), file, "1", "1024")
-		got, err := mediumSources("/dev/loop0", f.nodeRdev)
-		if err != nil || !slices.Equal(got, []mediumSource{{path: "/dev/loop0"}, {path: file, offset: 1024}}) {
+		got, err := device.MediumSources("/dev/loop0", sysDevBlockRoot, f.nodeRdev)
+		if err != nil || !slices.Equal(got, []device.MediumSource{{Path: "/dev/loop0"}, {Path: file, Offset: 1024}}) {
 			t.Fatalf("got %v, %v", got, err)
 		}
 	})
@@ -249,8 +249,8 @@ func TestMediumSourcesWalksTheStack(t *testing.T) {
 		f := newFakeSysfs(t)
 		f.loop(f.device("/dev/loop1", 7, 1, "loop1"), file, "0", "512")
 		f.loop(f.device("/dev/loop0", 7, 0, "loop0"), "/dev/loop1", "1", "4096")
-		got, err := mediumSources("/dev/loop0", f.nodeRdev)
-		want := []mediumSource{{path: "/dev/loop0"}, {path: "/dev/loop1", offset: 4096}, {path: file, offset: 4608}}
+		got, err := device.MediumSources("/dev/loop0", sysDevBlockRoot, f.nodeRdev)
+		want := []device.MediumSource{{Path: "/dev/loop0"}, {Path: "/dev/loop1", Offset: 4096}, {Path: file, Offset: 4608}}
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("got %v, %v; want %v", got, err, want)
 		}
@@ -261,7 +261,7 @@ func TestMediumSourcesWalksTheStack(t *testing.T) {
 		outer := f.device("/dev/loop0", 7, 0, "loop0")
 		f.loop(outer, "/dev/loop1", "1", "0")
 		f.slave(f.device("/dev/dm-0", 253, 0, "dm-0"), outer)
-		if _, err := mediumSources("/dev/dm-0", f.nodeRdev); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "loop1") {
+		if _, err := device.MediumSources("/dev/dm-0", sysDevBlockRoot, f.nodeRdev); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "loop1") {
 			t.Fatalf("got %v, want ErrUnsupported naming loop1", err)
 		}
 	})
@@ -272,11 +272,11 @@ func TestMediumSourcesWalksTheStack(t *testing.T) {
 		outer := f.device("/dev/loop0", 7, 0, "loop0")
 		f.loop(outer, "/dev/loop1", "1", "0")
 		f.slave(f.device("/dev/dm-0", 253, 0, "dm-0"), outer)
-		if _, err := mediumSources("/dev/dm-0", f.nodeRdev); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "loop2") {
+		if _, err := device.MediumSources("/dev/dm-0", sysDevBlockRoot, f.nodeRdev); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "loop2") {
 			t.Fatalf("got %v, want ErrUnsupported naming loop2", err)
 		}
-		got, err := mediumSources("/dev/loop0", f.nodeRdev)
-		want := []mediumSource{{path: "/dev/loop0"}, {path: "/dev/loop1"}, {path: "/dev/loop2"}, {path: file}}
+		got, err := device.MediumSources("/dev/loop0", sysDevBlockRoot, f.nodeRdev)
+		want := []device.MediumSource{{Path: "/dev/loop0"}, {Path: "/dev/loop1"}, {Path: "/dev/loop2"}, {Path: file}}
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("the stack itself: got %v, %v; want %v", got, err, want)
 		}
@@ -286,16 +286,16 @@ func TestMediumSourcesWalksTheStack(t *testing.T) {
 		outer := f.device("/dev/loop0", 7, 0, "loop0")
 		f.loop(outer, file, "1", "0")
 		f.slave(f.device("/dev/dm-0", 253, 0, "dm-0"), outer)
-		got, err := mediumSources("/dev/dm-0", f.nodeRdev)
-		if err != nil || !slices.Equal(got, []mediumSource{{path: "/dev/dm-0"}}) {
+		got, err := device.MediumSources("/dev/dm-0", sysDevBlockRoot, f.nodeRdev)
+		if err != nil || !slices.Equal(got, []device.MediumSource{{Path: "/dev/dm-0"}}) {
 			t.Fatalf("got %v, %v", got, err)
 		}
 	})
 	t.Run("a buffered loop device adds its backing file at the loop offset", func(t *testing.T) {
 		f := newFakeSysfs(t)
 		f.loop(f.device("/dev/loop0", 7, 0, "loop0"), file, "0", "4096")
-		got, err := mediumSources("/dev/loop0", f.nodeRdev)
-		if err != nil || !slices.Equal(got, []mediumSource{{path: "/dev/loop0"}, {path: file, offset: 4096}}) {
+		got, err := device.MediumSources("/dev/loop0", sysDevBlockRoot, f.nodeRdev)
+		if err != nil || !slices.Equal(got, []device.MediumSource{{Path: "/dev/loop0"}, {Path: file, Offset: 4096}}) {
 			t.Fatalf("got %v, %v", got, err)
 		}
 	})
@@ -303,8 +303,8 @@ func TestMediumSourcesWalksTheStack(t *testing.T) {
 		f := newFakeSysfs(t)
 		f.loop(f.device("/dev/loop1", 7, 1, "loop1"), file, "0", "512")
 		f.loop(f.device("/dev/loop0", 7, 0, "loop0"), "/dev/loop1", "0", "4096")
-		got, err := mediumSources("/dev/loop0", f.nodeRdev)
-		want := []mediumSource{{path: "/dev/loop0"}, {path: "/dev/loop1", offset: 4096}, {path: file, offset: 4608}}
+		got, err := device.MediumSources("/dev/loop0", sysDevBlockRoot, f.nodeRdev)
+		want := []device.MediumSource{{Path: "/dev/loop0"}, {Path: "/dev/loop1", Offset: 4096}, {Path: file, Offset: 4608}}
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("got %v, %v; want %v", got, err, want)
 		}
@@ -314,7 +314,7 @@ func TestMediumSourcesWalksTheStack(t *testing.T) {
 		loop := f.device("/dev/loop0", 7, 0, "loop0")
 		f.loop(loop, file, "0", "0")
 		f.slave(f.device("/dev/dm-0", 253, 0, "dm-0"), loop)
-		if _, err := mediumSources("/dev/dm-0", f.nodeRdev); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "loop0") {
+		if _, err := device.MediumSources("/dev/dm-0", sysDevBlockRoot, f.nodeRdev); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "loop0") {
 			t.Fatalf("got %v, want ErrUnsupported naming loop0", err)
 		}
 	})
@@ -322,8 +322,8 @@ func TestMediumSourcesWalksTheStack(t *testing.T) {
 		f := newFakeSysfs(t)
 		disk := f.device("/dev/sda", 8, 0, "sda")
 		f.slave(f.device("/dev/dm-0", 253, 0, "dm-0"), disk)
-		got, err := mediumSources("/dev/dm-0", f.nodeRdev)
-		if err != nil || !slices.Equal(got, []mediumSource{{path: "/dev/dm-0"}}) {
+		got, err := device.MediumSources("/dev/dm-0", sysDevBlockRoot, f.nodeRdev)
+		if err != nil || !slices.Equal(got, []device.MediumSource{{Path: "/dev/dm-0"}}) {
 			t.Fatalf("got %v, %v", got, err)
 		}
 	})
@@ -334,28 +334,28 @@ func TestMediumSourcesWalksTheStack(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(part, "partition"), []byte("1\n"), 0o600); err != nil {
 			t.Fatalf("WriteFile: %v", err)
 		}
-		if _, err := mediumSources("/dev/loop0p1", f.nodeRdev); !errors.Is(err, ErrUnsupported) {
+		if _, err := device.MediumSources("/dev/loop0p1", sysDevBlockRoot, f.nodeRdev); !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("got %v, want ErrUnsupported", err)
 		}
 	})
 	t.Run("unreadable loop attributes are errors, not answers", func(t *testing.T) {
 		f := newFakeSysfs(t)
 		f.loop(f.device("/dev/loop0", 7, 0, "loop0"), file, "", "0")
-		if _, err := mediumSources("/dev/loop0", f.nodeRdev); err == nil {
+		if _, err := device.MediumSources("/dev/loop0", sysDevBlockRoot, f.nodeRdev); err == nil {
 			t.Fatal("a loop device with no dio attribute was judged")
 		}
 		f.loop(f.device("/dev/loop1", 7, 1, "loop1"), file, "0", "not-a-number")
-		if _, err := mediumSources("/dev/loop1", f.nodeRdev); err == nil {
+		if _, err := device.MediumSources("/dev/loop1", sysDevBlockRoot, f.nodeRdev); err == nil {
 			t.Fatal("a loop device with a garbage offset was judged")
 		}
 		f.device("/dev/dm-0", 253, 0, "dm-0")
 		if err := os.WriteFile(filepath.Join(f.root, "devices", "dm-0", "slaves"), []byte("not a directory"), 0o600); err != nil {
 			t.Fatalf("WriteFile: %v", err)
 		}
-		if _, err := mediumSources("/dev/dm-0", f.nodeRdev); err == nil {
+		if _, err := device.MediumSources("/dev/dm-0", sysDevBlockRoot, f.nodeRdev); err == nil {
 			t.Fatal("unlistable slaves were judged")
 		}
-		if _, err := mediumSources(filepath.Join(t.TempDir(), "absent"), f.nodeRdev); err == nil {
+		if _, err := device.MediumSources(filepath.Join(t.TempDir(), "absent"), sysDevBlockRoot, f.nodeRdev); err == nil {
 			t.Fatal("a missing device was judged")
 		}
 	})
