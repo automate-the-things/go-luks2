@@ -836,9 +836,19 @@ func TestSegmentReEncodesTheMembersItWasReadWith(t *testing.T) {
 			want: `{"type":"crypt","offset":"0","size":"dynamic","iv_tweak":"","encryption":"","sector_size":0}`,
 		},
 		{
-			name: "opal without its members still writes them",
-			in:   `{"type":"hw-opal","offset":"0","size":"dynamic"}`,
-			want: `{"type":"hw-opal","offset":"0","size":"dynamic","iv_tweak":"","encryption":"","sector_size":0}`,
+			name: "opal without crypt members keeps to those it has",
+			in:   `{"type":"hw-opal","offset":"0","size":"512","opal_key_size":32}`,
+			want: `{"type":"hw-opal","offset":"0","size":"512","opal_key_size":32}`,
+		},
+		{
+			name: "opal carrying some crypt members keeps exactly those",
+			in:   `{"type":"hw-opal","offset":"0","size":"512","sector_size":512}`,
+			want: `{"type":"hw-opal","offset":"0","size":"512","sector_size":512}`,
+		},
+		{
+			name: "opal crypt without its members still writes them",
+			in:   `{"type":"hw-opal-crypt","offset":"0","size":"512"}`,
+			want: `{"type":"hw-opal-crypt","offset":"0","size":"512","iv_tweak":"","encryption":"","sector_size":0}`,
 		},
 	}
 	for _, tt := range tests {
@@ -872,6 +882,203 @@ func TestDropMembersRefusesWhatIsNotAnObject(t *testing.T) {
 	for _, in := range []string{``, `{"a"`, `{"a":}`, `{1:2}`} {
 		if _, err := dropMembers([]byte(in), segmentMemberIVTweak, metadataObjectSegment); err == nil {
 			t.Errorf("dropMembers(%q) succeeded", in)
+		}
+	}
+}
+
+// TestUnknownTopLevelMembersSurviveEveryRewrite: a member another tool put
+// beside keyslots and config is written back into both copies, its value byte
+// for byte, however often the header is rewritten.
+func TestUnknownTopLevelMembersSurviveEveryRewrite(t *testing.T) {
+	doc, err := MarshalCanonicalJSON(metadataWithOneKeyslot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := map[string]string{
+		"x-object": `{"n":1.50e0,"z":-0.0,"big":9007199254740993}`,
+		"x-array":  `[1e3,"\u0041"]`,
+		"x-null":   `null`,
+	}
+	for name, value := range members {
+		doc = engInject(t, doc, nil, name, value)
+	}
+	metadata, err := ParseJSONMetadata(append(doc, 0), HeaderMinSize)
+	if err != nil {
+		t.Fatalf("ParseJSONMetadata: %v", err)
+	}
+
+	f := engImage(t)
+	hdr := newBinaryHeader(t)
+	for rewrite := 1; rewrite <= 3; rewrite++ {
+		if err := WriteHeaderTo(f, hdr, metadata, zeroSync); err != nil {
+			t.Fatalf("rewrite %d: %v", rewrite, err)
+		}
+		for _, off := range []int64{PrimaryHeaderOffset, HeaderMinSize} {
+			raw := string(engReadAt(t, f, off+HeaderSize, HeaderMinSize-HeaderSize))
+			for name, value := range members {
+				if want := `"` + name + `":` + value; strings.Count(raw, want) != 1 {
+					t.Errorf("rewrite %d, copy at %d: %s is not there exactly once", rewrite, off, want)
+				}
+			}
+		}
+		if _, metadata, err = ReadHeaderCopyFrom(f, PrimaryHeaderOffset); err != nil {
+			t.Fatalf("rewrite %d: read back: %v", rewrite, err)
+		}
+		// A reencryption checkpoint writes a copy made this way.
+		if metadata, err = cloneReencryptMetadata(metadata); err != nil {
+			t.Fatalf("rewrite %d: clone: %v", rewrite, err)
+		}
+		hdr.SequenceID++
+	}
+}
+
+// TestTypedTopLevelMembersWinOverCarriedOnes pins the merge rule for the
+// metadata object, for a value and for a pointer.
+// TestMetadataEncodingDoesNotEscapeHTML holds the metadata object to what
+// TestNoObjectWithACustomMarshalerEscapesHTML asks of the objects inside it:
+// <, > and & are written as they are, in a modeled member and a carried one.
+func TestMetadataEncodingDoesNotEscapeHTML(t *testing.T) {
+	const want = `{"keyslots":null,"tokens":{"0":{"type":"a<b>c&d","keyslots":[]}},"segments":null,"digests":null,"config":null,"x<y>":"e<f>g&h"}`
+	var metadata Metadata
+	if err := json.Unmarshal([]byte(want), &metadata); err != nil {
+		t.Fatal(err)
+	}
+	got, err := MarshalCanonicalJSON(&metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Errorf("encode = %s, want %s", got, want)
+	}
+}
+
+func TestTypedTopLevelMembersWinOverCarriedOnes(t *testing.T) {
+	metadata := metadataWithOneKeyslot()
+	want, err := MarshalCanonicalJSON(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata.unknown = unknownFields{"config": json.RawMessage(`"impostor"`)}
+	for name, v := range map[string]any{"value": *metadata, "pointer": metadata} {
+		got, err := MarshalCanonicalJSON(v)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("%s: encode = %s, want %s", name, got, want)
+		}
+	}
+}
+
+// TestMetadataDecodeRefusesAmbiguousTopLevelMembers: carrying unknown members
+// does not admit one named twice, nor a modeled one in another case.
+func TestMetadataDecodeRefusesAmbiguousTopLevelMembers(t *testing.T) {
+	for name, extra := range map[string]string{
+		"unknown member twice": `"x":1,"x":2`,
+		"modeled member twice": `"config":{},"config":{}`,
+		"modeled member cased": `"Config":{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := []byte(`{"keyslots":{},"tokens":{},"segments":{},"digests":{},` + extra + `}`)
+			var metadata Metadata
+			if err := json.Unmarshal(doc, &metadata); !errors.Is(err, ErrAmbiguousJSONMember) {
+				t.Errorf("Unmarshal = %v, want ErrAmbiguousJSONMember", err)
+			}
+			if _, err := ParseJSONMetadata(doc, HeaderMinSize); !errors.Is(err, ErrAmbiguousJSONMember) {
+				t.Errorf("ParseJSONMetadata = %v, want ErrAmbiguousJSONMember", err)
+			}
+		})
+	}
+}
+
+// TestMetadataDecodeNamesTheObjectAtFault: the error names the object that
+// failed, and the metadata object only when the fault is its own.
+func TestMetadataDecodeNamesTheObjectAtFault(t *testing.T) {
+	for doc, want := range map[string]string{
+		`{"tokens":{"0":{"type":1}}}`: metadataObjectToken,
+		`{"tokens":[]}`:               metadataObjectHeader,
+		`[]`:                          metadataObjectHeader,
+	} {
+		var metadata Metadata
+		err := json.Unmarshal([]byte(doc), &metadata)
+		var merr *MetadataJSONError
+		if !errors.As(err, &merr) || merr.Object != want || merr.Op != metadataJSONDecode {
+			t.Errorf("decode %s: got %v, want a decode error naming %q", doc, err, want)
+		}
+	}
+}
+
+// TestMetadataEncodeReportsWhatFailed covers both encode failures: a modeled
+// object, and a carried top-level member.
+func TestMetadataEncodeReportsWhatFailed(t *testing.T) {
+	broken := unknownFields{"x": json.RawMessage(`{`)}
+	for name, metadata := range map[string]Metadata{
+		"token":  {Tokens: map[string]*Token{"0": {unknown: broken}}},
+		"member": {unknown: broken},
+	} {
+		if _, err := metadata.MarshalJSON(); !errors.Is(err, ErrMetadataJSON) {
+			t.Errorf("%s: MarshalJSON = %v, want ErrMetadataJSON", name, err)
+		}
+	}
+}
+
+// TestCarriedTopLevelMembersCountAgainstTheJSONArea: a member that is kept
+// takes room, so a header it does not fit is refused.
+func TestCarriedTopLevelMembersCountAgainstTheJSONArea(t *testing.T) {
+	metadata := metadataWithOneKeyslot()
+	metadata.unknown = unknownFields{"x": json.RawMessage(`"` + strings.Repeat("a", HeaderMinSize-HeaderSize) + `"`)}
+	hdr := newBinaryHeader(t)
+	if err := CheckHeaderWritable(hdr, metadata); !errors.Is(err, ErrMetadataTooLarge) {
+		t.Fatalf("CheckHeaderWritable = %v, want ErrMetadataTooLarge", err)
+	}
+	metadata.unknown = nil
+	if err := CheckHeaderWritable(hdr, metadata); err != nil {
+		t.Fatalf("CheckHeaderWritable without the member: %v", err)
+	}
+}
+
+// TestDroppedNullEntriesStayOutOfTheCarriedMembers: a read that removes null
+// entries still reports them, and neither they nor the report are written.
+func TestDroppedNullEntriesStayOutOfTheCarriedMembers(t *testing.T) {
+	doc := []byte(`{"x":1,"keyslots":{"0":null},"tokens":{"0":null},` + minimalHeaderJSONTailForTest)
+	metadata, err := ParseJSONMetadata(doc, HeaderSize+DefaultSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(metadata.DroppedNullEntries) != 2 {
+		t.Errorf("DroppedNullEntries = %v, want two entries", metadata.DroppedNullEntries)
+	}
+	encoded, err := MarshalCanonicalJSON(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(encoded); !strings.HasPrefix(got, `{"keyslots":{},"tokens":{},`) || !strings.HasSuffix(got, `,"x":1}`) {
+		t.Errorf("encode = %s", got)
+	}
+}
+
+// TestOpalSegmentSurvivesARewriteAsRead: cryptsetup writes no iv_tweak,
+// encryption or sector_size on a hw-opal segment, and a rewrite adds none.
+func TestOpalSegmentSurvivesARewriteAsRead(t *testing.T) {
+	const segment = `{"type":"hw-opal","offset":"16777216","size":"1048576","opal_key_size":32,"opal_segment_number":1,"opal_segment_size":"1048576"}`
+	metadata := opalFixture("hw-opal")
+	metadata.Segments = map[string]*Segment{"0": {}}
+	if err := json.Unmarshal([]byte(segment), metadata.Segments["0"]); err != nil {
+		t.Fatal(err)
+	}
+	f := engImage(t)
+	hdr := newBinaryHeader(t)
+	for rewrite := 1; rewrite <= 2; rewrite++ {
+		if err := WriteHeaderTo(f, hdr, metadata, zeroSync); err != nil {
+			t.Fatalf("rewrite %d: %v", rewrite, err)
+		}
+		raw := string(engReadAt(t, f, HeaderSize, HeaderMinSize-HeaderSize))
+		if want := `"segments":{"0":` + segment + `}`; !strings.Contains(raw, want) {
+			t.Fatalf("rewrite %d: %s is not in the header", rewrite, want)
+		}
+		var err error
+		if _, metadata, err = ReadHeaderCopyFrom(f, PrimaryHeaderOffset); err != nil {
+			t.Fatalf("rewrite %d: read back: %v", rewrite, err)
 		}
 	}
 }

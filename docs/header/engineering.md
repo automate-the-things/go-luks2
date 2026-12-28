@@ -60,8 +60,9 @@ unexported into `internal/header`.
   against the data segment; the import/migration code that shares this
   invariant is [fips/engineering.md](../fips/engineering.md).
 - Unknown JSON members round-trip exactly (byte-identical values, including
-  non-canonical number spellings) through every nested object in every
-  rewrite; see [architecture.md](architecture.md#encoding).
+  non-canonical number spellings) through every object in every rewrite, the
+  top-level one included. The members this library models win over a carried
+  one of the same name, and the kept bytes count against the JSON area; see [architecture.md](architecture.md#encoding).
 
 ## Online-reencryption metadata
 
@@ -98,11 +99,12 @@ one writer that may write it is the key rotation of `(*Volume).Reencrypt` and
 
 cryptsetup writes a `linear` segment with `type`, `offset`, `size` and any
 `flags`, and no `iv_tweak`, `encryption` or `sector_size`
-(`json_segment_create_linear`). `Segment` records, in an unexported field,
-which of those three members a non-crypt segment was read without, and
-re-encodes it with exactly the members it was read with. `crypt`, `hw-opal`
-and `hw-opal-crypt` segments always write all three, as before. A segment
-whose type changes to one of those writes them all.
+(`json_segment_create_linear`). A `hw-opal` segment, which only the drive
+encrypts, has none of the three either. `Segment` records, in an unexported
+field, which of them a segment of another type than `crypt` or
+`hw-opal-crypt` was read without, and re-encodes it with exactly the members
+it was read with. `crypt` and `hw-opal-crypt` segments always write all three.
+A segment whose type changes to one of those writes them all.
 
 ### Progress and checkpoints
 

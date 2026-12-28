@@ -7,6 +7,7 @@ package header
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -15,13 +16,13 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
-// JSON passthrough: each metadata object below the top level keeps the members it does not model as json.RawMessage and writes them back, so a rewrite does not drop them; the typed half wins. The top-level Metadata has no passthrough, so an unknown top-level member is not written back.
+// JSON passthrough: each metadata object, the top-level Metadata included, keeps the members it does not model as json.RawMessage and writes them back, so a rewrite does not drop them; the typed half wins.
 
 // unknownFields holds one object's unmodeled members as read; nil when there are none.
 type unknownFields map[string]json.RawMessage
 
-// The metadata objects, named for the errors they raise. All but
-// metadataObjectHeader carry a passthrough. They are constants rather than literals at each site so a caller
+// The metadata objects, named for the errors they raise. Each carries a
+// passthrough. They are constants rather than literals at each site so a caller
 // switching on MetadataJSONError.Object cannot be broken by a typo.
 const (
 	metadataObjectKeyslot      = "keyslot"
@@ -235,6 +236,17 @@ var (
 	requirementsKnownMembers = JSONMemberNames(reflect.TypeOf(Requirements{}))
 	metadataKnownMembers     = JSONMemberNames(reflect.TypeOf(Metadata{}))
 )
+
+// metadataError names the metadata object as the one at fault, unless err
+// already names the object inside it that failed: that name is the useful one,
+// and every object is inside this one.
+func metadataError(op string, err error) error {
+	var inner *MetadataJSONError
+	if errors.As(err, &inner) {
+		return err
+	}
+	return &MetadataJSONError{Object: metadataObjectHeader, Op: op, Err: err}
+}
 
 // UnmarshalJSON decodes a keyslot and carries any member this package does not
 // model.
@@ -450,8 +462,9 @@ const (
 )
 
 // segmentOptionalMembers names the members of segmentMembers. cryptsetup
-// writes them on a crypt segment only (json_segment_create_crypt); a linear
-// segment carries type, offset, size and flags (json_segment_create_linear).
+// writes them on the crypt and hw-opal-crypt segments only: a linear segment
+// carries type, offset, size and flags (json_segment_create_linear), and a
+// hw-opal segment adds its opal_* members to those and no cipher.
 var segmentOptionalMembers = []struct {
 	name string
 	bit  segmentMembers
@@ -462,11 +475,12 @@ var segmentOptionalMembers = []struct {
 }
 
 // segmentTypeCarriesCrypt reports whether a segment type is always encoded
-// with the crypt members, even when it was read without them: crypt and the
-// OPAL types.
+// with the crypt members, even when it was read without them: crypt and
+// hw-opal-crypt. A plain hw-opal segment is encrypted by the drive alone and
+// has none.
 func segmentTypeCarriesCrypt(t string) bool {
 	switch t {
-	case "crypt", "hw-opal", "hw-opal-crypt":
+	case "crypt", "hw-opal-crypt":
 		return true
 	}
 	return false
