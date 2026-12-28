@@ -199,7 +199,7 @@ func runInfo(ctx context.Context, e *env, args []string) error {
 		_, _ = fmt.Fprint(e.stdout, infoUsage)
 		return &UsageError{Command: "info", Detail: "want <device>"}
 	}
-	device, err := absPath("info", args[0])
+	device, err := deviceArg("info", args)
 	if err != nil {
 		return err
 	}
