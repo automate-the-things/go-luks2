@@ -794,8 +794,7 @@ func tearHotZone(t *testing.T, loopDev string) {
 		t.Fatalf("copying the volume: %v", err)
 	}
 	copyDev := attachLoop(t, image)
-	cryptsetupRun(t, canonicalPassphrase, "reencrypt", "--resume-only", "--batch-mode", copyDev)
-	requireRotated(t, copyDev, "cryptsetup")
+	finishWithCryptsetup(t, copyDev)
 
 	rewritten, err := device.ReadPastCache(t.Context(), "read the rewritten zone", copyDev, z.offset, int(half), os.OpenFile)
 	if err != nil || int64(len(rewritten)) != half {
@@ -911,6 +910,37 @@ func requireRotated(t *testing.T, loopDev, who string) {
 	}
 }
 
+// finishWithCryptsetup finishes the stopped rotation recorded on loopDev with
+// cryptsetup, as a user would. cryptsetup resumes no run that stopped with a
+// segment in reencryption until its repair has recovered that hot zone; a run
+// stopped between zones is resumed as it is.
+func finishWithCryptsetup(t *testing.T, loopDev string) {
+	t.Helper()
+	zones := func() []string {
+		t.Helper()
+		_, m, err := harness.ReadCurrentHeader(loopDev)
+		if err != nil {
+			t.Fatalf("ReadCurrentHeader: %v", err)
+		}
+		st, in, err := m.ReencryptState()
+		if err != nil || !in {
+			t.Fatalf("the header records no rotation to finish (in reencryption: %v, %v)", in, err)
+		}
+		return st.InReencryption
+	}
+	if hot := zones(); len(hot) > 0 {
+		t.Logf("segments %v are in reencryption: cryptsetup repair, then resume", hot)
+		cryptsetupRun(t, canonicalPassphrase, "repair", "--batch-mode", loopDev)
+		if hot = zones(); len(hot) > 0 {
+			t.Fatalf("cryptsetup repair left segments %v in reencryption", hot)
+		}
+	} else {
+		t.Log("no segment is in reencryption: cryptsetup resume without repair")
+	}
+	cryptsetupRun(t, canonicalPassphrase, "reencrypt", "--resume-only", "--batch-mode", loopDev)
+	requireRotated(t, loopDev, "cryptsetup")
+}
+
 // TestOnlineReencryptCrashFinishedByCryptsetup: this library's rotation of a
 // mounted volume under load is killed and the power cut; cryptsetup finishes
 // it, and every file synced before the rotation is intact.
@@ -928,8 +958,7 @@ func TestOnlineReencryptCrashFinishedByCryptsetup(t *testing.T) {
 	killRotatingChild(t, loopDev, name)
 	cutPower(t, dir, load, name)
 
-	cryptsetupRun(t, canonicalPassphrase, "reencrypt", "--resume-only", "--batch-mode", loopDev)
-	requireRotated(t, loopDev, "cryptsetup")
+	finishWithCryptsetup(t, loopDev)
 	verifyAfterCrash(t, loopDev, before)
 }
 
@@ -1027,8 +1056,7 @@ func TestOnlineReencryptCryptsetupCrashFinishedHere(t *testing.T) {
 		if deviceSum(t, loopDev) != sum {
 			t.Fatal("the refused resume changed the volume")
 		}
-		cryptsetupRun(t, canonicalPassphrase, "reencrypt", "--resume-only", "--batch-mode", loopDev)
-		requireRotated(t, loopDev, "cryptsetup")
+		finishWithCryptsetup(t, loopDev)
 		verifyAfterCrash(t, loopDev, before)
 	})
 }
