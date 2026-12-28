@@ -193,6 +193,7 @@ linters:
             - github.com/jeremyhahn/go-luks2/internal/recoverykey
             - github.com/jeremyhahn/go-luks2/internal/volkey
             - github.com/jeremyhahn/go-luks2/internal/device
+            - github.com/jeremyhahn/go-luks2/internal/integrity
           deny:
             - pkg: os/exec
               desc: "pkg/luks2 is rootless and exec-free; root/exec code lives in dmcrypt, loop, filesystem, keyprovider, internal/dm, internal/keyring and internal/command"
@@ -211,6 +212,7 @@ linters:
             - github.com/jeremyhahn/go-luks2/internal/dm
             - github.com/jeremyhahn/go-luks2/internal/keyring
             - github.com/jeremyhahn/go-luks2/internal/device
+            - github.com/jeremyhahn/go-luks2/internal/integrity
             - github.com/jeremyhahn/go-luks2/internal/clock
             - github.com/jeremyhahn/go-luks2/internal/errs
         pkg-keyprovider:

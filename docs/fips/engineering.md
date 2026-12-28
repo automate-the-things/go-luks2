@@ -175,7 +175,9 @@ Format applies the same selection to `FormatParams.Integrity`:
 `FormatParams.Validate` runs `integrity.Select` with the cipher, the cipher
 key size and the FIPS mode, so an unknown combination is `ErrUnsupported` and
 `aead` in FIPS mode is `fips.ErrNotApproved`, both before the device is
-opened. By default the keyslot area key of an authenticated volume is 512 bits
+opened. In a program that does not import `pkg/dmcrypt`, which writes the
+authenticated data area, a supported combination is `ErrUnsupported` too, from
+`Validate` and from `Format`, and nothing is written. By default the keyslot area key of an authenticated volume is 512 bits
 (AES-256 XTS), as cryptsetup writes it, whatever the combined volume key
 size; an explicit `KeyslotKeySize`, or a CBC `KeyslotCipher` (256 bits by
 default, refused in FIPS mode), decides it instead.
@@ -184,7 +186,7 @@ default, refused in FIPS mode), decides it instead.
 
 CI's `FIPS` job (`.github/workflows/ci.yml`, full tier: every push to `main`,
 every merge-queue run, a `workflow_dispatch` on `main` or `ci/deps-bump` and a pull request
-labelled `ci:full`; a docs-only change skips it; gated by `CI Gate`) runs
+labeled `ci:full`; a docs-only change skips it; gated by `CI Gate`) runs
 `make test-fips-mode`. That target sets `GODEBUG=fips140=only` and, once
 under `GOFIPS140=v1.26.0` and once under `GOFIPS140=latest`, builds `./...`,
 runs the cross-process import tests below, and runs `go test ./...`; a failure
