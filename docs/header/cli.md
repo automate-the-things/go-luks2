@@ -79,8 +79,8 @@ sudo luks2 header restore --yes --force /dev/sdb1
 
 Exit 0 if the device holds a readable LUKS header, 1 otherwise, like
 `cryptsetup isLuks`. Without `--luks2` a LUKS1 header also counts; `--luks2`
-requires a LUKS2 header that passes validation. Unlike `cryptsetup isLuks`
-this is not a magic-only check: a LUKS2 header that fails validation, or a
+requires a LUKS2 header that passes validation. This is not a
+magic-only check: a LUKS2 header that fails validation, or a
 metadata lock that cannot be taken, is also 1. A device that cannot be opened
 or read is 1 too. The answer, `<device> is a LUKS device` or
 `<device> is not a LUKS device` (`LUKS2` with `--luks2`), goes to stdout.

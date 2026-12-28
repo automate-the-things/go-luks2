@@ -50,8 +50,8 @@ an accident of a stricter parser.
 - **Exporting internals across the `internal/header` boundary for small
   helpers.** Rejected: duplicating a helper of a few lines is cheaper and less
   coupled than exporting `pkg/luks2` internals or threading parameters
-  through the call chain (`parseSize` exists in both `internal/header/keyslot.go`
-  and `pkg/luks2/util.go`).
+  through the call chain (`ParseSize` in `internal/header/keyslot.go` and
+  `parseSize` in `pkg/luks2/util.go`).
 
 ## Component boundaries
 
