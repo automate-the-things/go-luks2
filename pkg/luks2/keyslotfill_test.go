@@ -269,6 +269,70 @@ func TestWriteRandomReportsAWriteFailure(t *testing.T) {
 	}
 }
 
+// TestZeroFillsWriteExactlyTheRequestedRange checks both zero fills over a
+// size that ends in a part chunk: only the range changes, and only writeZeros
+// moves the file's position.
+func TestZeroFillsWriteExactlyTheRequestedRange(t *testing.T) {
+	const (
+		prefix = 512
+		fill   = 2*keyslotWipeChunk + 100
+		suffix = 512
+	)
+	image := bytes.Repeat([]byte{0xa5}, prefix+fill+suffix)
+	want := bytes.Clone(image)
+	clear(want[prefix : prefix+fill])
+
+	tests := []struct {
+		name          string
+		start, finish int64
+		run           func(f *os.File) error
+	}{
+		{"writeZeros", prefix, prefix + fill, func(f *os.File) error { return writeZeros(f, fill) }},
+		{"zeroRange", 7, 7, func(f *os.File) error { return zeroRange(context.Background(), f, prefix, fill) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "zeros.img")
+			if err := os.WriteFile(path, image, 0600); err != nil {
+				t.Fatalf("failed to create the image: %v", err)
+			}
+			f, err := os.OpenFile(path, os.O_RDWR, 0600) // #nosec G304 -- path is under t.TempDir()
+			if err != nil {
+				t.Fatalf("failed to open the image: %v", err)
+			}
+			defer func() { _ = f.Close() }()
+			if _, err := f.Seek(tt.start, 0); err != nil {
+				t.Fatalf("seek failed: %v", err)
+			}
+			if err := tt.run(f); err != nil {
+				t.Fatalf("the fill failed: %v", err)
+			}
+			if pos, err := f.Seek(0, 1); err != nil || pos != tt.finish {
+				t.Errorf("the file's position is %d (%v), want %d", pos, err, tt.finish)
+			}
+			got, err := os.ReadFile(path) // #nosec G304 -- path is under t.TempDir()
+			if err != nil {
+				t.Fatalf("failed to read the image back: %v", err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Error("the fill did not zero exactly the requested range")
+			}
+		})
+	}
+}
+
+// TestWriteRandomIgnoresACanceledContextWhenThereIsNothingToWrite pins that an
+// empty fill succeeds: there is no write for the cancellation to stop.
+func TestWriteRandomIgnoresACanceledContextWhenThereIsNothingToWrite(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, size := range []int64{0, -1} {
+		if err := writeRandom(ctx, nil, size, testVolumeSys().cryptoRand); err != nil {
+			t.Errorf("writeRandom(%d) with a canceled ctx = %v, want nil", size, err)
+		}
+	}
+}
+
 // deadRNG is an io.Reader that never yields a byte. It stands in for the
 // package RNG so the paths that draw from it can be observed failing.
 type deadRNG struct{ err error }
