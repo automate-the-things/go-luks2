@@ -23,6 +23,11 @@ with the filesystem package. Code: `internal/cli/create.go`,
 | `--allow-suid` | bool | off | Drop `nosuid`: honor setuid and setgid bits. |
 | `--allow-dev` | bool | off | Drop `nodev`: interpret device nodes. |
 
+When `mount` reports that the device may be empty or may carry more than one
+signature, `blkid` could not tell which. The volume may hold data: run
+`wipefs --no-act /dev/mapper/<name>`, which lists the signatures and changes
+nothing, or name the type with `-t`.
+
 `mount` and `unmount` resolve a relative mountpoint against the working
 directory. They do not follow symlinks when they look it up in `/proc/mounts`,
 which lists the real path: give the real path, not a symlink to it.
