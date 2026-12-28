@@ -49,9 +49,8 @@ an accident of a stricter parser.
   fills it with random bytes (`TestFormatFillsTheWholeKeyslotsAreaWithRandom`).
 - **Exporting internals across the `internal/header` boundary for small
   helpers.** Rejected: duplicating a helper of a few lines is cheaper and less
-  coupled than exporting `pkg/luks2` internals or threading parameters
-  through the call chain (`ParseSize` in `internal/header/keyslot.go` and
-  `parseSize` in `pkg/luks2/util.go`).
+  coupled than exporting it (`segmentLabel` in `internal/header/segment.go`
+  and in `pkg/luks2/segmentvalidation.go`).
 
 ## Component boundaries
 
@@ -63,11 +62,11 @@ and `KeyslotInfo` are its own types built from it, and `DroppedEntry` and
 sits above `internal/kdf` and `internal/fips` in the import DAG (it may import
 them) and must not import `pkg/luks2`; the `internal-header` depguard rule in
 `.golangci.yml` allows only `internal/kdf`, `internal/fips` and
-`internal/errs` from this module, so `make lint` fails on any other edge. A handful of small pure helpers
-(`parseSize`, the overflow conversions, the segment/digest/keyslot-coverage
-helpers) are duplicated rather than threaded across that boundary — each is a
-few lines, and duplicating them is cheaper than exporting `pkg/luks2`
-internals or exporting `internal/header` internals the other way.
+`internal/errs` from this module, so `make lint` fails on any other edge. A few small pure helpers
+(`segmentLabel`, `keyslotDeclaredForAllSegments`, the overflow and KDF
+parameter conversions) are written once in each package. Others, such as
+`ParseSize`, `DigestCovers` and `DataSegmentIDs`, exist only in
+`internal/header`, and `pkg/luks2` calls them.
 
 `pkg/luks2`'s public read model is a `*Header` type returned from
 `(*Volume).Header(ctx)`/`SecondaryHeader(ctx)`, backed by the same
