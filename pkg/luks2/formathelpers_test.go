@@ -7,13 +7,90 @@ package luks2
 import (
 	"context"
 	"os"
+	"slices"
+	"time"
 
 	"github.com/jeremyhahn/go-enclave"
 
 	"github.com/jeremyhahn/go-luks2/internal/af"
+	"github.com/jeremyhahn/go-luks2/internal/clock"
+	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/integrity"
 )
+
+// validateFormatOptionsForTest validates all format options
+func validateFormatOptionsForTest(opts formatOptionsForTest) error {
+	// Validate device path
+	if err := validateDevicePath(opts.Device); err != nil {
+		return err
+	}
+
+	// Validate passphrase
+	if err := validatePassphraseBytes(opts.Passphrase); err != nil {
+		return err
+	}
+
+	// Validate key size
+	if opts.Integrity != "" {
+		// An authenticated segment's key is the cipher key followed by the
+		// integrity key: one of the combined sizes integrity admits.
+		if opts.KeySize%8 != 0 || !slices.Contains(integrity.VolumeKeySizes(), opts.KeySize/8) {
+			return ErrInvalidArgument
+		}
+	} else if err := validateKeySize(opts.KeySize); err != nil {
+		return err
+	}
+
+	// Validate sector size
+	if err := validateSectorSize(opts.SectorSize); err != nil {
+		return err
+	}
+
+	if err := validateMetadataSize(opts.MetadataSize); err != nil {
+		return err
+	}
+
+	// Cipher, mode and key size as a combination, and the two labels.
+	if err := validateFormatChoices(opts); err != nil {
+		return err
+	}
+
+	// Validate Argon2 parameters if specified
+	if err := validateArgon2CreateCost(opts); err != nil {
+		return err
+	}
+
+	// Check for integer overflow in size calculations
+	if opts.KeySize > 0 {
+		keyBytes := opts.KeySize / 8
+		afSize := keyBytes * header.AFStripes
+		if afSize/header.AFStripes != keyBytes {
+			return ErrInvalidArgument
+		}
+	}
+
+	return nil
+}
+
+// The backoff a device lock wait uses, as internal/device.Lock does it.
+// Tests assert the acquisition's timing against these.
+const (
+	lockBackoffMin = device.LockBackoffMin
+	lockBackoffMax = device.LockBackoffMax
+)
+
+// acquireDeviceLock acquires an exclusive lock on a device, waiting up to DefaultLockWait.
+func acquireDeviceLock(path string) (*deviceLock, error) {
+	return acquireDeviceLockTimeout(path, DefaultLockWait)
+}
+
+// acquireDeviceLockTimeout is acquireDeviceLock with an explicit budget, polling with backoff; zero or less tries once.
+func acquireDeviceLockTimeout(path string, wait time.Duration) (*deviceLock, error) {
+	ctx := context.Background()
+	return acquireFileLock(ctx, path, wait, clock.System{}, defaultVolumeSys())
+}
 
 // formatWithSys creates a new LUKS2 volume with injectable seams; O_EXCL makes an in-use block device fail with ErrDeviceInUse.
 func formatWithSys(opts formatOptionsForTest, sys volumeSys) error {

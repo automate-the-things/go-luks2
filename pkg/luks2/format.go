@@ -336,13 +336,11 @@ func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
 	}
 
 	keySize := p.KeySize
-	if keySize != 0 && keySize != minKeySize && keySize != maxKeySize {
-		return &errs.Error{Kind: ErrInvalidArgument,
-			Detail: fmt.Sprintf("KeySize %d (must be %d or %d bits)", keySize, minKeySize, maxKeySize)}
+	if err := validateKeySize(keySize); err != nil {
+		return err
 	}
-	if p.SectorSize != 0 && p.SectorSize != minSectorSize && p.SectorSize != maxSectorSize {
-		return &errs.Error{Kind: ErrInvalidArgument,
-			Detail: fmt.Sprintf("SectorSize %d (must be %d or %d bytes)", p.SectorSize, minSectorSize, maxSectorSize)}
+	if err := validateSectorSize(p.SectorSize); err != nil {
+		return err
 	}
 	if err := validateMetadataSize(p.MetadataSize); err != nil {
 		return err

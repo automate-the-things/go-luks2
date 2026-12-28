@@ -24,6 +24,11 @@ func readHeaderForTestWithSys(device string, sys volumeSys) (*header.BinaryHeade
 	return readHeaderCopyWithSys(device, header.PrimaryHeaderOffset, sys)
 }
 
+// readHeaderCopy reads and validates one header copy at a known offset.
+func readHeaderCopy(device string, offset int64) (*header.BinaryHeader, *header.Metadata, error) {
+	return readHeaderCopyWithSys(device, offset, defaultVolumeSys())
+}
+
 // readSecondaryHeaderForTest reads and validates the second header copy, which carries the SKUL magic.
 func readSecondaryHeaderForTest(device string) (*header.BinaryHeader, *header.Metadata, error) {
 	if err := validateDevicePath(device); err != nil {
