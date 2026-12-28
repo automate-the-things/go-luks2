@@ -177,8 +177,8 @@ func migrateToFIPS(ctx context.Context, device string, passphrase []byte, opts *
 	}
 	defer release()
 	mediumPath = dev.mediumPath()
-	// The header copies are this run's to reconcile, as "Both header copies"
-	// above says; the keyslot code it reuses must not repair them for it.
+	// The header copies are this run's to reconcile, before its first write
+	// below; the keyslot code it reuses must not repair them for it.
 	dev.leveled = true
 
 	// Sync, then evict, so every byte this run reads comes off the medium.
@@ -468,7 +468,7 @@ func fipsApprovedView(metadata *header.Metadata) *header.Metadata {
 func removeKeyslotOn(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, id string) (destroyed bool, err error) {
 	target := metadata.Keyslots[id]
 
-	// The removal gate RemoveKey, KillSlot and KillKeyslot take.
+	// The removal gate RemoveKeyslot takes.
 	if err := checkKeyslotRemovable(dev, hdr, metadata, id); err != nil {
 		return false, err
 	}

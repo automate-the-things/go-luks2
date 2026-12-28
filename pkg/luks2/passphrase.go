@@ -11,15 +11,15 @@ import (
 )
 
 // ValidatePassphrase judges pass against this package's passphrase policy
-// (MinPassphraseLength..MaxPassphraseLength) -- the same bounds
-// validatePassphraseBytes enforces for the internal
-// formatOptionsForTest/addKeyOptionsForTest path. pass is the caller's enclave and stays the caller's:
+// (MinPassphraseLength..MaxPassphraseLength, in bytes) -- the same bounds
+// AddKeyslot, ChangeKeyslot and Enroll enforce on a new credential. pass is the caller's enclave and stays the caller's:
 // this only ever borrows it, for exactly the length check, and never copies
 // it to a plain []byte or string that outlives the call.
 //
 // Every failure is an *Error stamped with this operation: a length
-// outside the policy is of kind ErrInvalidCredential, a destroyed enclave of
-// kind ErrProtectedMemory.
+// outside the policy is of kind ErrInvalidCredential, a nil or destroyed
+// enclave of kind ErrProtectedMemory, and one that is not locked memory of kind
+// ErrNotLockedMemory.
 func ValidatePassphrase(pass enclave.ByteAccess) error {
 	const op = "ValidatePassphrase"
 	return errAt(op, "", secret.Borrow(op, pass, validatePassphraseBytes))

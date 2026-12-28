@@ -30,16 +30,22 @@ type Enrollment struct {
 // alongside the keyslot it went to.
 //
 // It is built on the internals AddRecoveryKey also uses:
-// addKeyslotWithMasterKey for the keyslot, which re-verifies key against the
+// addKeyslotWithMasterKeyAndPriority for the keyslot, which re-verifies key against the
 // header's digests under THIS call's own exclusive lock (the
 // header may have changed since Unlock), and importTokenLocked for the
 // token. key is only ever borrowed; a clone of its bytes is what
-// addKeyslotWithMasterKey consumes, so the caller's Key is unchanged and
+// addKeyslotWithMasterKeyAndPriority consumes, so the caller's Key is unchanged and
 // still theirs to Destroy.
 //
 // If the token write fails, the keyslot is rolled back, as AddRecoveryKey
 // does: a keyslot nothing describes is a live credential indistinguishable from one still in
-// use.
+// use. If that rollback fails too, the error is an *OrphanedKeyslotError: it
+// matches ErrOrphanedKeyslot and names the keyslot left on the device.
+//
+// The credential p returns is destroyed before Enroll returns, whether or not
+// it succeeds. An error from p.Passphrase is wrapped, so errors.Is and
+// errors.As still match it. A nil key or p is ErrInvalidArgument; a volume with
+// no free token slot is ErrNoSpace, found before any keyslot is written.
 //
 // The provider runs BEFORE mu and the device lock, and so do AddKeyslot's creation checks on kp and on the credential: a provider
 // that blocks on a FIDO2 touch or a helper process must not hold off
@@ -175,6 +181,15 @@ func (v *Volume) Enroll(ctx context.Context, key *Key, p KeyProvider, kp Keyslot
 // the token's order. A named token makes its ignore keyslots eligible, last;
 // only cryptsetup's scan of every token skips them, and this library never
 // chooses a token for the caller.
+//
+// Every keyslot the token names must exist and be bound to the data segment:
+// if one is not, the error is ErrKeyslotNotFound and none of them is tried. A
+// nil p, or a token that names no keyslot, is ErrInvalidArgument. ErrWrongKey
+// means the credential opened none of the keyslots.
+//
+// The credential p returns is destroyed before this returns, and an error from
+// p.Passphrase is wrapped, as in Enroll. The caller owns the returned Key and
+// must Destroy it.
 //
 // The provider runs BEFORE mu and the shared device lock, for the reasons
 // Enroll gives.
