@@ -263,6 +263,44 @@ func TestHeaderAreaSizeForWriteDefaultsAndBounds(t *testing.T) {
 	}
 }
 
+// TestIsLegalHeaderSize pins the boundaries of the one header size check.
+func TestIsLegalHeaderSize(t *testing.T) {
+	tests := []struct {
+		name string
+		size uint64
+		want bool
+	}{
+		{"zero", 0, false},
+		{"one", 1, false},
+		{"the binary header alone", HeaderSize, false},
+		{"the power of two below the minimum", HeaderMinSize / 2, false},
+		{"one below the minimum", HeaderMinSize - 1, false},
+		{"the minimum", HeaderMinSize, true},
+		{"one above the minimum", HeaderMinSize + 1, false},
+		{"in range, not a power of two", 3 * HeaderMinSize, false},
+		{"a power of two in range", 2 * HeaderMinSize, true},
+		{"one below the maximum", HeaderMaxSize - 1, false},
+		{"the maximum", HeaderMaxSize, true},
+		{"one above the maximum", HeaderMaxSize + 1, false},
+		{"the power of two above the maximum", 2 * HeaderMaxSize, false},
+		{"the minimum after truncation to 32 bits", 1<<32 + HeaderMinSize, false},
+		{"the largest power of two", 1 << 63, false},
+		{"the largest uint64", math.MaxUint64, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsLegalHeaderSize(tc.size); got != tc.want {
+				t.Errorf("IsLegalHeaderSize(%d) = %v, want %v", tc.size, got, tc.want)
+			}
+		})
+	}
+	for _, size := range LegalHeaderAreaSizes() {
+		if !IsLegalHeaderSize(uint64(size)) {
+			t.Errorf("IsLegalHeaderSize(%d) = false for a size LegalHeaderAreaSizes lists", size)
+		}
+	}
+}
+
 func TestHeaderAreaSizeBounds(t *testing.T) {
 	if _, err := HeaderAreaSize(&BinaryHeader{HeaderSize: HeaderSize}); !errors.Is(err, errs.ErrInvalidHeader) {
 		t.Errorf("HeaderSize == HeaderSize: got %v, want ErrInvalidHeader", err)
