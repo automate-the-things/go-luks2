@@ -65,6 +65,14 @@ func TestRunKeyslotsNoKeyslots(t *testing.T) {
 	}
 }
 
+// TestKeyslotsHelpNamesTheListingOrder: the table is in ascending slot
+// number, whatever priority an unlock gives each slot.
+func TestKeyslotsHelpNamesTheListingOrder(t *testing.T) {
+	if usage := keyslotsCommand().usage; !strings.Contains(usage, "in ascending slot number") {
+		t.Errorf("usage = %q, want it to name the ascending slot order", usage)
+	}
+}
+
 func TestRunAddKeyAddsSecondPassphrase(t *testing.T) {
 	path := newTestVolumeImage(t, "addkey.img")
 	e, _, _, stdout, _ := newTestEnv(bytes.NewBufferString(testPassphrase + "\nsecond-pass\n"))

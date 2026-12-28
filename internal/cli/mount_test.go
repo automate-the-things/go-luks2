@@ -194,3 +194,71 @@ func TestRunUnmountRefusesWhenNotMounted(t *testing.T) {
 		t.Errorf("stderr = %q, want it to report 'Not mounted'", stderr.String())
 	}
 }
+
+// symlinkedMountpoint returns a directory and a symlink to it.
+func symlinkedMountpoint(t *testing.T) (dir, link string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, link = filepath.Join(root, "mnt"), filepath.Join(root, "link")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	return dir, link
+}
+
+// TestRunMountRefusesAMountedTargetThroughASymlink: the mount table lists the
+// resolved path, so a symlink to a mount point must not stack a second mount.
+func TestRunMountRefusesAMountedTargetThroughASymlink(t *testing.T) {
+	dir, link := symlinkedMountpoint(t)
+	e, act, mnt, _, _ := newTestEnv(&bytes.Buffer{})
+	act.mapping = mapping{name: "myvolume"}
+	mnt.detected = filesystem.Ext4
+	mnt.mountTable = []string{dir}
+
+	var usage *UsageError
+	if err := runMount(context.Background(), e, []string{"myvolume", link}); !errors.As(err, &usage) {
+		t.Errorf("runMount = %v, want a *UsageError for a mounted target", err)
+	}
+	if len(mnt.mountCalls) != 0 {
+		t.Errorf("mountCalls = %v, want none", mnt.mountCalls)
+	}
+}
+
+// TestRunUnmountThroughASymlink: the symlink names the mount its directory carries.
+func TestRunUnmountThroughASymlink(t *testing.T) {
+	dir, link := symlinkedMountpoint(t)
+	e, _, mnt, _, _ := newTestEnv(&bytes.Buffer{})
+	mnt.mountTable = []string{dir}
+
+	if err := runUnmount(context.Background(), e, []string{link}); err != nil {
+		t.Fatalf("runUnmount: %v", err)
+	}
+	if len(mnt.unmountCalls) != 1 || mnt.unmountCalls[0] != dir {
+		t.Errorf("unmountCalls = %v, want [%s]", mnt.unmountCalls, dir)
+	}
+}
+
+// TestRunMountDanglingSymlinkKeepsItsError: a target that does not resolve is
+// used as given, and creating it fails as it did before.
+func TestRunMountDanglingSymlinkKeepsItsError(t *testing.T) {
+	dir, link := symlinkedMountpoint(t)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	e, act, mnt, _, _ := newTestEnv(&bytes.Buffer{})
+	act.mapping = mapping{name: "myvolume"}
+	mnt.detected = filesystem.Ext4
+
+	if err := runMount(context.Background(), e, []string{"myvolume", link}); !errors.Is(err, os.ErrExist) {
+		t.Errorf("runMount = %v, want the mkdir error for the symlink", err)
+	}
+	if len(mnt.mountCalls) != 0 {
+		t.Errorf("mountCalls = %v, want none", mnt.mountCalls)
+	}
+}

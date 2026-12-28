@@ -16,6 +16,6 @@
 //
 // Every function takes a device PATH, never a device-mapper mapping name:
 // resolving a mapping name to a path, and verifying the path actually names
-// the mapping, is the caller's job. pkg/luks2 does that with device-mapper
-// before calling here.
+// the mapping, is the caller's job. The luks2 command does that with
+// device-mapper before calling here.
 package filesystem
