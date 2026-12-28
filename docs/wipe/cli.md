@@ -1,6 +1,6 @@
 # Wipe — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against da60691e
 > Conflicts with this document are defects. Fix them here first.
 
 ```
@@ -10,7 +10,9 @@ luks2 wipe [--full] [--passes <n>] [--random] [--standard nist|dod3|dod7]
 
 Options may come before or after `<device>`. A relative path is resolved
 against the working directory. With no device, or more than one, the usage
-text is printed to standard output and the command exits 1.
+text is printed to standard output,
+`usage: wipe: want exactly one device path` to standard error, and the command
+exits 1.
 
 | Option | Type | Default | Effect |
 |---|---|---|---|
