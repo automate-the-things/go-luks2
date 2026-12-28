@@ -44,21 +44,23 @@ import (
 // (129) less its terminating NUL.
 const dmUUIDMaxLength = 128
 
-// mappingUUID is cryptsetup's dm UUID for mapping name of headerUUID, cut to what the kernel stores.
-func mappingUUID(headerUUID, name string) string {
-	uuid := "CRYPT-LUKS2-" + strings.ReplaceAll(headerUUID, "-", "") + "-" + name
+// mappingUUIDPrefix starts the dm UUID of every LUKS2 crypt mapping, as
+// cryptsetup writes it.
+const mappingUUIDPrefix = "CRYPT-LUKS2-"
+
+// dmUUID is <prefix><header uuid without dashes>-<name>, cut to what the
+// kernel stores.
+func dmUUID(prefix, headerUUID, name string) string {
+	uuid := prefix + strings.ReplaceAll(headerUUID, "-", "") + "-" + name
 	if len(uuid) > dmUUIDMaxLength {
 		uuid = uuid[:dmUUIDMaxLength]
 	}
 	return uuid
 }
 
-// safeInt64ToUint64 converts int64 to uint64, returning an error on overflow.
-func safeInt64ToUint64(v int64) (uint64, error) {
-	if v < 0 {
-		return 0, ErrIntegerOverflow
-	}
-	return uint64(v), nil
+// mappingUUID is cryptsetup's dm UUID for mapping name of headerUUID, cut to what the kernel stores.
+func mappingUUID(headerUUID, name string) string {
+	return dmUUID(mappingUUIDPrefix, headerUUID, name)
 }
 
 // Activate maps v's data segment as name with key, passing the key to dm-crypt
@@ -71,6 +73,10 @@ func safeInt64ToUint64(v int64) (uint64, error) {
 // v and key stay the caller's to close and destroy, on success and on failure.
 // The mapping needs neither once Activate has returned. It lives until
 // Deactivate or a reboot.
+//
+// Activate holds the volume's shared lock from reading the target until it
+// returns, so also while it waits for udev to make the /dev node. A call that
+// needs the lock exclusively waits until then.
 //
 // Errors to handle, with errors.Is:
 //
@@ -155,11 +161,7 @@ const integritySuffix = "_dif"
 // a LUKS2 mapping: CRYPT-SUBDEV-<header uuid without dashes>-<name>_dif
 // (dm_prepare_uuid with type CRYPT_SUBDEV), cut like mappingUUID.
 func integrityUUID(headerUUID, name string) string {
-	uuid := "CRYPT-SUBDEV-" + strings.ReplaceAll(headerUUID, "-", "") + "-" + name + integritySuffix
-	if len(uuid) > dmUUIDMaxLength {
-		uuid = uuid[:dmUUIDMaxLength]
-	}
-	return uuid
+	return dmUUID("CRYPT-SUBDEV-", headerUUID, name+integritySuffix)
 }
 
 // integritySuperblock reads and checks the dm-integrity superblock at the
@@ -311,15 +313,14 @@ func activateTable(ctx context.Context, name, uuid, backend string, target *luks
 		}
 		created = true
 
-		// Checked conversion, so a hand-built Target cannot carry a negative sector size.
-		sectorSize, sizeErr := safeInt64ToUint64(int64(target.SectorSize))
-		if sizeErr != nil {
-			return &errs.Error{Kind: errs.KindOf(sizeErr, errs.ErrInvalidArgument), Detail: "invalid segment sector size", Err: sizeErr}
+		// Checked before the conversion, so a hand-built Target cannot carry a negative sector size.
+		if target.SectorSize < 0 {
+			return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "invalid segment sector size", Err: ErrIntegerOverflow}
 		}
-
-		if sectorSize == 0 {
+		if target.SectorSize == 0 {
 			return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "invalid segment sector size 0"}
 		}
+		sectorSize := uint64(target.SectorSize)
 
 		var loadErr, releaseErr error
 		borrowErr := volkey.Borrow("Activate", key, func(b []byte) error {
@@ -528,7 +529,7 @@ func Deactivate(ctx context.Context, name string) error {
 // device of the crypt mapping whose UUID was cryptUUID; a device of that
 // name with another UUID is not ours and stays.
 func removeIntegrityLayer(ctx context.Context, name, cryptUUID string) error {
-	rest, ok := strings.CutPrefix(cryptUUID, "CRYPT-LUKS2-")
+	rest, ok := strings.CutPrefix(cryptUUID, mappingUUIDPrefix)
 	if !ok {
 		return nil
 	}

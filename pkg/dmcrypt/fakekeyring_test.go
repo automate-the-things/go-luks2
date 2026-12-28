@@ -43,11 +43,6 @@ type fakeKeyring struct {
 	revokeErr error
 	unlinkErr error
 
-	// stillThere makes search report a key as present however it was
-	// released, to reach Release's "the syscalls said yes and it is still
-	// there" branch.
-	stillThere bool
-
 	added   []string
 	revoked []int
 
@@ -159,9 +154,6 @@ func (f *fakeKeyring) search(ring int, keyType, description string) (int, error)
 
 	if f.searchErr != nil {
 		return 0, f.searchErr
-	}
-	if f.stillThere {
-		return f.nextID, nil
 	}
 	f.init()
 

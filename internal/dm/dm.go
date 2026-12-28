@@ -521,7 +521,9 @@ type CryptTarget struct {
 // Spec is the target's dm-crypt parameter string, as
 // devmapper.CryptTable.buildSpec formats it: cipher, key, IV offset,
 // device, device sector, the number of optional parameters and the
-// parameters, sector_size last when it is not 512.
+// parameters, sector_size last when it is not 512. The kernel splits the
+// string at white space, so an empty field, or one that holds white space, is
+// refused with errs.ErrInvalidArgument: it would shift the fields after it.
 func (c CryptTarget) Spec() (string, error) {
 	if !strings.HasPrefix(c.KeyID, ":") {
 		return "", &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-crypt table: the key must be a keyring reference"}
@@ -536,11 +538,28 @@ func (c CryptTarget) Spec() (string, error) {
 	args := []string{c.Cipher, c.KeyID, strconv.FormatUint(c.IVOffset, 10), c.BackendDevice,
 		strconv.FormatUint(c.BackendOffset/512, 10), strconv.Itoa(len(flags))}
 	args = append(args, flags...)
+	for i, arg := range args {
+		if arg == "" || hasTableSpace(arg) {
+			return "", &errs.Error{Kind: errs.ErrInvalidArgument, Detail: fmt.Sprintf("dm-crypt table: field %d is empty or holds white space", i+1)}
+		}
+	}
 	spec := strings.Join(args, " ")
 	if strings.IndexByte(spec, 0) >= 0 {
 		return "", &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "dm-crypt table: a NUL in the parameters"}
 	}
 	return spec, nil
+}
+
+// hasTableSpace reports whether s holds a byte the kernel's isspace accepts,
+// which is where dm_split_args ends a table field: the ASCII white space and
+// 0xa0.
+func hasTableSpace(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if b := s[i]; b == ' ' || (b >= '\t' && b <= '\r') || b == 0xa0 {
+			return true
+		}
+	}
+	return false
 }
 
 // udevPrimarySource is DM_UDEV_PRIMARY_SOURCE_FLAG in the event_nr field,
