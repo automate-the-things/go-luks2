@@ -29,24 +29,24 @@ import (
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
-// fileLockForTest wraps internal/device's Pinned/Locked pair in the shape
-// the pre-redesign library's luks2.FileLock gave acquireFileLockForTest's
-// caller, before B.6 unexported AcquireFileLock/AcquireFileLockTimeout/
-// FileLock in favor of internal/device's own (*Pinned).Lock -- which this
-// test can reach directly, since it is already in the module.
+// fileLockForTest is a pinned device and the exclusive lock held on it.
 type fileLockForTest struct {
 	pinned *device.Pinned
 	locked *device.Locked
 }
 
-// Release gives up the lock and closes the descriptor, as luks2.FileLock's
-// own Release did.
+// Release gives up the lock and closes the descriptor. It returns only the
+// close error: an unlock error is dropped, and closing the descriptor drops the
+// device's own flock anyway. Call it once.
 func (l *fileLockForTest) Release() error {
 	_ = l.locked.Unlock()
 	return l.pinned.Close()
 }
 
-// acquireFileLockForTest opens and locks path exclusively.
+// acquireFileLockForTest opens path and takes an exclusive lock on it: the
+// flock on the node and, for a block device, cryptsetup's lock file under
+// /run/cryptsetup. It waits up to wait for both and then fails with
+// device.ErrLockContended. The caller must call Release.
 func acquireFileLockForTest(ctx context.Context, path string, wait time.Duration) (*fileLockForTest, error) {
 	pinned, err := device.OpenPinned(ctx, "open the device", path, os.O_RDWR, os.OpenFile)
 	if err != nil {

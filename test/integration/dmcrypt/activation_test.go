@@ -31,7 +31,9 @@ import (
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
-// Activation safety against the real kernel and cryptsetup: rollback, keyring release, readiness, busy handling and mapping-name scope.
+// Activation safety against the real kernel and cryptsetup: rollback, keyring
+// release, stale /dev/mapper nodes, name collisions, mapping-name scope, and the
+// cryptsetup containers and keyslots that must not be activated.
 
 func libraryVolumeLoop(t *testing.T, name string) string {
 	t.Helper()
@@ -40,7 +42,8 @@ func libraryVolumeLoop(t *testing.T, name string) string {
 	return attachLoop(t, image)
 }
 
-// openAndUnlock opens device and derives its master key with passphrase.
+// openAndUnlock opens device and recovers its volume key with passphrase. The
+// volume is closed and the key destroyed when the test ends.
 func openAndUnlock(t *testing.T, device string, passphrase []byte) (*luks2.Volume, *luks2.Key) {
 	t.Helper()
 
@@ -150,10 +153,10 @@ func readThroughMapping(t *testing.T, name string, n int) []byte {
 	return buf
 }
 
-// TestConcurrentActivatesLeaveTheWinnersMappingIntact is
-// TestConcurrentUnlocksLeaveTheWinnersMappingIntact (now Activate's own
-// race, since activation -- not key derivation -- is what device-mapper's
-// create ioctl makes exclusive).
+// TestConcurrentActivatesLeaveTheWinnersMappingIntact races two Activate
+// calls for one name. Device-mapper's create ioctl is what makes activation
+// exclusive: exactly one call succeeds, and the loser's typed refusal leaves
+// the winner's mapping in place.
 func TestConcurrentActivatesLeaveTheWinnersMappingIntact(t *testing.T) {
 	requireRoot(t)
 
@@ -273,8 +276,8 @@ func TestActivateDeactivateLookupRoundTrip(t *testing.T) {
 		t.Fatalf("Lookup = %+v, want the identity Activate reported: %+v", looked, mapping)
 	}
 
-	// A write through the mapping and a read-back agree only if the kernel
-	// resolved the keyring reference and decrypts with the right key.
+	// The mapping takes a write and returns it. This does not show that the
+	// kernel holds the right key: any key reads back what it wrote.
 	written := bytes.Repeat([]byte{0xA5}, 4096)
 	writeThroughMapping(t, name, written)
 	if !bytes.Equal(readThroughMapping(t, name, len(written)), written) {
@@ -289,8 +292,10 @@ func TestActivateDeactivateLookupRoundTrip(t *testing.T) {
 	}
 }
 
-// TestActivateRefusesAnAlreadyActiveNameOnTheRealKernel confirms the
-// early refusal reaches the real device-mapper control node.
+// TestActivateRefusesAnAlreadyActiveNameOnTheRealKernel confirms that a
+// second Activate under a live name is refused with ErrActive and leaves the
+// first mapping in place. The early lookup and the create ioctl both report
+// ErrActive, so the test does not tell which of them refused.
 func TestActivateRefusesAnAlreadyActiveNameOnTheRealKernel(t *testing.T) {
 	name := runVolume(t, "already-active")
 	loopDev := libraryVolumeLoop(t, "already-active.img")
