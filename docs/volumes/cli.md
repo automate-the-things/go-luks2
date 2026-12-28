@@ -70,7 +70,9 @@ one table; the other command documents link here.
 
 An error is matched through whatever wraps it, and the first row that matches
 wins, in the order 2, 3, 4, 5. `dmcrypt.ErrStillLive` and `dmcrypt.ErrNotActive`
-have no row and exit 1. Running `luks2` with no command, or with an
+have no row and exit 1. When an activation fails and its cleanup fails too,
+`ErrStillLive` is reported together with the first failure, and that failure's
+row gives the status: 2 for `ErrPermissionDenied`, for example. Running `luks2` with no command, or with an
 unknown command, prints the usage and exits 1; a group such as `header`,
 `token` or `recovery` given no verb or an unknown verb prints the group's
 usage and exits 1. The table is
@@ -296,7 +298,7 @@ that needs a seccomp profile allowing the keyring syscalls; see
 |---|---|
 | `master key verification failed` | A keyslot was tried and the key did not match, or the passphrase opens only an unbound keyslot. Usually a wrong passphrase, but damaged key material looks the same. |
 | `no valid keyslots` | Nothing in the header can be tried. No passphrase will help. |
-| `mandatory requirement` | The header declares a feature this tool does not implement, such as `online-reencrypt-v2` from an interrupted `cryptsetup reencrypt`. Finish it with `cryptsetup reencrypt --resume-only <device>`. |
+| `mandatory requirement` | The header declares a feature `luks2 open` does not accept, such as `online-reencrypt-v2` from an interrupted reencryption. Finish it with `cryptsetup reencrypt --resume-only <device>`; the CLI has no command for it. A Go program can finish an interrupted key rotation with `(*luks2.Volume).ResumeReencrypt`, which refuses any other kind of reencryption with `ErrUnsupported`. |
 | `select the segment to activate` | The header does not have exactly one segment, that segment is not a crypt segment, or its dm-integrity combination is unsupported or, in FIPS mode, not approved. |
 | `identify the device to map` | `<device>` is a file; attach a loop device first. |
 | `invalid keyslot`, `invalid LUKS header` | The header or a keyslot is malformed. The passphrase may be correct. |
@@ -336,7 +338,7 @@ A name with no mapping fails with `mapping is not active` (`dmcrypt.ErrNotActive
 luks2 mount [--type | -t <fstype>] [--allow-suid] [--allow-dev] <name> <mountpoint>
 ```
 
-Mounts `/dev/mapper/<name>` on `<mountpoint>` (made absolute first) with
+Mounts `/dev/mapper/<name>` on `<mountpoint>` with
 `nosuid,nodev`: the filesystem is untrusted content, so setuid files and device
 nodes on it are inert. `--allow-suid` and `--allow-dev` each lift one of the
 two. The type is
@@ -350,6 +352,11 @@ sudo luks2 mount backup /mnt/backup          # detects ext4, xfs, vfat, ...
 sudo luks2 mount -t xfs data /mnt/data
 ```
 
+`mount` and `unmount` make `<mountpoint>` absolute and resolve its symbolic
+links, because the kernel lists a mount under its resolved path. Their messages
+print the resolved path, not the one you typed. A path that cannot be resolved,
+such as a mountpoint that does not exist yet, is only made absolute.
+
 A missing mountpoint is created with mode 0750. The command refuses a
 mountpoint that is already a mount point, and fails if no mapping named
 `<name>` exists. An empty `--type`, or `--type` and `-t` naming different
@@ -361,9 +368,10 @@ types, is a usage error.
 luks2 unmount <mountpoint>
 ```
 
-Unmounts `<mountpoint>` (made absolute first, as `mount` does) with no flags.
-It refuses a path that `/proc/mounts`
-does not list as a mount point (`Not mounted: <mountpoint>`, exit 1). If the
+Unmounts `<mountpoint>` with no flags. The path is resolved as for
+[mount](#mount), so a symbolic link to a mount point works. If `/proc/mounts`
+does not list the resolved path as a mount point, the command prints
+`Not mounted: <resolved path>` and exits 1. If the
 kernel says the mount is busy, the command fails with `unmount syscall
 failed`; find the holder with `fuser -mv <mountpoint>`.
 
