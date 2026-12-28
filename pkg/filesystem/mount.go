@@ -26,10 +26,12 @@ type MountParams struct {
 	// name).
 	Source string
 
-	// Target is where to mount it (e.g., "/mnt/encrypted").
+	// Target is where to mount it (e.g., "/mnt/encrypted"). It must exist;
+	// Mount does not create it.
 	Target string
 
-	// Type is the filesystem type; empty detects it with Detect.
+	// Type is the filesystem type; empty detects it with Detect. It may be
+	// any type the kernel can mount, not only one in Supported().
 	Type Type
 
 	// Flags are the mount(2) flags (unix.MS_RDONLY, etc.).
@@ -42,8 +44,14 @@ type MountParams struct {
 // Mount mounts the filesystem on p.Source at p.Target using the mount(2)
 // syscall.
 //
-// An empty p.Type mounts the filesystem Detect finds on p.Source, and
-// refuses with ErrNotDetected when it finds none.
+// An empty p.Type mounts the filesystem Detect finds on p.Source, and fails
+// with Detect's error when it cannot tell: ErrNotDetected, or a
+// *CommandError when blkid failed or is not available. With p.Type set, no
+// external tool is run.
+//
+// A p.Target that does not exist is ErrInvalidArgument. A mount(2) failure
+// matches the sentinel pkg/luks2 exports as ErrIO, and the unix.Errno the
+// kernel returned. mount(2) needs CAP_SYS_ADMIN, in practice root.
 //
 // There is deliberately no already-mounted refusal, and no ErrAlreadyMounted
 // sentinel for one to return. Linux permits STACKING a mount over an
@@ -105,6 +113,13 @@ func deviceListedInMountInfo(r io.Reader, major, minor uint32) (bool, error) {
 // alias, for example) is still seen. A caller that has a device-mapper
 // mapping name resolves it to its device number first; dmcrypt.Lookup does
 // that.
+//
+// The number compared is the one the kernel lists for the mount. A
+// filesystem that mounts under a device number of its own, as btrfs and ZFS
+// do, is not seen.
+//
+// A mount table that cannot be read is an error matching the sentinel
+// pkg/luks2 exports as ErrIO; it does not mean the device is not mounted.
 func DeviceMounted(ctx context.Context, major, minor uint32) (mounted bool, err error) {
 	defer func() { err = errs.At("filesystem", "DeviceMounted", "", err) }()
 	if err := ctx.Err(); err != nil {
@@ -125,8 +140,9 @@ func DeviceMounted(ctx context.Context, major, minor uint32) (mounted bool, err 
 type UnmountFlags int
 
 const (
-	// Force asks for a forced unmount, even if the filesystem is busy (NFS
-	// only; on other filesystems its effect is undefined -- umount2(2)).
+	// Force asks the filesystem to abort pending requests before the unmount
+	// (MNT_FORCE). Only some filesystems, mainly network ones such as NFS,
+	// support it. A filesystem still in use after that is not unmounted.
 	Force UnmountFlags = 1 << iota
 
 	// Detach unmounts the mount point immediately but defers releasing the
@@ -135,8 +151,9 @@ const (
 
 	// Expire marks a mount point that is not currently busy as expired,
 	// rather than unmounting it; a SECOND call with Expire on a mount point
-	// that is still not busy then unmounts it. It cannot be combined with
-	// Force or Detach.
+	// that has not been used since then unmounts it. The first call returns
+	// an error matching unix.EAGAIN, which here means marked, not failed. It
+	// cannot be combined with Force or Detach.
 	Expire
 )
 
@@ -159,7 +176,16 @@ func (f UnmountFlags) toUnix() int {
 	return out
 }
 
-// Unmount unmounts target using the umount2(2) syscall.
+// Unmount unmounts target using the umount2(2) syscall. When mounts are
+// stacked on target, one call removes the topmost.
+//
+// Flags outside Force, Detach and Expire, or Expire combined with another,
+// are ErrInvalidArgument. A target that is not a mount point is
+// ErrNotMounted, so a second Unmount of the same target reports that. Any
+// other failure matches the sentinel pkg/luks2 exports as ErrIO, and the
+// unix.Errno the kernel returned: unix.EBUSY for a filesystem in use,
+// unix.ENOENT for a path that does not exist. umount2(2) needs
+// CAP_SYS_ADMIN, in practice root.
 //
 // # The kernel decides whether this is a mount point, not us
 //
@@ -173,11 +199,13 @@ func (f UnmountFlags) toUnix() int {
 // # Why an EINVAL from the kernel can be read as "not a mount point"
 //
 // That reading is only sound because of the flag check below it. umount2(2)
-// documents exactly three causes for EINVAL: the target is not a mount
-// point; Expire was combined with Force or Detach; and flags contains a
-// value it does not define. The second and third are properties of the
+// documents four causes for EINVAL: the target is not a mount point; the
+// target is locked; Expire was combined with Force or Detach; and flags
+// contains a value it does not define. The last two are properties of the
 // CALLER'S OWN ARGUMENT -- not of the system, and not subject to drift -- so
-// refusing them here leaves the first as the only remaining reading.
+// they are refused here. A locked mount is one a less privileged mount
+// namespace inherited (mount_namespaces(7)); the kernel's answer does not
+// tell it apart, so it is reported as ErrNotMounted too.
 func Unmount(ctx context.Context, target string, flags UnmountFlags) (err error) {
 	defer func() { err = errs.At("filesystem", "Unmount", target, err) }()
 	if err := ctx.Err(); err != nil {
@@ -200,8 +228,15 @@ func Unmount(ctx context.Context, target string, flags UnmountFlags) (err error)
 	return nil
 }
 
-// IsMounted reports whether target is a mount point, by reading
-// /proc/mounts.
+// IsMounted reports whether target is a mount point in this process's mount
+// namespace, by reading /proc/mounts.
+//
+// target is compared as a string with the path the kernel lists, so it must
+// be absolute and clean, with no symlink and no trailing slash. Any other
+// spelling of a mount point gives false.
+//
+// A mount table that cannot be read is an error matching the sentinel
+// pkg/luks2 exports as ErrIO; it does not mean target is not mounted.
 func IsMounted(ctx context.Context, target string) (mounted bool, err error) {
 	defer func() { err = errs.At("filesystem", "IsMounted", target, err) }()
 	if err := ctx.Err(); err != nil {
