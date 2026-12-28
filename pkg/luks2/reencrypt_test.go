@@ -812,9 +812,19 @@ func TestReencryptHeaderWriteValidates(t *testing.T) {
 	}
 }
 
+// reencMetadataJSON returns the JSON m encodes to.
+func reencMetadataJSON(t *testing.T, m *header.Metadata) []byte {
+	t.Helper()
+	data, err := header.MarshalCanonicalJSON(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 // TestReencryptHeaderWriteFailureKeepsHeader: a header write of a rotation
-// that fails before its first byte, in any step, leaves the in-memory header
-// and the device as they were.
+// that is refused or fails before its first byte, in any step, leaves the
+// in-memory header and metadata and the device as they were.
 func TestReencryptHeaderWriteFailureKeepsHeader(t *testing.T) {
 	refused := errors.New("refused step")
 	writers := map[string]func(*reencryptRunner) error{
@@ -831,6 +841,18 @@ func TestReencryptHeaderWriteFailureKeepsHeader(t *testing.T) {
 			// More JSON than any header area of the format holds.
 			r.m.Tokens["0"] = &header.Token{Type: "x", Keyslots: []string{}, FIDO2Credential: strings.Repeat("A", 5<<20)}
 		}, ErrNoSpace},
+		"header structure": {func(t *testing.T, r *reencryptRunner) {
+			// Every keyslot still fits, but the size is no multiple of 4096.
+			size, err := strconv.ParseUint(r.m.Config.KeyslotsSize, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.m.Config.KeyslotsSize = strconv.FormatUint(size+1, 10)
+		}, ErrInvalidHeader},
+		"requirement": {func(_ *testing.T, r *reencryptRunner) {
+			// Loading refuses such a header, so it is added to the loaded one.
+			r.m.Config.Requirements.Mandatory = append(r.m.Config.Requirements.Mandatory, "future-feature")
+		}, ErrUnsupportedRequirement},
 		"write step": {func(_ *testing.T, r *reencryptRunner) {
 			r.dev.sys.keyslotWriteStep = func(context.Context, *keyslotDevice, string) error { return refused }
 		}, refused},
@@ -861,7 +883,11 @@ func TestReencryptHeaderWriteFailureKeepsHeader(t *testing.T) {
 					file, before := dev.file, *r.hdr
 					defer func() { dev.file = file }()
 					failure.arrange(t, r)
+					m, metadata := r.m, reencMetadataJSON(t, r.m)
 					err = write(r)
+					if r.m != m || !bytes.Equal(reencMetadataJSON(t, r.m), metadata) {
+						t.Error("the failed write changed the in-memory metadata")
+					}
 					if *r.hdr != before {
 						t.Errorf("the failed write changed the in-memory header: sequence id %d, was %d", r.hdr.SequenceID, before.SequenceID)
 					}

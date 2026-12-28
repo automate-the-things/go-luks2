@@ -432,6 +432,8 @@ func writeEncodedReencryptHeader(ctx context.Context, dev *keyslotDevice, hdr *h
 	if err := dev.sys.keyslotWriteStep(ctx, dev, op); err != nil {
 		return err
 	}
+	// WriteEncodedHeader seeks here itself; seeking first makes a device that
+	// cannot seek fail before the id goes up.
 	if _, err := dev.file.Seek(header.PrimaryHeaderOffset, io.SeekStart); err != nil {
 		return &errs.Error{Kind: ErrIO, Detail: "failed to seek to the primary header", Err: err}
 	}
@@ -1868,7 +1870,9 @@ func (r *reencryptRunner) finish(ctx context.Context) error {
 		}
 	}
 
-	// The requirement is gone, so the final header passes the normal guard.
+	// The run's own requirement is gone, so the full guard applies:
+	// EncodeMetadataForHeader refuses any requirement this package does not
+	// implement and any header that breaks a structure rule.
 	jsonData, area, err := header.EncodeMetadataForHeader(r.hdr, m)
 	if err != nil {
 		return reclassifyMetadataTooLarge(err)
