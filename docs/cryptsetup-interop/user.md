@@ -28,10 +28,10 @@ sudo luks2 open /dev/sdc1 data           # opens the same volume
 
 Before relying on a volume or header shape that cryptsetup accepts, check
 [architecture.md](architecture.md#stricter-than-cryptsetup). Every row there
-is a deliberate refusal (a short passphrase, a detached-header activation),
-not a bug to work around. The containers go-luks2 does not open (an
-interrupted reencryption, LUKS1, a non-AES keyslot cipher, an integrity type
-other than the three above) are listed in
+is a deliberate refusal (a short passphrase, a detached-header activation) or
+omission (persistent `allow-discards`), not a bug to work around. The
+containers go-luks2 does not open (an interrupted reencryption, LUKS1, a
+non-AES keyslot cipher, an integrity type other than the three above) are listed in
 [engineering.md](engineering.md#not-opened-here).
 
 ## Troubleshooting
