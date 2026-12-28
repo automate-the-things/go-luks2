@@ -1,3 +1,7 @@
+// Copyright (c) 2025 Jeremy Hahn
+//
+// SPDX-License-Identifier: Apache-2.0
+
 package luks2
 
 import (
@@ -39,7 +43,9 @@ type ReencryptParams struct {
 	// Cipher is the data cipher of the new segment, one of the ciphers
 	// Format writes; empty keeps the volume's current cipher.
 	Cipher string
-	// KeySize is the new volume key size in bits; 0 keeps the current size.
+	// KeySize is the new volume key size in bits. 0 keeps the current size
+	// when Cipher is empty or names the current cipher, and selects 256 bits
+	// when Cipher names another one.
 	KeySize int
 	// Resilience is the hot zone protection: checksum, journal or none.
 	// Empty selects journal: no write path this library uses establishes
