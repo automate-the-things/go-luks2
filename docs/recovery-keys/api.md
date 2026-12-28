@@ -33,7 +33,7 @@ recovery-key API is in `pkg/luks2/recovery.go`.
 | `ErrNoSpace` | No free token slot, no free keyslot or no room in the keyslots area (checked before the keyslot is written) |
 | `ErrIO` | `WriteTo`'s writer failed; also the default kind when the token write failed and the keyslot was removed again |
 | `ErrProtectedMemory` | `WriteTo` could not reach the locked memory holding the key, or `AddRecoveryKey`'s `key` was destroyed |
-| `*OrphanedKeyslotError`, `ErrOrphanedKeyslot` | The token write failed and the keyslot it would have named could not be removed |
+| `*OrphanedKeyslotError`, `ErrOrphanedKeyslot` | The token write failed, or the new keyslot did not open when it was read back, and the keyslot could not be removed. `errors.As` finds the `*OrphanedKeyslotError`; its `Keyslot` is the slot to remove |
 
 No request/response schema, status code mapping or `scp` permission applies.
 See [volumes/api.md](../volumes/api.md) for the transport statement this

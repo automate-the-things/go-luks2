@@ -534,6 +534,22 @@ func TestVolumeAddRecoveryKeyRollsBackTheKeyslotIfTheTokenWriteFails(t *testing.
 	}
 }
 
+func TestVolumeAddRecoveryKeyNamesAnUnverifiedKeyslotItCannotRemove(t *testing.T) {
+	defer parallel(t)()
+	path := formattedVolumeImage(t, "addrecoverykey-unverified.img", "", "")
+	v := txnVolume(t, path)
+	key := txnKey(t, v)
+	rk, err := NewRecoveryKey()
+	if err != nil {
+		t.Fatalf("NewRecoveryKey failed: %v", err)
+	}
+	defer rk.Destroy()
+	boom := orphanNextKeyslot(t, v, path)
+
+	_, err = v.AddRecoveryKey(context.Background(), key, rk, KeyslotParams{KDF: argon2TestKDF()})
+	assertUnverifiedOrphan(t, err, boom, path)
+}
+
 // TestNewRecoveryKeyFailingRandomSourceReturnsNoKey: a random source that
 // fails yields no key and the reader's error as ErrIO. Not parallel: it
 // replaces crypto/rand.Reader and custody.

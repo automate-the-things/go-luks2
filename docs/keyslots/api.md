@@ -29,6 +29,7 @@ The keyslot limit is `MaxKeyslots` (32, ids 0–31). `Key` is the volume key
 | `ErrNoKeyslots` | No bound keyslot the scan may try (every one is `ignore`, or none exists) |
 | `ErrLastKeyslot` | `RemoveKeyslot` would leave no keyslot that can open the volume |
 | `ErrKeyslotAreaOverlap` | `RemoveKeyslot` or `ChangeKeyslot` refused: the slot's area overlaps another keyslot that still holds a key, or a data segment, or lies outside the keyslots area |
+| `ErrOrphanedKeyslot` | `AddKeyslot` wrote a keyslot that did not open when it was read back, and could not remove it; the message names the keyslot. `Enroll` and `AddRecoveryKey` report the same case with an `*OrphanedKeyslotError`, whose `Keyslot` is the slot number |
 | `ErrNoSpace` | No free keyslot number, or no room in the keyslots area for another keyslot or for the copy `ChangeKeyslot` writes before it wipes the old one |
 | `ErrUnsupported` | An area cipher or KDF this package does not implement; in FIPS mode also a non-XTS area cipher or an area key that is not 256 or 512 bits (then also `Is ErrFIPSNotApproved`) |
 | `ErrInvalidArgument` | The key is nil, `Priority` is not one of the four values, `Slot` is already in use, the KDF hash is SHA-1 (`ErrFIPSNotApproved` in FIPS mode), or `KeyslotKeySize` is not a whole number of bytes or cannot key the area cipher (`pkg/luks2/keyslotparams.go`) |

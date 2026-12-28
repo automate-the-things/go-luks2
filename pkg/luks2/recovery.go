@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"strconv"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -268,9 +269,10 @@ func ParseRecoveryKey(text enclave.ByteAccess) (enclave.ByteAccess, error) {
 // rk must come from NewRecoveryKey: the library-generated KDF exemption this
 // enrolls under assumes exactly that. If the token cannot be written the
 // keyslot is rolled back, the same guard Enroll uses, so a credential that
-// nothing describes is not left live. If that rollback fails too, the error is
-// an *OrphanedKeyslotError: it matches ErrOrphanedKeyslot and names the keyslot
-// left on the device. rk stays the caller's to Destroy.
+// nothing describes is not left live; so is a keyslot that does not open when it
+// is read back. If the rollback fails too, errors.As finds an
+// *OrphanedKeyslotError in the error: it matches ErrOrphanedKeyslot and names
+// the keyslot left on the device. rk stays the caller's to Destroy.
 //
 // A nil key, or an rk that is nil or destroyed, is ErrInvalidArgument. A volume
 // with no free token slot is ErrNoSpace, found before the keyslot is written.
@@ -318,6 +320,7 @@ func (v *Volume) AddRecoveryKey(ctx context.Context, key *Key, rk *RecoveryKey, 
 	addOpts := p.toAddKeyOptions()
 	addOpts.Keyslot = p.Slot
 	priority := onDiskPriority(p.Priority)
+	before := maps.Clone(metadata.Keyslots)
 	var assignedSlot int
 	err = volkey.Borrow(op, key, func(raw []byte) error {
 		masterKey, cerr := v.sys.custody.Clone(op, raw)
@@ -333,7 +336,7 @@ func (v *Volume) AddRecoveryKey(ctx context.Context, key *Key, rk *RecoveryKey, 
 		})
 	})
 	if err != nil {
-		return Enrollment{}, errAt(op, v.path, err)
+		return Enrollment{}, errAt(op, v.path, nameOrphanedKeyslot(err, before, metadata.Keyslots))
 	}
 
 	record := *recoveryToken()

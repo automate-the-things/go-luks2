@@ -38,20 +38,24 @@ var (
 	// classified (not found, not permitted, in use, ...).
 	ErrIO = errs.ErrIO
 
-	// ErrUnsupported indicates a header, or a caller's options, names an
-	// algorithm, cipher, KDF, hash, checksum or segment layout this package
-	// does not implement for that use, or a device that cannot be read past
-	// the page cache. It has no single owner below the public API --
-	// internal/kdf, internal/header, internal/device and this package's own
-	// area-cipher and segment checks each refuse a different kind of "not
-	// implemented" -- so, like ErrInvalidArgument, it is this package's one
-	// name for all of them. Defined once, in internal/device, and
-	// re-exported by value, exactly as the device-level sentinels below are.
-	// A FIPS-refused algorithm is NOT this error -- that is
+	// ErrUnsupported indicates a header, or a caller's options, names
+	// something this package does not implement for that use: an algorithm,
+	// cipher, key size, KDF, hash, header checksum, integrity combination,
+	// segment layout or reencryption mode. It is also the kind of a device
+	// that cannot be read past the page cache. It has no single owner below
+	// the public API -- internal/header, internal/integrity, internal/device
+	// and this package's own KDF, area-cipher and segment checks each refuse a
+	// different kind of "not implemented" -- so, like ErrInvalidArgument, it is
+	// this package's one name for all of them. Defined once, in
+	// internal/device, and re-exported by value, exactly as the device-level
+	// sentinels below are.
+	//
+	// A KDF or hash FIPS mode refuses is NOT this error -- that is
 	// ErrFIPSNotApproved, because the algorithm is implemented and the mode
-	// refuses it, which is a different thing for an operator to be told.
-	// The refusal of a destination cipher in FIPS mode, by Volume.Reencrypt and
-	// Volume.ResumeReencrypt, is the one that matches both.
+	// refuses it, which is a different thing for an operator to be told. Two
+	// refusals in FIPS mode match both: the area cipher or key size of a new
+	// keyslot, and the destination cipher of Volume.Reencrypt and
+	// Volume.ResumeReencrypt.
 	ErrUnsupported = device.ErrUnsupported
 
 	// ErrNoSpace indicates a container has no room left for what was asked
@@ -245,11 +249,11 @@ var (
 	ErrDeviceCacheStale = device.ErrCacheStale
 
 	// ErrDirectIOUnsupported folded into ErrUnsupported:
-	// the device cannot be read past the page cache (O_DIRECT is refused)
-	// and is not on a memory filesystem, where the cache would be the only
-	// copy -- or the platform has no O_DIRECT at all. What is on the
-	// medium therefore cannot be confirmed, and an operation that needs it
-	// confirmed refuses.
+	// the device cannot be read past the page cache. O_DIRECT is refused and
+	// the device is not on a memory filesystem, where the cache is the only
+	// copy; or a buffered loop device sits below it; or the platform has no
+	// O_DIRECT at all. What is on the medium therefore cannot be confirmed,
+	// and an operation that needs it confirmed refuses.
 
 	// ErrKDFCalibration indicates that the PBKDF2 iteration count for a NEW
 	// keyslot could not be calibrated, and that no keyslot was created.
@@ -638,14 +642,16 @@ var (
 	// operation was given no provider, or a token with nothing in it to
 	// build one from.
 
-	// ErrOrphanedKeyslot indicates a credential was written to a keyslot, the
-	// token identifying it could not be written, AND the keyslot could not be
-	// removed again.
+	// ErrOrphanedKeyslot indicates a credential was written to a new keyslot,
+	// the operation then failed, AND the keyslot could not be removed again.
+	// The failure is either the token write that was to identify the keyslot,
+	// or the read-back that every added keyslot must pass.
 	//
-	// This is the one outcome in this file that needs a human. The volume now
-	// has a live credential that nothing on the device describes: it opens the
-	// volume, it cannot be told apart from a credential still in use, and the
-	// only record of which slot it is, is this error.
+	// It needs a human. The header may still name the keyslot, and nothing
+	// else on the device tells it apart from one in use. The error of
+	// Volume.Enroll and Volume.AddRecoveryKey carries an *OrphanedKeyslotError
+	// with the slot number; an error of another call names the keyslot in its
+	// message.
 	ErrOrphanedKeyslot = errors.New("luks2: orphaned keyslot")
 )
 
