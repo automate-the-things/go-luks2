@@ -301,7 +301,7 @@ that needs a seccomp profile allowing the keyring syscalls; see
 | `identify the device to map` | `<device>` is a file; attach a loop device first. |
 | `invalid keyslot`, `invalid LUKS header` | The header or a keyslot is malformed. The passphrase may be correct. |
 | `mapping is already active` | `<name>` is in use; close it or pick another. |
-| `could not resolve the session keyring`, `could not search the session keyring`, `could not add the volume key to the session keyring` | The keyring syscalls are blocked or unsupported, the key quota is exhausted, or the kernel refused the operation; the text before `could not` names which. The message ends with the remedy. |
+| `could not resolve the session keyring`, `could not search the session keyring`, `could not add the volume key to the session keyring` | The keyring syscalls are blocked or unsupported, the key quota is exhausted, or the kernel refused the operation; the kernel error after the colon and the remedy that ends the message tell which. |
 | `may still be live` | The open failed and its cleanup did not finish; run `luks2 close <name>`. If the message names `<name>_dif`, run `dmsetup remove <name>_dif`. |
 
 ## close
@@ -461,7 +461,10 @@ A credential that opens an existing keyslot may be 1 byte to 8 MiB, as with
 cryptsetup, so a 4 KiB key file or a short legacy passphrase works. A new
 passphrase (`create`, and the new credential of `addkey` and `changekey`) must
 be 8 to 512 bytes. A key file, or a piped line, over 8 MiB is refused while it
-is read, with `key material is too large`.
+is read, with `key material is too large`. Without `CAP_IPC_LOCK`, which root
+normally holds, the credential must also fit `RLIMIT_MEMLOCK` while it is read:
+at the common 8 MiB limit, one over 4 MiB fails with
+`locked-memory budget exhausted` and exits 3.
 
 ### Confirmation
 

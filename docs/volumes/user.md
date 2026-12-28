@@ -145,10 +145,10 @@ process stays running.
 | `open` fails with `session keyring` | Keyring syscalls blocked or unsupported, or the kernel key quota is full | Follow the remedy that ends the message; inside a container, allow `add_key`/`keyctl`/`request_key` in seccomp |
 | `close` fails with `volume is still mounted` | A filesystem on the mapping is mounted | `luks2 unmount <mountpoint>`; if that reports it busy, `fuser -mv <mountpoint>` lists the processes using it |
 | `close` fails with `device-mapper target is held open` | Something `close` cannot see as a mount still has the mapping open (a ZFS pool, a mount in another mount namespace) | Find the holder with the commands the message prints |
-| `mount` refuses with "carries no signature blkid recognizes" or "carries more than one filesystem signature" | `blkid` could not pick one filesystem type | With no signature, make a filesystem first; otherwise pass `--type`/`-t` explicitly |
+| `mount` refuses with "carries no signature blkid recognizes" or "carries more than one filesystem signature" | `blkid` could not pick one filesystem type. A `blkid` that exits 2 for several signatures, as util-linux 2.41.5 does, gives the first message for them too | Run `sudo wipefs -n /dev/mapper/<name>` before anything else. If it lists a filesystem, pass its type with `-t <type>`; make a filesystem only if it lists nothing, because `mkfs` destroys what is there |
 | A key file "does not work" though the text looks right | The trailing newline from `echo` is part of the passphrase | Use `printf %s` instead of `echo` when writing the key file, or know that `create` wrote the passphrase with the newline it was given — see [cli.md](cli.md#the-trailing-newline) |
 | `create` on a block device refuses, naming a filesystem or LUKS signature | The device already holds data | Confirm it is the right device, then `--force` |
 | `open` refuses, naming the mandatory requirement `online-reencrypt…` | A key rotation was interrupted | Finish it with `cryptsetup reencrypt --resume-only <device>`, or `(*luks2.Volume).ResumeReencrypt` from Go; the CLI has no reencrypt command |
 
 For a failure not in this table, [cli.md](cli.md#failures) under `open` lists
-every message `luks2 open` can print and what it means.
+more `luks2 open` messages and what they mean.
