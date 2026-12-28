@@ -298,7 +298,7 @@ that needs a seccomp profile allowing the keyring syscalls; see
 |---|---|
 | `master key verification failed` | A keyslot was tried and the key did not match, or the passphrase opens only an unbound keyslot. Usually a wrong passphrase, but damaged key material looks the same. |
 | `no valid keyslots` | Nothing in the header can be tried. No passphrase will help. |
-| `mandatory requirement` | The header declares a feature `luks2 open` does not accept, such as `online-reencrypt-v2` from an interrupted reencryption. Finish it with `cryptsetup reencrypt --resume-only <device>`; the CLI has no command for it. A Go program can finish an interrupted key rotation with `(*luks2.Volume).ResumeReencrypt`, which refuses any other kind of reencryption with `ErrUnsupported`. |
+| `mandatory requirement` | The header declares a feature `luks2 open` does not accept, such as `online-reencrypt-v2` from an interrupted reencryption. Finish it with `cryptsetup reencrypt --resume-only <device>`; if cryptsetup asks for a repair first, run `cryptsetup repair <device>` and then the resume again ([steps](user.md#finish-an-interrupted-key-rotation)). The CLI has no command for it. A Go program can finish an interrupted key rotation with `(*luks2.Volume).ResumeReencrypt`, which refuses any other kind of reencryption with `ErrUnsupported`. |
 | `select the segment to activate` | The header does not have exactly one segment, that segment is not a crypt segment, or its dm-integrity combination is unsupported or, in FIPS mode, not approved. |
 | `identify the device to map` | `<device>` is a file; attach a loop device first. |
 | `invalid keyslot`, `invalid LUKS header` | The header or a keyslot is malformed. The passphrase may be correct. |

@@ -199,10 +199,12 @@ the current key with its credential. It then re-encrypts the data segment
 under a newly generated key, rebinds those keyslots to it, and returns the new
 `*Key`.
 
-The run keeps cryptsetup's on-disk reencryption state, with `checksum`
-(default), `journal` or `none` hot-zone resilience; the `datashift` modes are
+The run keeps cryptsetup's on-disk reencryption state, with `journal`
+(default) or `none` hot-zone resilience; a fresh `checksum` run is refused, one
+another tool started is resumed, and the `datashift` modes are
 refused, since a rotation does not move the data. An interrupted run resumes
-with `(*Volume).ResumeReencrypt` or with `cryptsetup reencrypt --resume-only`.
+with `(*Volume).ResumeReencrypt` or with `cryptsetup reencrypt --resume-only`,
+which needs `cryptsetup repair` first when the run stopped inside a hot zone.
 Until it completes the header carries the `online-reencrypt-v2` requirement and
 the backup segments, and `Unlock` refuses it with `ErrUnsupportedRequirement`.
 
