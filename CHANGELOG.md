@@ -262,367 +262,219 @@ changes of the `[1.0.1-alpha]` section below and nothing else.
 
 ## [1.0.0-rc.4] - 2026-10-09
 
-### Changed — BREAKING: `make release` cuts only final releases
-
-- **One release target per kind (#291+).** `make release-alpha
-  VERSION=vX.Y.Z-alpha` cuts an alpha, `make release-candidate
-  VERSION=vX.Y.Z-rc.N` cuts a release candidate and `make release
-  VERSION=vX.Y.Z` cuts a final release, and each refuses the other two kinds
-  before it writes anything, naming the target that cuts the kind. Before this
-  change `make release` accepted all three and `release-alpha` was an alias of
-  it, so `make release VERSION=vX.Y.Z-rc.N` (how rc.3 was cut) and
-  `make release-alpha VERSION=vX.Y.Z` now fail: use `make release-candidate`
-  and `make release`. `VERSION` is stated explicitly for the candidate and the final
-  release; `release-alpha` derives it when omitted (next entry). The guards are one recipe shared by the three targets, so they cannot drift.
-
-### Added
-
-- **`ROADMAP.md` states the project's mission, current milestone and queue (#295).** Documentation
-  only; no behaviour changes.
-
 ### Changed
 
-- **`make lint` runs actionlint over `.github/workflows/`, and the trivy targets
-  fail when trivy is missing (#296).** Workflow syntax, expressions and runner
-  labels are now checked locally before CI parses them; `.github/actionlint.yaml`
-  is read when it exists. A missing actionlint fails `make lint` with the
-  `go install` line for the pinned version. `trivy-fs`, `trivy-sarif` and
-  `trivy-misconfig` no longer skip or fail obscurely without trivy: they exit
-  non-zero and point at `make trivy-install`, so `make security` can no longer
-  pass on a scan that never ran. Scanners, severities and exit codes are
-  unchanged when trivy is present.
+- **BREAKING** release: `make release` cuts only final releases and `make
+  release-alpha` only alphas; each refuses the other kinds. Cut a release
+  candidate with `make release-candidate VERSION=vX.Y.Z-rc.N`.
+  ([#292](../../issues/292))
+- **release**: `make release-alpha` derives the next alpha version, the highest
+  alpha tag with PATCH plus 1, when `VERSION` is omitted. It refuses when there
+  is no alpha tag, the remote cannot be listed, or an existing tag is at or
+  above the result. ([#294](../../issues/294))
 
 ### Security
 
-- **The toolchain is Go 1.27.2 (#297).** It carries the standard-library fixes
-  for advisories GO-2026-6603 through GO-2026-6617, so `govulncheck` reports
-  nothing against this module. Consumers building with an older Go release
-  should move to 1.27.2 to get the same fixes in their binaries.
-
-### Changed
-
-- **`make release-alpha` derives the next alpha when `VERSION` is omitted.** It
-  takes the highest `vX.Y.Z-alpha` tag, in the checkout and on the release remote,
-  adds 1 to PATCH, prints the version and then runs every existing guard on it
-  (main only, the remote, the duplicate tag, a clean tree, the changelog checks,
-  the `VERSION` commit, the signed tag and the atomic push). It refuses, and prints
-  the explicit form, when no alpha tag exists, when the remote cannot be listed, or
-  when an existing tag of any kind (an rc or a final release outranks the alpha of
-  the same `X.Y.Z`) is at or above the result. `make release-alpha
-  VERSION=vX.Y.Z-alpha` stays valid for a hand-picked MINOR bump;
-  `release-candidate` and `release` still require `VERSION`. This follows the
-  company release-versioning standard.
+- **maintenance**: The toolchain is Go 1.27.2, which carries the
+  standard-library fixes for advisories GO-2026-6603 through GO-2026-6617.
+  Consumers building with an older Go release should move to 1.27.2 to get the
+  same fixes in their binaries. ([#298](../../issues/298))
 
 ## [1.0.0-rc.3] - 2026-10-08
 
 ### Added
 
-- **`--pbkdf argon2i` is accepted (#211).** `create`, `addkey`, `changekey`
-  and `recovery add` take all three values cryptsetup's `--pbkdf` does:
-  `argon2id`, `argon2i` and `pbkdf2`, so a script written for cryptsetup runs
-  unchanged. `--pbkdf-memory` and `--pbkdf-parallel` apply to both Argon2
-  variants. Argon2 of either kind is still refused in FIPS 140-3 mode.
-
-### Changed — BREAKING: `Priority` zero value is `PriorityDefault`
-
-- **`PriorityIgnore` can now be requested, and the zero `Priority` means
-  "default" (#211).** `PriorityDefault` is the new zero value of `Priority`.
-  It makes a new keyslot normal and leaves a changed keyslot's priority as it
-  was. `PriorityIgnore`, `PriorityNormal` and `PriorityPrefer` are now 1/2/3,
-  the LUKS2 on-disk value plus one, and each is written when it is asked for.
-  Before this change an unset priority and an explicit ignore were the same
-  value, so there was no way to create an ignored keyslot. Code that converts
-  a `Priority` to or from the LUKS2 integer must add or subtract one. An
-  undeclared `Priority` is refused with `ErrInvalidArgument`.
-
-### Added
-
-- **`luks2 addkey` and `luks2 changekey` take the shared KDF options (#287).**
-  `--pbkdf`, `--hash`, `--iter-time`, `--pbkdf-force-iterations`,
-  `--pbkdf-memory` and `--pbkdf-parallel` work on `create`, `recovery add`,
-  `addkey` and `changekey` alike, named as cryptsetup names them. They are
-  checked before the passphrase prompt; an option that does not apply to the
-  chosen KDF is refused rather than ignored. With none given, the library's
-  default or inherited cost applies as before.
-
-### Changed: `ChangeKeyslot` and `luks2 changekey` honor KDF options
-
-- **An explicit KDF re-costs the changed keyslot.** `(*Volume).ChangeKeyslot`
-  with a non-zero `KeyslotParams.KDF` now writes that KDF, validated and
-  resolved exactly as `AddKeyslot` does (Argon2 is refused in FIPS mode).
-  `luks2 changekey --pbkdf`, `--hash`, `--iter-time`,
-  `--pbkdf-force-iterations`, `--pbkdf-memory` and `--pbkdf-parallel` now
-  take effect, as they do for cryptsetup's luksChangeKey. Before this change
-  they were accepted and ignored. A zero `KDF` still keeps the keyslot's
-  existing type and cost.
-
-### Changed — BREAKING: `MigrateToFIPS` errors are classified at their source
-
-- **A migration refusal is now an `*errs.Error` whose `Kind` is the refusal's own
-  sentinel, and the text of every migration error changed (#287).**
-  `MigrateToFIPS` still returns a `*FIPSMigrationError` under the package's
-  `*errs.Error` with `Kind` `ErrFIPSMigration`, so `errors.Is(err,
-  ErrFIPSMigration)` holds as before, and the refusal's sentinel and the failure
-  behind it are each reachable with `errors.Is` and `errors.As`. The message no
-  longer repeats the device or the sentinel name, which the `*errs.Error` head
-  already carries: it reads `at <stage>: <cause>; <state>`. Code that matched
-  the old text, or read the `Kind` of the inner refusal, must use `errors.Is`.
-
-### Removed — BREAKING: `luks2 addkey --kdf` is gone
-
-- **`addkey` takes the same KDF options as `create` (#287).** The combined
-  `--kdf pbkdf2-sha512` spelling is removed, with no replacement flag of that
-  name. Use `--pbkdf`, `--hash`, `--iter-time`, `--pbkdf-force-iterations`,
-  `--pbkdf-memory` and `--pbkdf-parallel`. A script that passed `--kdf` now
-  fails with a usage error instead of being silently accepted.
-
-### Fixed
-
-- **`luks2 header show` labels the copy it prints (#289).** When the primary
-  header is damaged or older, `show` prints the secondary copy; it used to
-  label it `Primary` at offset 0. It now prints `Secondary header:` with the
-  secondary's offset and says on stderr that the secondary is shown.
-
-### Added
-
-- **`(*luks2.Header).Offset()` (#289)** reports which copy a `Header` was read
+- **keyslots**: `create`, `addkey`, `changekey` and `recovery add` accept
+  `--pbkdf argon2i` as well as `argon2id` and `pbkdf2`. Argon2 of either kind
+  is still refused in FIPS 140-3 mode. ([#212](../../issues/212))
+- **keyslots**: `luks2 addkey` and `luks2 changekey` take the KDF options of
+  `create`: `--pbkdf`, `--hash`, `--iter-time`, `--pbkdf-force-iterations`,
+  `--pbkdf-memory` and `--pbkdf-parallel`. An option that does not apply to the
+  chosen KDF is refused rather than ignored. ([#288](../../issues/288))
+- **header**: `(*luks2.Header).Offset()` reports which copy a `Header` was read
   from: 0 for the primary, the header area size for the secondary.
-
-### Security
-
-- **A key helper must be a file only root or the caller could have written
-  (#289).** `keyprovider.Command` (and the FIDO2 helpers it runs) now applies
-  the trusted-executable checks every system tool gets before it runs the
-  helper: a regular executable file owned by root or the calling user, not
-  group- or world-writable, reached only through directories that are the same
-  or sticky and through symlinks owned by root or the caller. A helper that
-  fails them is refused with `ErrHelperFailed` and is not run. Install helpers
-  where only root can replace them.
-- **A helper or system tool runs from the file that was checked (#289).** The
-  path is walked from `/` one descriptor at a time, so every directory and
-  symlink it passes through is judged, including those a symlink later leads
-  away from, and the program is executed from the checked descriptor rather
-  than reopened by path. Running a key helper now needs Linux with `/proc`
-  mounted; elsewhere it is refused.
-
-### Added
-
-- **`luks2 isluks -v`/`--verbose` (#289)** prints the reason a device is not
-  a LUKS (or, with `--luks2`, LUKS2) device on stderr, as `cryptsetup isLuks
-  -v` does. The exit status is unchanged.
+  ([#290](../../issues/290))
+- **header**: `luks2 isluks -v`/`--verbose` prints on stderr why a device is
+  not a LUKS (or, with `--luks2`, LUKS2) device. The exit status is unchanged.
+  ([#290](../../issues/290))
 
 ### Changed
 
-- **BREAKING: `Unlock` honours keyslot priority (#289).** The scan tries every
-  `prefer` keyslot before any `normal` one and no longer tries an `ignore`
-  keyslot at all, as cryptsetup does when no keyslot is named. A passphrase
-  that opens only an `ignore` keyslot now fails `Unlock` (and `luks2 open`)
-  with `ErrWrongKey`, or with `ErrNoKeyslots` when every bound keyslot is
-  `ignore`; `UnlockKeyslot` still opens it by number. `Key.Keyslot()` reports
-  a `prefer` keyslot when one opens.
+- **BREAKING** keyslots: The zero `Priority` is now `PriorityDefault`, and
+  `PriorityIgnore`, `PriorityNormal` and `PriorityPrefer` are 1, 2 and 3, so an
+  ignored keyslot can be requested. Code that converts a `Priority` to or from
+  the LUKS2 integer must add or subtract one, and an undeclared `Priority` is
+  refused with `ErrInvalidArgument`. ([#212](../../issues/212))
+- **BREAKING** keyslots: `Unlock` and `luks2 open` try `prefer` keyslots before
+  `normal` ones and never try an `ignore` keyslot: a passphrase that opens only
+  an `ignore` keyslot fails with `ErrWrongKey`, or `ErrNoKeyslots` when every
+  bound keyslot is `ignore`. Open an `ignore` keyslot by number with
+  `UnlockKeyslot`. ([#290](../../issues/290))
+- **BREAKING** keyslots: `luks2 addkey --kdf` is removed and now fails with a
+  usage error. Use `--pbkdf`, `--hash`, `--iter-time`,
+  `--pbkdf-force-iterations`, `--pbkdf-memory` and `--pbkdf-parallel`.
+  ([#288](../../issues/288))
+- **keyslots**: `(*Volume).ChangeKeyslot` with a non-zero `KeyslotParams.KDF`,
+  and `luks2 changekey` with KDF options, now write that KDF instead of
+  ignoring it. A zero `KDF` still keeps the keyslot's existing type and cost.
+  ([#288](../../issues/288))
+- **BREAKING** fips: The text of every `MigrateToFIPS` error changed, and the
+  `Kind` of the inner refusal is now the refusal's own sentinel. Match with
+  `errors.Is`, not on the text or the inner `Kind`; `errors.Is(err,
+  ErrFIPSMigration)` holds as before. ([#288](../../issues/288))
+- **BREAKING** recovery-keys: `(*RecoveryKey).WriteTo` returns `ErrIO`,
+  wrapping the writer's error, instead of `ErrProtectedMemory` when its writer
+  fails. `luks2 recovery generate` and `recovery add` exit 1 instead of 3 when
+  the key cannot be written. ([#290](../../issues/290))
 
 ### Fixed
 
-- **`(*loop.Device).Detach` no longer detaches a loop device that was
-  reassigned in between (#289).** It checks, on the descriptor it clears,
-  that the device is still backed by the file recorded when the `Device` was
-  obtained, and refuses with the new `loop.ErrDeviceReassigned` otherwise, or
-  with an I/O error when nothing is attached any more. A `Device` from
-  `Lookup` is held to the file attached when it was looked up.
-
-### Fixed
-
-- **`luks2 recovery verify` help states the exit status it uses (#289).** The
-  help said a key that does not open the volume exits 1; it exits 2, the
-  wrong-passphrase status, as documented. The `does NOT open` line is now
-  printed only when the key was tried and refused, not for a failure that
-  never reached it.
-
-### Fixed
-
-- **BREAKING: a failed recovery-key write is an I/O error, not a memory one
-  (#289).** `(*RecoveryKey).WriteTo` reported its writer's failure as
-  `ErrProtectedMemory`; it now returns `ErrIO` wrapping the writer's error.
-  `luks2 recovery generate`/`add` exit 1 instead of 3 when the key cannot be
-  written to stdout or the key file.
+- **header**: `luks2 header show` labels the secondary header as secondary,
+  with its own offset, when it prints that copy because the primary is damaged
+  or older. It says so on stderr. ([#290](../../issues/290))
+- **loop-devices**: `(*loop.Device).Detach` no longer detaches a loop device
+  that was reassigned to another file. It refuses with the new
+  `loop.ErrDeviceReassigned`, or with an I/O error when nothing is attached any
+  more. ([#290](../../issues/290))
+- **recovery-keys**: `luks2 recovery verify` help states the exit status the
+  command uses for a key that does not open the volume, 2. The `does NOT open`
+  line is printed only when the key was tried and refused.
+  ([#290](../../issues/290))
+- **tokens**: `UnlockWithProvider` tries the keyslots a token names by
+  priority, `prefer`, then `normal`, then `ignore`, and in the token's order
+  within each. ([#290](../../issues/290))
+- **wipe**: The header-only warning of `luks2 wipe` no longer says a header
+  backup stops working: restoring one opens the volume again. The warning
+  points to `--full`. ([#290](../../issues/290))
 
 ### Security
 
-- **Activation re-verifies the key against the header it maps (#289).**
-  `(*Volume).Target`, and so `dmcrypt.Activate`, used to re-read the header
-  but check only the key's size, so a header rewritten between `Unlock` and
-  activation, or a key from another volume, was mapped anyway. The key is now
-  verified against the re-read header's digest for the mapped segment, and a
-  key it does not verify is refused with `ErrWrongKey`.
-
-### Fixed
-
-- **`UnlockWithProvider` tries a token's keyslots by priority (#289).** The
-  keyslots the provider's token names are tried `prefer` first, then `normal`,
-  then `ignore`, each group in the token's order, as cryptsetup does for a
-  token named with `--token-id`. A `normal` keyslot listed first no longer
-  wins over a `prefer` one.
-
-### Fixed
-
-- **`luks2 wipe`'s header-only warning no longer says a header backup stops
-  working (#289).** A backup taken with `cryptsetup luksHeaderBackup` holds
-  the keyslots, and the data is left in place, so restoring it opens the
-  volume again. The warning now says so and points to `--full`.
+- **tokens**: `keyprovider.Command` and the FIDO2 helpers refuse, with
+  `ErrHelperFailed`, a key helper that someone other than root or the caller
+  could have written or replaced. Install helpers where only root can replace
+  them. ([#290](../../issues/290))
+- **tokens**: A key helper or system tool runs from the file that was checked,
+  not from a path opened again. Running a key helper now needs Linux with
+  `/proc` mounted; elsewhere it is refused. ([#290](../../issues/290))
+- **dm-crypt-activation**: `(*Volume).Target` and `dmcrypt.Activate` verify the
+  key against the header they map and refuse with `ErrWrongKey` a key it does
+  not verify. Before, a header rewritten after `Unlock`, or a key from another
+  volume, was mapped anyway. ([#290](../../issues/290))
 
 ## [1.0.0-rc.2] - 2026-10-08
 
-### Changed — BREAKING: go-enclave v0.7.0-alpha → v0.8.0-alpha (#285)
-
-- **go-enclave v0.7.0-alpha → v0.8.0-alpha (#285).** Go resolves one
-  go-enclave per build, and every consumer moves to the latest so it carries
-  the hardening: a zero-value `Sealer` no longer panics, enclave pages are
-  excluded from forked children on Linux, and the residue sweep sees keys
-  outside anonymous memory.
-
-  **Why BREAKING here.** This library's own signatures are unchanged, but the
-  `*enclave.MemoryEnclave` values it returns are go-enclave v0.8's type:
-  `EqualTo` returns `(bool, error)` and reports `ErrEnclaveDestroyed` for a
-  destroyed enclave instead of a bare `false`, `EqualToErr`, `Open`,
-  `OpenString` and `NewMemoryEnclaveFromString` are gone (read through
-  `WithBytes`), and `Destroy` returns `ErrEnclaveCorrupted` instead of
-  panicking. See go-enclave's changelog for v0.8.0-alpha.
-
-  **What this library does with it.** Its own key comparisons treat an
-  `EqualTo` error as "not equal": an unusable digest is skipped like a refused
-  KDF, and a failed keyslot comparison reports a mismatch. `secret.Custody.Release`
-  drops the corruption report with the others, because go-enclave reports it
-  again in the next `WipeAll`'s `SweepError`; it no longer lets a panic through.
-
 ### Changed
 
-- **CI tool pins moved to the upstream latest (#282).** golangci-lint v2.13.2 →
-  v2.14.0, govulncheck v1.7.0 → v1.8.0, and Go 1.27.0 → 1.27.1 in `go.mod`, the
-  workflows and the Dockerfiles, and trivy v0.74.0 → v0.75.0 with its four
-  SHA-256s; gosec stays at v2.29.0, already the latest. The
-  pins move in step with the shared runner image, which asserts that the baked
-  tool matches. Building now needs Go 1.27.1.
+- **BREAKING** maintenance: go-enclave moves from v0.7.0-alpha to v0.8.0-alpha,
+  whose `*enclave.MemoryEnclave` this library returns: `EqualTo` now returns
+  `(bool, error)`, with `ErrEnclaveDestroyed` for a destroyed enclave, and
+  `Destroy` returns `ErrEnclaveCorrupted` instead of panicking. `EqualToErr`,
+  `Open`, `OpenString` and `NewMemoryEnclaveFromString` are gone; read through
+  `WithBytes`. ([#286](../../issues/286))
+- **maintenance**: With go-enclave v0.8.0-alpha a zero-value `Sealer` no longer
+  panics, enclave pages are excluded from forked children on Linux, and the
+  residue sweep sees keys outside anonymous memory. ([#286](../../issues/286))
+- **maintenance**: Building now needs Go 1.27.1. ([#283](../../issues/283))
 
 ## [1.0.0-rc.1] - 2026-10-07
 
-### Changed — BREAKING: the public API is now a `*Volume` handle, not device-path free functions
+### Changed
 
-- **`pkg/luks2.Open(ctx, path, ...Option) (*Volume, error)` replaces most
-  free functions.** A `*Volume` pins one descriptor; every method takes the
-  lock it needs, does its I/O and releases it — no lock is held between
-  calls. `Volume` is safe for concurrent use (an internal `sync.RWMutex`), and
-  the lock order (node flock, then cryptsetup's lock, then an O_EXCL claim) is
-  now a type property (`internal/device`'s `Pinned`/`Locked`/`Claimed`), not a
-  calling convention.
-- **Credentials are `*enclave.MemoryEnclave`, not `[]byte`.** Every secret
-  crossing the API — `Format`'s passphrase, `Unlock`'s, a recovery key's text
-  — is a caller-owned enclave. The volume key is no longer extractable: `*Key`
-  (`= volkey.Key`) is obtained only from `Unlock`/`UnlockKeyslot`/
-  `UnlockWithProvider`/`UnlockWithVolumeKey`, and its bytes cannot be read
-  through the public API at all.
-- **Activation split out of `Unlock`.** `(*Volume).Unlock` derives and
-  verifies the key without touching dm-crypt; `pkg/dmcrypt.Activate(ctx, v,
-  key, name)` maps it. `pkg/dmcrypt`, `pkg/loop`, `pkg/filesystem`,
-  `pkg/keyprovider` and `pkg/wipe` are now separate packages, split along the
-  root/exec trust boundary (`depguard`-enforced): `pkg/luks2` itself has no
-  root and no exec.
-- **Params structs replace option structs; a zero value means library
-  policy.** `FormatParams`, `KDFParams`, `KeyslotParams`, `MigrateParams`,
-  `filesystem.MakeParams`/`MountParams`, `wipe.Params` take the place of
-  `FormatOptions`, `AddKeyOptions`, `FIPSMigrationOptions`, and so on.
-- **Keyslot removal is guarded, not authenticated.**
-  `(*Volume).RemoveKeyslot(ctx, slot)` keeps every data-safety guard
-  (`ErrLastKeyslot`, `ErrKeyslotAreaOverlap`) but drops the
-  `RemoveKey`/`KillSlot`/`KillKeyslot` authentication distinction; who may
-  remove a slot is now the caller's policy.
-- **One error shape.** Every failure is `*errs.Error{Op, Path, Kind, Detail,
-  Err}` (aliased `luks2.Error`, `filesystem.Error`, `keyprovider.Error`), with
-  `Kind` enforced non-nil across the module. `ErrInvalidArgument`,
-  `ErrInvalidCredential` and `ErrIO` are now module-wide kinds
-  (`internal/errs`, re-exported by value). `VolumeError`, `KeyslotError`,
-  `CryptoError`, `InvalidKeyslotError` and `UnlockError` are deleted;
-  `ErrMasterKeyVerification` is renamed `ErrWrongKey`; `Argon2CostError`/
-  `PBKDFIterationsError` unify into `KDFCostError{Param, Value, Min, Max}`.
-- **Errors are typed across the packages (#277).** Failures in `pkg/dmcrypt`,
-  `pkg/loop`, `pkg/wipe`, `pkg/keyprovider` and `pkg/luks2` carry a sentinel
-  kind that `errors.Is` matches, with the specific cause in the error's
-  detail, so a caller branches on the kind instead of on message text.
-- **The CLI (`internal/cli`) is rewritten** on this API, split by command
-  group, with a map-based dispatch, cryptsetup-compatible exit codes
-  (`cryptsetup(8)`: 1 usage, 2 wrong passphrase/no permission, 3 out of
-  memory, 4 wrong device, 5 exists/busy), and root-only operations tested
-  through fake host interfaces. `cmd/luks2` is now `main.go` only.
-
-**Migration map.** DESIGN.md §B.6 is the exhaustive, per-identifier
-disposition (KEEP/RENAME/MOVE/UNEXPORT/DELETE) for every one of
-`pkg/luks2`'s 401 pre-redesign exported identifiers, cross-checked against
-`test/tools/apidump`'s baseline. `make api-diff` reports that `pkg/luks2`
-honours every disposition in that baseline: the free-function API is gone, not
-deprecated. That covers the keyslot writes (`AddKey`, `ChangeKey`, `RemoveKey`,
-`KillSlot`), the token cluster (`GetToken`, `ListTokens`, `ImportToken`,
-`ExportToken`, `RemoveToken`, `FindFreeTokenSlot`, `TokenExists`,
-`CountTokens`, `ImportTokenJSON`), `EnrollKeyProvider`, the recovery-key free
-functions, `Format(FormatOptions)`, `RestorePrimaryHeader(device)`/
-`RestorePrimaryHeaderWithOptions`, `MigrateToFIPS(device, ...)` and the
-low-level helpers. Errors follow DESIGN.md §C.3's consolidation, and
-`pkg/luks2`'s seam-variable allowlist is empty: its seams live on `Volume`'s
-`volumeSys`.
-
-**Retained exports.** Four identifiers outside the new shape stay exported on
-purpose, each recorded in DESIGN.md §B.6:
-
-- `luks2.DefaultKDFSpec`, the LUKS2 spelling of `DefaultKDFType()`.
-- `luks2.LegacyToken`, the on-disk token codec with its typed FIDO2 members;
-  callers use the generic `Token`.
-- `dmcrypt.ErrIntegerOverflow`, raised when a segment size or offset does not
-  fit the device-mapper table.
-- `dmcrypt.ErrDeviceChanged`, the same value as `luks2.ErrDeviceChanged`.
-
-See `docs/design/DECISIONS.md` for what each step did.
-
-### Changed — BREAKING: `luks2 mount` defaults to `nosuid,nodev`, and `wipe` refuses full-wipe options without `--full`
-
-- `luks2 mount` mounts a decrypted volume `nosuid,nodev`. `--allow-suid` and
-  `--allow-dev` opt back in. A relative mount point is resolved first, so a
-  second mount no longer stacks on the first.
-- `luks2 wipe` refuses `--random`, `--passes`, `--standard`, `--verify` and
-  `--trim` unless `--full` is given. Before, they were ignored, and a
-  header-only wipe reported success.
+- **BREAKING** volumes: `luks2.Open(ctx, path, ...Option)` returns a `*Volume`,
+  safe for concurrent use, whose methods replace most free functions that took
+  a device path. The old functions, `Format(FormatOptions)` and the low-level
+  helpers among them, are gone, not deprecated. ([#281](../../issues/281))
+- **BREAKING** volumes: Every secret crossing the API, such as a passphrase or
+  a recovery key's text, is a caller-owned `*enclave.MemoryEnclave` instead of
+  a `[]byte`. The bytes of the volume key can no longer be read: `*Key` comes
+  only from `Unlock`, `UnlockKeyslot`, `UnlockWithProvider` or
+  `UnlockWithVolumeKey`. ([#281](../../issues/281))
+- **BREAKING** volumes: `FormatParams`, `KDFParams`, `KeyslotParams`,
+  `MigrateParams`, `filesystem.MakeParams`, `filesystem.MountParams` and
+  `wipe.Params` replace the option structs, such as `FormatOptions`,
+  `AddKeyOptions` and `FIPSMigrationOptions`. A zero value means library
+  policy. ([#281](../../issues/281))
+- **BREAKING** volumes: Mapping, loop devices, filesystems, key providers and
+  wiping are now the separate packages `pkg/dmcrypt`, `pkg/loop`,
+  `pkg/filesystem`, `pkg/keyprovider` and `pkg/wipe`. `pkg/luks2` itself needs
+  no root and runs no other program. ([#281](../../issues/281))
+- **BREAKING** volumes: Every failure is an `*errs.Error`, aliased as
+  `luks2.Error`, `filesystem.Error` and `keyprovider.Error`, with a sentinel
+  `Kind` such as `ErrInvalidArgument`, `ErrInvalidCredential` or `ErrIO`. Match
+  the kind with `errors.Is` instead of the message text.
+  ([#278](../../issues/278), [#281](../../issues/281))
+- **BREAKING** volumes: `VolumeError`, `KeyslotError`, `CryptoError`,
+  `InvalidKeyslotError` and `UnlockError` are deleted, and
+  `ErrMasterKeyVerification` is renamed `ErrWrongKey`. `KDFCostError{Param,
+  Value, Min, Max}` replaces `Argon2CostError` and `PBKDFIterationsError`.
+  ([#281](../../issues/281))
+- **BREAKING** volumes: The `luks2` command uses cryptsetup's exit codes: 1
+  usage, 2 wrong passphrase or no permission, 3 out of memory, 4 wrong device,
+  5 exists or busy. ([#281](../../issues/281))
+- **BREAKING** dm-crypt-activation: `(*Volume).Unlock` derives and verifies the
+  key but no longer maps the volume. Call `dmcrypt.Activate(ctx, v, key, name)`
+  to map it. ([#281](../../issues/281))
+- **BREAKING** keyslots: The free functions `AddKey`, `ChangeKey`, `RemoveKey`
+  and `KillSlot` are gone; use the `*Volume` methods `AddKeyslot`,
+  `ChangeKeyslot` and `RemoveKeyslot`. `RemoveKeyslot` takes no credential, so
+  who may remove a keyslot is the caller's policy; it still refuses with
+  `ErrLastKeyslot` and `ErrKeyslotAreaOverlap`. ([#281](../../issues/281))
+- **BREAKING** tokens: The free functions `GetToken`, `ListTokens`,
+  `ImportToken`, `ExportToken`, `RemoveToken`, `FindFreeTokenSlot`,
+  `TokenExists`, `CountTokens`, `ImportTokenJSON` and `EnrollKeyProvider` are
+  gone; use the `*Volume` methods. Use the generic `Token`; `LegacyToken` stays
+  exported as the on-disk codec with typed FIDO2 members.
+  ([#281](../../issues/281))
+- **BREAKING** recovery-keys: The recovery-key free functions that took a
+  device path are gone; add a recovery key through a `*Volume`.
+  ([#281](../../issues/281))
+- **BREAKING** header: The free functions `RestorePrimaryHeader(device)` and
+  `RestorePrimaryHeaderWithOptions` are gone; use the `*Volume` API.
+  ([#281](../../issues/281))
+- **BREAKING** fips: The free function `MigrateToFIPS(device, ...)` is gone;
+  use the `*Volume` API. ([#281](../../issues/281))
+- **BREAKING** filesystems: `luks2 mount` mounts a decrypted volume
+  `nosuid,nodev`. Pass `--allow-suid` or `--allow-dev` to opt out.
+  ([#281](../../issues/281))
+- **BREAKING** wipe: `luks2 wipe` refuses `--random`, `--passes`, `--standard`,
+  `--verify` and `--trim` unless `--full` is given. Before, they were ignored
+  and a header-only wipe reported success. ([#281](../../issues/281))
 
 ### Fixed
 
-- **Multi-pass wipes reached the medium as one pass.** `wipe.Sanitize` now
-  syncs after every pass, so DoD3 and DoD7 write each pattern to the device,
-  not only the last one through the page cache. Unknown patterns and
-  standards are refused before the first write.
-- **A torn primary header made a volume unopenable that cryptsetup opens.**
-  Reads use the valid header copy with the higher sequence id, as cryptsetup
-  does, and the next write repairs the stale copy. Token writes read the
-  current copy too, so an older primary can no longer overwrite a newer
-  token.
-- **Crash and cancellation safety of keyslot writes.** Format writes keyslot
-  material before the header that names it, and zeroes the previous
-  container's header copies first. `AddKeyslot` and `ChangeKeyslot` honour
-  cancellation only before their first write, so a cancelled call no longer
-  leaves wrapped key material in an area no header names. Rollbacks run to
-  completion under a cancelled context. `ChangeKeyslot` checks the key
-  against the volume's digest before writing anything, and keeps the
-  slot's priority unless one is given.
-- **Concurrent reads on one `Volume` dropped each other's lock.** The shared
-  lock is held until the last reader releases it, so cryptsetup cannot
-  write in the middle of a read.
-- **Key providers ran under the volume's locks.** `Enroll` and
-  `UnlockWithProvider` obtain the credential before locking, so a slow
-  FIDO2 touch no longer blocks cryptsetup. `Enroll` applies the same KDF and
-  credential checks as `AddKeyslot`.
-- **Token operations and `Enroll` failed on a mapped or mounted volume**
-  with `ErrDeviceInUse`; they now work there, as `cryptsetup token import`
-  does. `MigrateToFIPS` uses the volume's open descriptor and its lock
-  options instead of reopening the path.
-- **CLI cleanup after Ctrl-C.** `luks2 create` removes its mapping and loop
-  device even when interrupted.
-- In FIPS 140-3 mode an AES-XTS keyslot key whose two halves are equal is
-  refused.
+- **wipe**: `wipe.Sanitize` writes every pass of a multi-pass wipe to the
+  device, not only the last one. Unknown patterns and standards are refused
+  before the first write. ([#281](../../issues/281))
+- **header**: A volume with a torn primary header opens, as it does with
+  cryptsetup, and the next write repairs the stale copy. An older primary can
+  no longer overwrite a newer token. ([#281](../../issues/281))
+- **volumes**: Format zeroes the previous container's header copies first and
+  writes keyslot material before the header that names it, so a crash does not
+  leave a header without its keyslots. ([#281](../../issues/281))
+- **keyslots**: A cancelled `AddKeyslot` or `ChangeKeyslot` no longer leaves
+  wrapped key material in an area no header names: cancellation is honored only
+  before the first write, and rollbacks run to completion.
+  ([#281](../../issues/281))
+- **keyslots**: `ChangeKeyslot` checks the key against the volume's digest
+  before it writes anything, and keeps the keyslot's priority unless one is
+  given. ([#281](../../issues/281))
+- **volumes**: Concurrent reads on one `Volume` no longer drop each other's
+  lock, so cryptsetup cannot write in the middle of a read.
+  ([#281](../../issues/281))
+- **tokens**: `Enroll` and `UnlockWithProvider` obtain the credential before
+  they lock the volume, so a slow FIDO2 touch no longer blocks cryptsetup.
+  `Enroll` applies the same KDF and credential checks as `AddKeyslot`.
+  ([#281](../../issues/281))
+- **tokens**: Token operations and `Enroll` work on a mapped or mounted volume
+  instead of failing with `ErrDeviceInUse`. ([#281](../../issues/281))
+- **fips**: `MigrateToFIPS` uses the volume's open descriptor and its lock
+  options instead of reopening the path. ([#281](../../issues/281))
+- **fips**: In FIPS 140-3 mode an AES-XTS keyslot key whose two halves are
+  equal is refused. ([#281](../../issues/281))
+- **filesystems**: `luks2 mount` resolves a relative mount point first, so a
+  second mount no longer stacks on the first. ([#281](../../issues/281))
+- **volumes**: `luks2 create` removes its mapping and loop device even when
+  interrupted with Ctrl-C. ([#281](../../issues/281))
 
 ## [0.5.0-alpha] - 2026-10-05
 
