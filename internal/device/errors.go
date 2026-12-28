@@ -44,14 +44,17 @@ var (
 	// the cache that never reached the medium.
 	ErrCacheStale = errors.New("luks2: the device's page cache does not match what is on the medium")
 
-	// ErrUnsupported indicates the device cannot be read past the page
-	// cache: O_DIRECT is refused and the device is not on a memory
-	// filesystem (where the cache is the only copy there is), or the
-	// platform has no O_DIRECT at all. What is on the medium therefore
-	// cannot be confirmed, and an operation that needs it confirmed refuses.
-	// It is also the kind of every other unsupported case in this module,
-	// such as an integrity combination internal/integrity does not list.
-	ErrUnsupported = errors.New("luks2: the device cannot be read past the page cache, so what is on the medium cannot be confirmed")
+	// ErrUnsupported is the kind of every refusal of something this module
+	// does not support: a cipher, key size, hash, KDF, header checksum,
+	// integrity combination or journal, segment layout or reencryption mode
+	// it does not implement for that use, and a keyslot or data cipher
+	// refused in FIPS mode. It is also the kind of a device that cannot be
+	// read past the page cache: O_DIRECT is refused and the device is not on
+	// a memory filesystem (where the cache is the only copy there is), a
+	// buffered loop device sits below it, or the platform has no O_DIRECT.
+	// The text is neutral because the uses are unrelated, so an error of
+	// this kind names what is not supported in its Detail or its cause.
+	ErrUnsupported = errors.New("luks2: not supported")
 
 	// ErrLockContended indicates that a lock on a device could not be taken
 	// within the caller's wait budget, because another holder kept it for

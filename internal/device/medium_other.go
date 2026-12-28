@@ -15,5 +15,5 @@ import (
 // ReadPastCache fails closed off Linux: there is no portable O_DIRECT,
 // so what is on the medium can never be confirmed here.
 func ReadPastCache(ctx context.Context, op, path string, off int64, n int, openFile OpenFunc) ([]byte, error) {
-	return nil, &errs.Error{Kind: ErrUnsupported, Detail: path}
+	return nil, &errs.Error{Kind: ErrUnsupported, Detail: unconfirmedMedium(path, "this platform has no O_DIRECT")}
 }

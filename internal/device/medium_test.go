@@ -104,8 +104,10 @@ func TestReadPastCacheWhereODirectIsRefused(t *testing.T) {
 	}
 
 	disk, _ := patternFile(t, diskDir(t), directIOAlign)
-	if _, err := ReadPastCache(context.Background(), "op", disk, 0, directIOAlign, refuseDirect); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("on a disk filesystem: got %v, want ErrUnsupported", err)
+	if _, err := ReadPastCache(context.Background(), "op", disk, 0, directIOAlign, refuseDirect); !errors.Is(err, ErrUnsupported) || !errors.Is(err, unix.EINVAL) {
+		t.Fatalf("on a disk filesystem: got %v, want ErrUnsupported and EINVAL", err)
+	} else if want := disk + " cannot be read past the page cache, so what is on the medium cannot be confirmed: O_DIRECT is refused"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("on a disk filesystem: message is %q, want it to contain %q", err, want)
 	}
 
 	memory, data := patternFile(t, memoryDir(t), directIOAlign)
@@ -305,8 +307,17 @@ func TestMediumSourcesWalksTheStack(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(part, "partition"), []byte("1\n"), 0o600); err != nil {
 			t.Fatalf("WriteFile: %v", err)
 		}
-		if _, err := f.sources("/dev/loop0p1"); !errors.Is(err, ErrUnsupported) {
+		_, err := f.sources("/dev/loop0p1")
+		if !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("got %v, want ErrUnsupported", err)
+		}
+		for _, want := range []string{
+			"/dev/loop0p1 cannot be read past the page cache, so what is on the medium cannot be confirmed",
+			"loop device loop0", "losetup --direct-io=on",
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("message is %q, want it to contain %q", err, want)
+			}
 		}
 	})
 	t.Run("unreadable loop attributes are errors, not answers", func(t *testing.T) {
