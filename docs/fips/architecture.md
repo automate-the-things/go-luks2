@@ -39,9 +39,8 @@ call it before they write anything, and the refusal matches both `ErrFIPSNotAppr
 
 `RequireKDF` refuses the names `argon2i` and `argon2id`, compared without case
 or surrounding space, and passes every other name. `internal/kdf` also exports
-`DeriveArgon2i` and `DeriveArgon2id`, which run with no FIPS check. In
-`pkg/luks2` only the `deriveArgon2i` and `deriveArgon2id` wrappers in
-`kdf.go` call them, and only tests call those wrappers.
+`DeriveArgon2i` and `DeriveArgon2id`, which run with no FIPS check. Outside
+tests only `DerivePlain` calls them, after its own `RequireKDF` check.
 
 So a FIPS process can neither create nor open an Argon2 keyslot regardless of
 how the header got there. `MigrateToFIPS` decides what it must replace with a
