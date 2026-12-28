@@ -118,11 +118,11 @@ func writeKeyslot(t *testing.T, path string, hdr *header.BinaryHeader, metadata 
 	if err != nil {
 		t.Fatalf("keyslotsAreaBounds failed: %v", err)
 	}
-	offset, err := calculateNextKeyslotOffset(metadata, keyslotsStart)
+	alignedSize := alignTo(int64(len(encrypted)), keyslotAreaAlignment)
+	offset, err := calculateNextKeyslotOffset(metadata, keyslotsStart, keyslotsEnd, alignedSize)
 	if err != nil {
 		t.Fatalf("calculateNextKeyslotOffset failed: %v", err)
 	}
-	alignedSize := alignTo(int64(len(encrypted)), keyslotAreaAlignment)
 	if offset+alignedSize > keyslotsEnd {
 		t.Fatalf("the fixture keyslot would end at %d, past the keyslots area end %d", offset+alignedSize, keyslotsEnd)
 	}
