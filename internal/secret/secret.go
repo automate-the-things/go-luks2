@@ -15,7 +15,8 @@ import (
 
 // Custody allocates the enclaves key material lives in, and releases them.
 //
-// Its fields are go-enclave's three constructors and its release. They are
+// Its fields are go-enclave's three constructors, its release, and the
+// allocator the constructors admit through. They are
 // fields, not calls written where they are needed, for one reason: the
 // fail-closed paths cannot otherwise be tested. RLIMIT_MEMLOCK is
 // process-wide, so exhausting it for real inside a test binary takes the rest
@@ -48,8 +49,8 @@ func System() Custody {
 	return Admitted(enclave.ProcessAllocator)
 }
 
-// Admitted is a Custody whose constructors ADMIT through the allocator
-// returns before anything is mapped: the module allocates against the
+// Admitted is a Custody whose constructors ADMIT through the enclave.Allocator
+// that allocator returns, before anything is mapped: the module allocates against the
 // one budget the binary sized (enclave.SetAllocator), or against
 // RLIMIT_MEMLOCK by default, and never installs or builds an allocator of its
 // own. A refusal is the allocator's typed enclave.ErrBudgetExhausted rather
@@ -146,8 +147,8 @@ func (c Custody) New(op string, n int) (enclave.ByteAccess, error) {
 // afterwards.
 //
 // This is the second-best constructor and exists only for the stdlib boundary
-// where a value is handed back already on the heap -- a KDF return, an
-// AF-merge result. Prefer New.
+// where a value is handed back already on the heap -- a KDF return, a
+// passphrase read from the terminal. Prefer New.
 func (c Custody) Adopt(op string, b []byte) (enclave.ByteAccess, error) {
 	e, err := c.Moved(b)
 	if err != nil {
@@ -162,7 +163,8 @@ func (c Custody) Adopt(op string, b []byte) (enclave.ByteAccess, error) {
 // pages themselves and never exist on the Go heap -- which is the whole point.
 // A master key produced on the heap and then moved would have spent its first
 // moments on swappable, core-dumpable memory that a later wipe cannot reliably
-// reach. rand is crypto/rand.Reader on every production path.
+// reach. rand is crypto/rand.Reader on every production path. A failed or
+// short read is errs.ErrIO, and the enclave is released.
 func (c Custody) Random(op string, n int, rand io.Reader) (enclave.ByteAccess, error) {
 	e, err := c.New(op, n)
 	if err != nil {
@@ -213,7 +215,8 @@ func (c Custody) CloneWritable(op string, b []byte) (enclave.ByteAccess, error) 
 //
 // It exists so that stripping separators out of a formatted secret happens
 // inside locked memory rather than through strings.ReplaceAll, which would
-// yield an unwipeable copy of the whole thing.
+// yield an unwipeable copy of the whole thing. When no byte is kept it fails
+// with ErrProtectedMemory wrapping enclave.ErrEmptyEnclave.
 func (c Custody) CloneFiltered(op string, b []byte, keep func(byte) bool) (enclave.ByteAccess, error) {
 	n := 0
 	for _, x := range b {
@@ -246,9 +249,9 @@ func (c Custody) CloneFiltered(op string, b []byte, keep func(byte) bool) (encla
 }
 
 // Release destroys every enclave given -- zeroizing the material and
-// returning its pages -- skipping nils. It is the ONE place this module
-// receives go-enclave's release report, so the decision below is made once
-// rather than re-made, or silently not made, at each call site. A function
+// returning its pages -- skipping nils. The decision below about
+// go-enclave's release report is made here once, rather than re-made, or
+// silently not made, at each call site. A function
 // holding several pieces of key material releases all of them in a single
 // deferred call, and one enclave's report never stops the next release.
 //
@@ -311,14 +314,16 @@ func (c Custody) Release(secrets ...enclave.ByteAccess) {
 	}
 }
 
-// Borrow runs fn against the material inside e, translating a dead or
+// Borrow runs fn against the material inside e, translating a nil or
 // destroyed enclave into ErrProtectedMemory so callers get one error
-// vocabulary rather than go-enclave's.
+// vocabulary rather than go-enclave's. A handle that is not locked memory is
+// refused with ErrNotLockedMemory, and fn does not run.
 //
 // fn must not retain the slice and must not call back into the same enclave;
 // both are go-enclave contracts, not local conventions. fn MAY borrow other
 // enclaves, which is what makes the crypto helpers composable. fn's own error
-// passes through unwrapped; only the custody failure is reclassified.
+// passes through unwrapped, unless it matches enclave.ErrEnclaveDestroyed,
+// which is reclassified like the custody failure.
 func Borrow(op string, e enclave.ByteAccess, fn func([]byte) error) error {
 	if e == nil {
 		// A nil handle holds nothing: it is reported as a destroyed one.

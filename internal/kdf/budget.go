@@ -63,9 +63,9 @@ var ceilingWork = Work{
 }
 
 // OperationBudget is the most key-derivation work one operation may spend
-// scanning a header of up to maxKeyslots keyslots: twice the ceiling cost of
-// every keyslot having both a keyslot derivation and a digest derivation at
-// the ceiling. maxKeyslots is a parameter, not LUKS2MaxKeyslots imported
+// scanning a header of up to maxKeyslots keyslots: for every keyslot, one
+// keyslot derivation and one digest derivation, each at the ceiling cost.
+// maxKeyslots is a parameter, not header.MaxKeyslots imported
 // directly, because this package sits below internal/header in the import
 // DAG and may not import it.
 func OperationBudget(maxKeyslots int) Work {

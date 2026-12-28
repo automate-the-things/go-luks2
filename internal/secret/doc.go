@@ -49,7 +49,7 @@
 //     that form. An attacker who can read this process's heap can read the
 //     device, so locking them buys no confidentiality while doubling the
 //     RLIMIT_MEMLOCK a caller needs (a keyslot area is keySize*4000 bytes --
-//     256 KiB for a 512-bit key). Their PLAINTEXT -- the AF stripes -- is
+//     256,000 bytes for a 512-bit key). Their PLAINTEXT -- the AF stripes -- is
 //     enclaved, because that is the master key spread wide.
 //   - KDF salts and the stored digest. Both are cleartext fields of the LUKS2
 //     header. They are not secret and locking them protects nothing.
@@ -110,9 +110,10 @@
 //     the exposure.
 //
 //     On two paths the "password" is the VOLUME MASTER KEY, because
-//     deriveKeySecret borrows an enclave and hands the slice straight down
-//     this path. Its two callers are verifyMasterKey, on every unlock, once per
-//     digest tried, and createDigest, on every format. "Every unlock" includes
+//     pkg/luks2's deriveKeySecretIn borrows an enclave and hands the slice
+//     straight down this path. One is the digest check on every unlock, once
+//     per digest tried. The other is createDigest, wherever a key digest is
+//     written: format, reencryption and FIPS migration. "Every unlock" includes
 //     Volume.UnlockWithVolumeKey: that path takes the key from the
 //     caller and skips the keyslot derivation, but it still verifies the key
 //     against the segment's digests through the same loop, once per digest
@@ -157,8 +158,8 @@
 //     package. Three comments elsewhere used to assert the opposite in as many
 //     words; they have been corrected rather than the claim quietly narrowed.
 //
-//  3. KDF OUTPUT. crypto/pbkdf2.Key and argon2.IDKey allocate and RETURN their
-//     result on the ordinary Go heap; neither can be asked to write into a
+//  3. KDF OUTPUT. crypto/pbkdf2.Key, argon2.Key and argon2.IDKey allocate and
+//     RETURN their result on the ordinary Go heap; none of them can be asked to write into a
 //     caller-provided buffer. The derivation moves that result into an enclave
 //     immediately -- Custody.Adopt takes ownership and wipes the source -- so the window is the return statement plus one copy, but it is
 //     not zero, and the KDF's own internal scratch is beyond reach entirely.
@@ -173,8 +174,9 @@
 //     SHA-256 of the area key; the hash itself is cleared once that schedule
 //     exists.
 //
-//     go-enclave v0.7.0-alpha erases AES key schedules under runtime/secret
-//     (enclave.KeyScheduleErasure), and that does NOT reach this entry. It
+//     go-enclave erases its own AES key schedules in a build that has
+//     runtime/secret (enclave.KeyScheduleErasure reports whether this one
+//     does), and that does NOT reach this entry. It
 //     covers the AES operations inside go-enclave's own sealing, which this
 //     package does not use; the XTS ciphers here are built by this module
 //     through x/crypto/xts, outside any runtime/secret.Do, so their schedules
@@ -214,7 +216,9 @@
 //     uid-wide user keyring, and container runtimes give each container its own
 //     (measured: runc creates `_ses.<hash>` per container). And the entry exists
 //     only from the load to the resume and is then revoked, unlinked and
-//     VERIFIED gone; it never outlives the activation call.
+//     VERIFIED gone. If that release fails, the activation fails with
+//     dmcrypt's ErrKeyringKeyNotReleased, and the entry may still be there. A
+//     process killed inside the window leaves the entry behind too.
 //
 //     This is much better than an unwipeable userspace string, and it is not
 //     nothing. On a host where several containers share a uid AND a session
@@ -223,7 +227,7 @@
 //
 //  6. HASH STATE. sha256.Sum256 leaves its input in the hash's internal state,
 //     which is on the stack or heap and cannot be wiped. Two calls hash secret
-//     material: areacipher's cbcSectors derives the ESSIV salt as
+//     material: areacipher's cbcSectorsFrom derives the ESSIV salt as
 //     sha256.Sum256(area key), and recoverykey.Hash digests the credential.
 //     The ESSIV salt array is cleared after use and the
 //     recovery-key digest is public by design, but the hash's internal state,
@@ -276,7 +280,10 @@
 //
 // # Release
 //
-// Every enclave this module creates is released through Custody.Release, the
-// one place that destroys an enclave and reports a failed release. Code that
-// owns an enclave defers it; code that only borrows one never releases it.
+// An enclave this module creates is released through Custody.Release, which
+// drops the release report and says why. The exceptions call Destroy
+// themselves and drop its error the same way: a volume key handle
+// (internal/volkey Key.Destroy), a copy that fails before it is handed out, and
+// the keyring preflight's random probe. Code that owns an enclave releases it;
+// code that only borrows one never does.
 package secret

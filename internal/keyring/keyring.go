@@ -6,10 +6,10 @@
 // "logon" key and hands back the dm-crypt reference that names it, instead
 // of letting the key reach dm-crypt's table inline (see AddVolumeKey).
 //
-// The add-and-verify-release sequence runs on a discarded OS thread
-// (RunOnDiscardedThread), because resolving the session keyring can install
-// new credentials on the calling thread and those credentials must not leak
-// back to the goroutine scheduler.
+// The caller must run the add-and-verify-release sequence on a discarded OS
+// thread (RunOnDiscardedThread); nothing here does it for them. Resolving the
+// session keyring can install new credentials on the calling thread, and those
+// credentials must not leak back to the goroutine scheduler.
 package keyring
 
 import (
@@ -111,9 +111,9 @@ func (k *VolumeKey) TableKeyID() string {
 // or a search that cannot say -- means the volume key may still be sitting in
 // the kernel keyring, and that is reported rather than swallowed.
 // Release is cleanup: it always runs to completion regardless of ctx
-// cancellation, the same as Locked.Unlock -- a volume key already placed in
-// the kernel keyring must not be left there because the caller that asked
-// for it was canceled.
+// cancellation, the same as internal/device's Locked.Unlock -- a volume key
+// already placed in the kernel keyring must not be left there because the
+// caller that asked for it was canceled.
 func (k *VolumeKey) Release(s Syscalls) error {
 	revokeErr := IgnoreAbsent(s.Revoke(k.ID))
 	unlinkErr := IgnoreAbsent(s.Unlink(k.ID, k.Ring))
@@ -188,6 +188,10 @@ func IsAbsent(err error) bool {
 // An entry that already exists under this description FAILS the operation.
 // add_key would otherwise update it in place, so overwriting somebody else's
 // key material or adopting a stale entry would both be silent.
+//
+// The error matches ErrEntryExists for such an entry, is ctx's own error if ctx
+// is already done, and is what Failure returns if a keyring syscall failed.
+// In each case this call has added no entry.
 func AddVolumeKey(ctx context.Context, s Syscalls, dmUUID string, key []byte) (*VolumeKey, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

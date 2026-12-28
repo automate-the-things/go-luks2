@@ -5,7 +5,7 @@
 package kdf
 
 import (
-	"crypto/sha1" // #nosec G505 -- legacy LUKS interop only: used to size a cost conversion, never to derive a key
+	"crypto/sha1" // #nosec G505 -- legacy LUKS interop only: sizes a cost conversion here and registers SHA-1 for crypto.Hash.New, which reads PBKDF2-SHA1 keyslots
 	"crypto/sha256"
 	"hash"
 	"math"
@@ -22,6 +22,10 @@ const sha1CostSamples = 3
 // relative speed of the two, so a host where SHA-1 happens to be slower than
 // SHA-256 is not under-converted. timer is WallClockPBKDF2 in production; a
 // test gives a model.
+//
+// A count above MaxKDFIterations is returned as MaxKDFIterations+1 with no
+// error, for the caller to refuse. FIPS mode refuses the SHA-1 measurement with
+// fips.ErrNotApproved.
 func (d Deriver) SHA1Iterations(sha1Iterations, keySize int, timer Timer) (int, error) {
 	if sha1Iterations <= 0 || keySize <= 0 {
 		return 0, &errs.Error{Kind: errs.ErrInvalidKeyslot, Detail: "a PBKDF2-SHA1 keyslot of " + strconv.Itoa(sha1Iterations) +
