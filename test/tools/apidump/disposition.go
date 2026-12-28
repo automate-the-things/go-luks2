@@ -97,8 +97,11 @@ func CheckCoverage(base []Entry, dispositions []Disposition) error {
 // kind and name, and every RENAME/MOVE/UNEXPORT/DELETE identifier is gone
 // from the current API under its old kind and name. Fields and interface
 // methods ride with their type (Entry.Identifier) and are not checked on
-// their own; a disposition naming something outside base is not this
-// check's job (CheckCoverage reports it).
+// their own; a disposition naming something outside base, or an identifier
+// without one, is not this check's job (CheckCoverage reports both).
+//
+// Two cases are honored although the names say otherwise: a KEEP method whose
+// type is now an alias, and a RENAME whose target names the identifier itself.
 func CheckHonored(base, current []Entry, dispositions []Disposition) error {
 	byName := map[string]Action{}
 	targetByName := map[string]string{}

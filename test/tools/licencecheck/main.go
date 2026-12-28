@@ -20,8 +20,12 @@
 //
 // FAIL-CLOSED: a module with no license file, a file with less than
 // minCoverage percent recognized text, and source that is neither in the
-// module cache nor fetchable each fail the check. With the modules cached it
-// needs no network.
+// module cache nor fetchable each fail the check. So do a malformed allowlist
+// line and an exception that matches no checked module and license. With the
+// modules cached it needs no network.
+//
+// Every module is checked before the command exits 1. An allowlist, go.sum or
+// module list it cannot read ends it at once.
 package main
 
 import (

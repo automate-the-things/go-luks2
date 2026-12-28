@@ -21,7 +21,9 @@ type gate struct {
 	profile  *profile
 }
 
-// evaluate checks the floors file against the package list and each floor of the tier against the profile, printing one line per check and returning the failure count.
+// evaluate checks the floors file against the package list and each floor of
+// the tier against the profile. It prints one line per failure and per floor
+// that holds, then the tier's aggregate, and returns the failure count.
 func (g gate) evaluate(w io.Writer) int {
 	failures := 0
 	fail := func(format string, args ...any) {

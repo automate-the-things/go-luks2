@@ -61,7 +61,9 @@ func (e Entry) Identifier() bool {
 // for. Build constraints are ignored on purpose: a declaration that exists on
 // any platform is part of the API, and a name declared differently under two
 // constraints records both descriptions. A declaration it cannot describe
-// fails with ErrUndescribed.
+// fails with ErrUndescribed, a file that does not parse with ErrParse, and a
+// directory without an exported name, a missing directory included, with
+// ErrNoAPI.
 func Dump(dir string) ([]Entry, error) {
 	l, err := newLoader(dir)
 	if err != nil {

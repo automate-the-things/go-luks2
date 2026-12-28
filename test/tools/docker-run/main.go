@@ -23,11 +23,12 @@
 // what fails when each one is removed; the reasons are repeated at each flag in
 // privileges because that is where someone deletes one.
 //
-// Usage, from the repository root (the binary itself finds the seccomp profile
-// from anywhere inside the checkout, but these paths are root-relative):
 // Run the BUILT binary, never `go run`: `go run` is a parent process that
 // reports any non-zero child exit as 1, so docker's own 125, 126 and 127 would
 // not reach the caller.
+//
+// Usage, from the repository root (the binary itself finds the seccomp profile
+// from anywhere inside the checkout, but these paths are root-relative):
 //
 //	make docker-run-bin
 //	build/docker-run [docker flags ...] -- [command ...]
@@ -43,12 +44,17 @@
 //
 //	TEST_STATE_DIR  host directory holding the run ledgers, bind-mounted in.
 //	                Read test/internal/harness before changing it: it is part of the
-//	                trust boundary, not a cache.
-//	IMAGE           image to run.
+//	                trust boundary, not a cache. The default is
+//	                /var/tmp/go-luks2-test-state. When the directory exists and
+//	                belongs to an ordinary user, its root-ledger subdirectory is
+//	                mounted instead.
+//	IMAGE           image to run. The default is go-luks2-integration-test.
 //
 // The process REPLACES itself with docker (execve), as the script's `exec` did:
 // docker's exit status, its signal handling and an interactive -it terminal are
-// then docker's own, with nothing in between to lose them.
+// then docker's own, with nothing in between to lose them. When this command
+// refuses, or cannot start docker, it prints the reason and exits 1, and no
+// container is started.
 package main
 
 import (
@@ -178,7 +184,9 @@ func configFromEnv(getenv func(string) string) config {
 // belongs to an ordinary user.
 const rootLedgerSubdir = "root-ledger"
 
-// ledgerDir returns the ledger directory to bind-mount: a subdirectory Docker creates as root, so the harness's ownership check passes.
+// ledgerDir returns the ledger directory to bind-mount. That is dir, unless dir
+// is a directory that belongs to an ordinary user. Then it is a subdirectory
+// Docker creates as root, so the harness's ownership check passes.
 func ledgerDir(dir string, lstat func(string) (os.FileInfo, error)) string {
 	fi, err := lstat(dir)
 	if err != nil || !fi.IsDir() {
@@ -252,7 +260,7 @@ func dockerArgv(flags, privs []string, image string, command []string) []string 
 // privileges is the container's whole privilege set.
 func privileges(seccompProfile, dmMajor, stateDir string) []string {
 	return []string{
-		// CAP_SYS_ADMIN, for the device-mapper ioctls only.
+		// CAP_SYS_ADMIN, for the device-mapper ioctls and mount(2).
 		"--cap-add", "SYS_ADMIN",
 
 		// CAP_MKNOD, to create the loop and dm nodes; restored after --cap-drop ALL.

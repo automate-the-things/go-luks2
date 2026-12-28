@@ -7,19 +7,21 @@ package main
 import "errors"
 
 var (
-	// ErrUsage indicates apidump was invoked without the operands its
-	// subcommand needs.
+	// ErrUsage indicates apidump was invoked without a subcommand, with an
+	// unknown one, or with the wrong number of operands.
 	ErrUsage = errors.New("usage")
 
-	// ErrParse indicates a Go file in the dumped directory does not parse.
+	// ErrParse indicates a Go file in the dumped directory, or in a package it
+	// refers to, does not parse.
 	ErrParse = errors.New("go source does not parse")
 
 	// ErrNoAPI indicates a directory that declares no exported identifier,
-	// which is a wrong path far more often than a real package.
+	// which is a wrong path far more often than a real package. A directory
+	// that does not exist, and a tree that holds no package, give it too.
 	ErrNoAPI = errors.New("no exported API")
 
-	// ErrMalformed indicates a dump or disposition file line apidump cannot
-	// read.
+	// ErrMalformed indicates a dump, disposition or exceptions file line
+	// apidump cannot read, or a dump line that would hold a tab or newline.
 	ErrMalformed = errors.New("malformed input file")
 
 	// ErrCoverage indicates a disposition file that does not cover its

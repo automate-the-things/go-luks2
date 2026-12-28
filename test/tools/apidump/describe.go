@@ -866,9 +866,9 @@ func (l *loader) bodyFacts(owner string, td typeDecl, tp scope, file string) ([]
 }
 
 // resolveType finds the declarations of the named type e refers to in sf,
-// when it is a type of this module: through pointers and instantiations,
-// and through aliases to their final target. It returns nil for a
-// predeclared type, a type outside the module, or a type literal.
+// when it is a type of this module: through pointers and instantiations. A
+// declaration it returns can itself be an alias, which the caller follows. It
+// returns nil for a predeclared type, a type outside the module, or a type literal.
 func (l *loader) resolveType(sf *srcFile, e ast.Expr) ([]typeDecl, error) {
 	for {
 		switch t := e.(type) {
@@ -971,7 +971,7 @@ type member struct {
 
 // members describes the exported fields, interface methods and methods of
 // td under owner. At depth 0 a struct's embedded fields are embed lines and
-// a non-struct type records its underlying type; deeper, an embedded field
+// a type that is neither struct nor interface records its underlying type; deeper, an embedded field
 // is a promoted field like any other.
 func (l *loader) members(owner string, td typeDecl, file string, depth int) ([]member, error) {
 	_, tp, err := l.typeParams(td.file, td.spec.TypeParams, scope{})
@@ -1065,7 +1065,8 @@ func (l *loader) promotedBody(owner string, td typeDecl, tp scope, file string) 
 	return out, nil
 }
 
-// embedded returns the module types td embeds.
+// embedded returns the module types td embeds. It follows an embedded alias one
+// step, to the type the alias names.
 func (l *loader) embedded(td typeDecl) ([]typeDecl, error) {
 	var fields []*ast.Field
 	switch t := td.spec.Type.(type) {
@@ -1441,7 +1442,7 @@ func (l *loader) varType(v *varDecl) (string, error) {
 	return l.exprType(v.file, v.value)
 }
 
-// exprType infers the type of the initialiser of a package variable.
+// exprType infers the type of the initializer of a package variable.
 func (l *loader) exprType(sf *srcFile, e ast.Expr) (string, error) {
 	if c, err := l.constExpr(sf, e, -1); err == nil {
 		return defaultType(c), nil

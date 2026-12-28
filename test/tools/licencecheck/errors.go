@@ -20,7 +20,7 @@ var (
 	// does not recognize.
 	ErrLowCoverage = errors.New("license text is not recognized")
 	// ErrSourceMissing reports a module whose source is not in the module
-	// cache and cannot be fetched.
+	// cache and cannot be fetched, or whose root or license file cannot be read.
 	ErrSourceMissing = errors.New("module source is missing")
 	// ErrAllowlistSyntax reports an allowlist line the check cannot read, an
 	// exception with a missing field included.
@@ -40,7 +40,9 @@ func (e *UsageError) Error() string {
 }
 
 // ModuleError reports a module that fails the check: which one, at which
-// version, under which license ("none" when no license was recognized).
+// version, under which license ("none" when no license was recognized). One
+// module can fail with several of them. errors.Is matches the reason in Err. The
+// failure of the go command or of a read is only text in Detail.
 type ModuleError struct {
 	Module  string
 	Version string

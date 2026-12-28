@@ -15,8 +15,9 @@ type version struct {
 	pre  []string
 }
 
-// parseVersion parses v, reporting ok=false for anything that is not
-// semantic versioning.
+// parseVersion parses v, reporting ok=false for anything that does not have the
+// shape vX.Y.Z[-pre][+build]. The build metadata is dropped, and the characters
+// of a prerelease identifier are not checked.
 func parseVersion(v string) (version, bool) {
 	var out version
 	if !strings.HasPrefix(v, "v") {
