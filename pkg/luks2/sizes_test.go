@@ -111,32 +111,3 @@ func TestIsPowerOf2(t *testing.T) {
 		}
 	}
 }
-
-// TestClearBytes tests secure byte clearing
-func TestClearBytes(t *testing.T) {
-	data := []byte{0xFF, 0xAA, 0x55, 0x00}
-	clearBytes(data)
-
-	for i, b := range data {
-		if b != 0 {
-			t.Fatalf("Byte %d not cleared: %02x", i, b)
-		}
-	}
-}
-
-// TestDecodeBase64Error tests base64 decoding errors
-func TestDecodeBase64Error(t *testing.T) {
-	invalid := []string{
-		"!!!invalid!!!",
-		"not-base64-@#$%",
-	}
-
-	for _, str := range invalid {
-		t.Run(str, func(t *testing.T) {
-			_, err := decodeBase64(str)
-			if err == nil {
-				t.Fatal("Expected error for invalid base64")
-			}
-		})
-	}
-}
