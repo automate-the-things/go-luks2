@@ -101,15 +101,10 @@ wait at once with an `ErrIO` error.
 ## Error semantics
 
 Match with `errors.Is` on the sentinel. Errors are `*loop.Error` with `Op`
-(`Attach`, `Find`, `Lookup`, `Device.Detach`) and `Path` set, with these
-exceptions:
-
-- A failure to list `/sys/block` in `Find`, and a `Lookup` whose read of the
-  device's `backing_file` fails for a reason other than "unattached", come back
-  as the bare `os` error. They do not match `ErrIO`.
-- A `Detach` whose close of the device fails after the clear returns that
-  `ErrIO` error joined with the wait's error, if any. Use `errors.As` to reach
-  the `*loop.Error`.
+(`Attach`, `Find`, `Lookup`, `Device.Detach`) and `Path` set, with one
+exception: a `Detach` whose close of the device fails after the clear returns
+that `ErrIO` error joined with the wait's error, if any. Use `errors.As` to
+reach the `*loop.Error`.
 
 | Error | From | When |
 |---|---|---|
@@ -117,7 +112,7 @@ exceptions:
 | `ErrNodeAbsent` | `Attach` | The kernel allocated a number and no `/dev/loopN` appeared within the bound. The allocation succeeded; this is not "no loop devices available". Check that devtmpfs or udev creates nodes in this mount namespace. |
 | `ErrDetachIncomplete` | `Detach` | The clear was accepted and the release was not observed by the bound, with no autoclear flag seen. The detail says which: "something else still holds the device open" (a holder to find) or "the device's state was unreadable for N of M checks" (a host to fix), by whichever dominated the wait, or "still attached", and its state before the detach could not be read. |
 | `ErrDeviceReassigned` | `Detach` | The device is backed by a different file than when the `Device` was obtained, or by a file where it had none. Nothing was done. |
-| `ErrIO` (`luks2.ErrIO`) | all | Opening the file, `/dev/loop-control` or the node failed; `LOOP_CTL_GET_FREE`, `LOOP_SET_FD` or `LOOP_CLR_FD` failed; the backing identity could not be read; `Lookup` found no `/sys/block` entry for the device; `Detach` found nothing attached, or could not close the device after the clear; `Find` could not inspect a candidate. The system error is wrapped: match it with `errors.Is`, for example `unix.EBUSY` |
+| `ErrIO` (`luks2.ErrIO`) | all | Opening the file, `/dev/loop-control` or the node failed; `LOOP_CTL_GET_FREE`, `LOOP_SET_FD` or `LOOP_CLR_FD` failed; the backing identity could not be read; `Find` could not stat the file, list `/sys/block` or inspect a candidate; `Lookup` found no `/sys/block` entry for the device, or could not read its `backing_file`; `Detach` found nothing attached, or could not close the device after the clear. The system error is wrapped: match it with `errors.Is`, for example `unix.EBUSY` |
 | `ErrInvalidArgument` (`luks2.ErrInvalidArgument`) | `Lookup` | The path is not `/dev/loopN` |
 | `context.Canceled`, `context.DeadlineExceeded` | all | The context ended |
 | `ErrPermissionDenied` | none | Declared for the shared vocabulary. A refused open is an `ErrIO` error wrapping the `os` error (which matches `fs.ErrPermission`), not this sentinel. |
