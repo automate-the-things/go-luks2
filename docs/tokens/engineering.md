@@ -1,6 +1,6 @@
 # Tokens — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against c1077f34
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -179,9 +179,9 @@ ExitCode, Stderr, Kind, Err}` carries up to 4 KiB of the helper's stderr.
 `Command` has no timeout of its own: `ctx` bounds the run. When `ctx` ends,
 the read stops and the error matches `ctx.Err()`; so does the error of a helper
 that failed by the time `ctx` had ended, which matches `ErrHelperFailed` too. A
-helper that succeeded keeps its output. When the helper exits but a
-process it started still holds stdout open, the read is cut off after 2
-seconds with `ErrHelperOutput`.
+helper that succeeded keeps its output. When the helper exits 0 but a
+process it started still holds stdout open, the read is cut off 2 seconds
+after that exit with `ErrHelperOutput`.
 `HelperError.Unwrap` returns `Kind` and `Err`, so `errors.Is` matches the
 classifying sentinel and the underlying cause alike.
 
