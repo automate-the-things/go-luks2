@@ -134,6 +134,24 @@ func TestMappingUUIDIsCutToWhatTheKernelStores(t *testing.T) {
 	}
 }
 
+// TestDMUUIDsArePinnedByteForByte pins both dm UUIDs, whole and cut: a
+// mapping is found again, by this library and by cryptsetup, only by this
+// exact string.
+func TestDMUUIDsArePinnedByteForByte(t *testing.T) {
+	const header = "01234567-89ab-cdef-0123-456789abcdef"
+	long := strings.Repeat("n", MaxNameLength)
+	for _, tt := range []struct{ what, got, want string }{
+		{"mapping", mappingUUID(header, "my-vol"), "CRYPT-LUKS2-0123456789abcdef0123456789abcdef-my-vol"},
+		{"integrity", integrityUUID(header, "my-vol"), "CRYPT-SUBDEV-0123456789abcdef0123456789abcdef-my-vol_dif"},
+		{"cut mapping", mappingUUID(header, long), "CRYPT-LUKS2-0123456789abcdef0123456789abcdef-" + strings.Repeat("n", 83)},
+		{"cut integrity", integrityUUID(header, long), "CRYPT-SUBDEV-0123456789abcdef0123456789abcdef-" + strings.Repeat("n", 82)},
+	} {
+		if tt.got != tt.want {
+			t.Errorf("%s UUID = %q, want %q", tt.what, tt.got, tt.want)
+		}
+	}
+}
+
 // --- activateTable / activateCreated / confirmCreated ---
 
 func testTarget() *luks2.Target {
@@ -222,6 +240,9 @@ func TestActivateTableRefusesAZeroOrNegativeSectorSize(t *testing.T) {
 				testKey(t, make([]byte, 32)))
 			if !errors.Is(err, luks2.ErrInvalidArgument) {
 				t.Fatalf("activateTable(sector size %d) = %v, want ErrInvalidArgument", size, err)
+			}
+			if got, want := errors.Is(err, ErrIntegerOverflow), size < 0; got != want {
+				t.Fatalf("activateTable(sector size %d) = %v: matches ErrIntegerOverflow = %v, want %v", size, err, got, want)
 			}
 			if len(fake.loaded) != 0 {
 				t.Fatalf("a table with sector size %d was handed to device-mapper: %+v", size, fake.loaded)

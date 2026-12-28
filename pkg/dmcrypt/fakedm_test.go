@@ -68,9 +68,8 @@ type fakeDeviceMapper struct {
 	// infoFlags are the DM_*_FLAG bits infoByName reports per name.
 	infoFlags map[string]uint32
 
-	created  []string
-	removed  []string
-	inspects int
+	created []string
+	removed []string
 
 	// refuseCipher makes loadDev fail for a table with that cipher, as a
 	// kernel without it does.
@@ -295,7 +294,6 @@ func (f *fakeDeviceMapper) install(t *testing.T) {
 		return f.resumeErr
 	}
 	sys.infoByName = func(name string) (*devmapper.DeviceInfo, error) {
-		f.inspects++
 		if f.infoErr != nil {
 			return nil, f.infoErr
 		}
@@ -429,7 +427,7 @@ func (f *fakeDeviceMapper) cryptTable(t *testing.T) devmapper.CryptTable {
 	return table
 }
 
-// live reports whether any dm target is still present.
+// live returns the names of the dm targets still present, in no fixed order.
 func (f *fakeDeviceMapper) live() []string {
 	names := make([]string, 0, len(f.targets))
 	for name := range f.targets {
