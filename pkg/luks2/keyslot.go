@@ -507,12 +507,6 @@ func addKeyslotMaterial(ctx context.Context, dev *keyslotDevice, hdr *header.Bin
 		return -1, err
 	}
 
-	// Calculate new keyslot area offset
-	newOffset, err := calculateNextKeyslotOffset(metadata, keyslotsStart)
-	if err != nil {
-		return -1, err
-	}
-
 	// The size is the recovered volume key's; addKeyFormatOptions carries only the KDF choices.
 	formatOpts, inherited := addKeyFormatOptions(opts, metadata, dev.sys.fipsMode)
 	if inherited != nil && opts != nil {
@@ -550,12 +544,16 @@ func addKeyslotMaterial(ctx context.Context, dev *keyslotDevice, hdr *header.Bin
 	// Calculate aligned size
 	alignedSize := alignTo(int64(len(encryptedKeyMaterial)), keyslotAreaAlignment)
 
+	// Take the first free gap that holds the new area.
+	newOffset, err := calculateNextKeyslotOffset(metadata, keyslotsStart, keyslotsEnd, alignedSize)
+	if err != nil {
+		return -1, err
+	}
 	newKeyslotsEnd := newOffset + alignedSize
 
 	// First boundary: the keyslot must fit inside config.keyslots_size.
-	if newKeyslotsEnd > keyslotsEnd {
-		return -1, &errs.Error{Kind: ErrNoSpace, Detail: fmt.Sprintf("a new keyslot would end at offset %d but the container's keyslots area is %d..%d (config.keyslots_size %s); reformat with a larger keyslots area",
-			newKeyslotsEnd, keyslotsStart, keyslotsEnd, metadata.Config.KeyslotsSize)}
+	if newOffset < keyslotsStart || newKeyslotsEnd > keyslotsEnd {
+		return -1, errKeyslotsAreaFull(newKeyslotsEnd, keyslotsStart, keyslotsEnd)
 	}
 
 	// Second boundary: the keyslot must not reach the encrypted data.
@@ -1223,44 +1221,104 @@ func keyslotsAreaFrom(start int64, metadata *header.Metadata) (int64, int64, err
 	return start, start + size, nil
 }
 
-// calculateNextKeyslotOffset calculates the offset for the next keyslot area from keyslotsStart.
-func calculateNextKeyslotOffset(metadata *header.Metadata, keyslotsStart int64) (int64, error) {
-	maxEnd := keyslotsStart
+// calculateNextKeyslotOffset returns the first offset in the keyslots area [keyslotsStart, keyslotsEnd) with size free bytes, or ErrNoSpace.
+func calculateNextKeyslotOffset(metadata *header.Metadata, keyslotsStart, keyslotsEnd, size int64) (int64, error) {
+	if size <= 0 {
+		return 0, &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf("a keyslot area of %d bytes", size)}
+	}
+	used, err := usedKeyslotExtents(metadata)
+	if err != nil {
+		return 0, err
+	}
+	if offset, ok := firstKeyslotGap(used, keyslotsStart, keyslotsEnd, size); ok {
+		return offset, nil
+	}
 
-	// A keyslot whose extent cannot be read is refused, not skipped: this is the only guard on where AddKey writes.
+	// Report where the area would end if it went after the last one in use.
+	last := keyslotsStart
+	for _, u := range used {
+		last = max(last, u.to)
+	}
+	newEnd := int64(math.MaxInt64)
+	if size <= math.MaxInt64-keyslotAreaAlignment && last <= math.MaxInt64-keyslotAreaAlignment-size {
+		newEnd = alignTo(last, keyslotAreaAlignment) + size
+	}
+	return 0, errKeyslotsAreaFull(newEnd, keyslotsStart, keyslotsEnd)
+}
+
+// errKeyslotsAreaFull reports a new keyslot that would end at newEnd, outside the keyslots area [start, end).
+func errKeyslotsAreaFull(newEnd, start, end int64) error {
+	return &errs.Error{Kind: ErrNoSpace, Detail: fmt.Sprintf("a new keyslot would end at offset %d but the container's keyslots area is %d..%d (config.keyslots_size %d); reformat with a larger keyslots area",
+		newEnd, start, end, end-start)}
+}
+
+// keyslotExtent is the byte range [from, to) a keyslot's area occupies.
+type keyslotExtent struct{ from, to int64 }
+
+// usedKeyslotExtents returns the area of every keyslot, whatever its type and bound or not, ordered by offset.
+// An extent that cannot be read is refused, not skipped: this is what keeps new key material off live areas.
+func usedKeyslotExtents(metadata *header.Metadata) ([]keyslotExtent, error) {
+	used := make([]keyslotExtent, 0, len(metadata.Keyslots))
 	for id, ks := range metadata.Keyslots {
-		// No area object at all is a different thing from an unreadable one:
-		// there is no extent to exclude because the keyslot declares none, and
-		// the declared-bounds check in AddKey does cover that case.
+		// A keyslot without an area object declares no extent to exclude.
 		if ks == nil || ks.Area == nil {
 			continue
 		}
-		offset, err := parseSize(ks.Area.Offset)
-		if err != nil {
-			return 0, &errs.Error{
+		refuse := func(field, value string) error {
+			return &errs.Error{
 				Kind: ErrInvalidHeader,
-				Detail: fmt.Sprintf("keyslot %s declares an area offset of %q, which is not a valid size; a new "+
-					"keyslot cannot be placed without knowing where this one ends",
-					id, ks.Area.Offset),
+				Detail: fmt.Sprintf("keyslot %s declares an area %s of %q, which is not a valid size; free space "+
+					"cannot be chosen without knowing which bytes this keyslot occupies", id, field, value),
 			}
+		}
+		offset, err := parseSize(ks.Area.Offset)
+		if err != nil || offset < 0 {
+			return nil, refuse("offset", ks.Area.Offset)
 		}
 		size, err := parseSize(ks.Area.Size)
-		if err != nil {
-			return 0, &errs.Error{
-				Kind: ErrInvalidHeader,
-				Detail: fmt.Sprintf("keyslot %s declares an area size of %q, which is not a valid size; a new "+
-					"keyslot cannot be placed without knowing where this one ends",
-					id, ks.Area.Size),
-			}
+		if err != nil || size < 0 || size > math.MaxInt64-offset {
+			return nil, refuse("size", ks.Area.Size)
 		}
-		end := offset + size
-		if end > maxEnd {
-			maxEnd = end
+		// A zero size is a declared empty extent.
+		if size == 0 {
+			continue
 		}
+		used = append(used, keyslotExtent{offset, offset + size})
+	}
+	slices.SortFunc(used, func(a, b keyslotExtent) int { return cmp.Compare(a.from, b.from) })
+	return used, nil
+}
+
+// firstKeyslotGap returns the lowest aligned offset in [start, end) whose size bytes are clear of used, which is ordered by offset.
+func firstKeyslotGap(used []keyslotExtent, start, end, size int64) (int64, bool) {
+	if start < 0 || size <= 0 || end < start || size > end-start {
+		return 0, false
+	}
+	lastFit := end - size
+
+	// place aligns an offset up and reports whether size bytes still fit there; an aligned value that wrapped is below from.
+	place := func(from int64) (int64, bool) {
+		if from > lastFit {
+			return 0, false
+		}
+		aligned := alignTo(from, keyslotAreaAlignment)
+		return aligned, aligned >= from && aligned <= lastFit
 	}
 
-	// Align to 4KB boundary
-	return alignTo(maxEnd, keyslotAreaAlignment), nil
+	cursor, ok := place(start)
+	for _, u := range used {
+		if !ok {
+			return 0, false
+		}
+		if u.to <= cursor {
+			continue
+		}
+		if u.from-cursor >= size {
+			break
+		}
+		cursor, ok = place(u.to)
+	}
+	return cursor, ok
 }
 
 // wipeKeyslotArea overwrites a keyslot area, screening the keyslot itself since KillKeyslot reaches it without a passphrase.
@@ -1399,58 +1457,19 @@ func findFreeKeyslotArea(hdr *header.BinaryHeader, metadata *header.Metadata, si
 		}
 	}
 
-	// A keyslot extent that will not parse is refused, so the gap never overlaps it.
-	type extent struct{ from, to int64 }
-	used := make([]extent, 0, len(metadata.Keyslots))
-	for id, ks := range metadata.Keyslots {
-		if ks == nil || ks.Area == nil {
-			continue
-		}
-		offset, err := parseSize(ks.Area.Offset)
-		if err != nil {
-			return 0, &errs.Error{
-				Kind: ErrInvalidHeader,
-				Detail: fmt.Sprintf("keyslot %s declares an area offset of %q, which is not a valid size; free "+
-					"space cannot be chosen without knowing which bytes this keyslot occupies",
-					id, ks.Area.Offset),
-			}
-		}
-		areaSize, err := parseSize(ks.Area.Size)
-		if err != nil {
-			return 0, &errs.Error{
-				Kind: ErrInvalidHeader,
-				Detail: fmt.Sprintf("keyslot %s declares an area size of %q, which is not a valid size; free "+
-					"space cannot be chosen without knowing which bytes this keyslot occupies",
-					id, ks.Area.Size),
-			}
-		}
-		// A non-positive size is a declared empty extent.
-		if areaSize <= 0 {
-			continue
-		}
-		used = append(used, extent{offset, offset + areaSize})
+	used, err := usedKeyslotExtents(metadata)
+	if err != nil {
+		return 0, err
 	}
-	slices.SortFunc(used, func(a, b extent) int { return cmp.Compare(a.from, b.from) })
-
-	cursor := alignTo(start, keyslotAreaAlignment)
-	for _, in := range used {
-		if in.to <= cursor {
-			continue
-		}
-		if in.from-cursor >= size {
-			break
-		}
-		cursor = alignTo(in.to, keyslotAreaAlignment)
-	}
-
-	if cursor+size > end {
+	offset, ok := firstKeyslotGap(used, start, end, size)
+	if !ok {
 		return 0, &errs.Error{
 			Kind: ErrNoSpace,
 			Detail: fmt.Sprintf("%d bytes are needed and the keyslots area %d..%d has no gap that large",
 				size, start, end),
 		}
 	}
-	return cursor, nil
+	return offset, nil
 }
 
 // checkKeyslotRemovable is the single gate every keyslot removal passes: something must still open the volume, by entries and by bytes.
@@ -1530,6 +1549,7 @@ func sameSecret(a, b enclave.ByteAccess) bool {
 }
 
 // rollBackAddedKeyslot removes keyslot id and destroys its area after it failed to open, uncancellably; the result carries cause.
+// If the header may still name the keyslot, the result also matches ErrOrphanedKeyslot.
 func rollBackAddedKeyslot(ctx context.Context, dev *keyslotDevice, id string, written *header.Keyslot, cause error) error {
 	ctx = context.WithoutCancel(ctx)
 	hdr, metadata, err := dev.readHeader()
@@ -1540,12 +1560,13 @@ func rollBackAddedKeyslot(ctx context.Context, dev *keyslotDevice, id string, wr
 			err = dev.writeHeader(ctx, hdr, metadata)
 		}
 	}
-	if err == nil {
-		err = wipeKeyslotArea(ctx, dev, hdr, metadata, id, written)
-	}
 	if err != nil {
 		return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "keyslot " + id + " was written and could not be verified, and taking it back out failed too; " +
-			"check the header and remove that keyslot", Err: errors.Join(cause, err)}
+			"check the header and remove that keyslot", Err: errors.Join(ErrOrphanedKeyslot, cause, err)}
+	}
+	if err := wipeKeyslotArea(ctx, dev, hdr, metadata, id, written); err != nil {
+		return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "keyslot " + id + " was written and could not be verified; it was taken back out, " +
+			"but its key material could not be destroyed", Err: errors.Join(cause, err)}
 	}
 	return &errs.Error{Kind: errs.KindOf(cause, errs.ErrIO), Detail: "keyslot " + id + " was written and could not be verified, so it was taken back out", Err: cause}
 }

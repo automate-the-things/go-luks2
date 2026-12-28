@@ -181,7 +181,7 @@ func TestCalculateNextKeyslotOffset(t *testing.T) {
 				Keyslots: tt.keyslots,
 			}
 
-			offset, err := calculateNextKeyslotOffset(metadata, tt.keyslotsStart)
+			offset, err := calculateNextKeyslotOffset(metadata, tt.keyslotsStart, tt.keyslotsStart+0x200000, 0x40000)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -190,6 +190,161 @@ func TestCalculateNextKeyslotOffset(t *testing.T) {
 				t.Errorf("expected offset %d, got %d", tt.expectedOffset, offset)
 			}
 		})
+	}
+}
+
+// TestCalculateNextKeyslotOffsetUsesTheFirstGapThatFits: a new area goes into
+// the lowest gap that holds it, never over another keyslot's area and never
+// outside the keyslots area.
+func TestCalculateNextKeyslotOffsetUsesTheFirstGapThatFits(t *testing.T) {
+	const (
+		start int64 = 0x8000
+		size  int64 = 0x40000
+		end         = start + 4*size
+	)
+	type areas map[string][2]int64 // id: offset, size
+
+	for _, tc := range []struct {
+		name  string
+		used  areas
+		types map[string]string
+		end   int64
+		size  int64
+		want  int64 // 0: ErrNoSpace
+	}{
+		{name: "a gap in the middle of a full area", used: areas{"0": {start, size}, "2": {start + 2*size, size}, "3": {start + 3*size, size}},
+			end: end, size: size, want: start + size},
+		{name: "a gap at the start", used: areas{"1": {start + size, size}, "2": {start + 2*size, size}, "3": {start + 3*size, size}},
+			end: end, size: size, want: start},
+		{name: "the last gap, exactly to the end", used: areas{"0": {start, 3 * size}}, end: end, size: size, want: start + 3*size},
+		{name: "a full area", used: areas{"0": {start, 4 * size}}, end: end, size: size},
+		{name: "a gap one sector too small is skipped", used: areas{"0": {start, size}, "1": {start + 2*size - 512, size}},
+			end: end + size, size: size, want: start + 3*size},
+		{name: "only a gap one sector too small", used: areas{"0": {start, size}, "1": {start + 2*size - 512, 2*size + 512}},
+			end: end, size: size},
+		{name: "the tail is one sector too small", used: areas{"0": {start, 3 * size}}, end: end - 512, size: size},
+		{name: "a gap that is too small once aligned", used: areas{"0": {start, size + 512}, "1": {start + 2*size + 512, 2*size - 512}},
+			end: end, size: size},
+		{name: "ids out of offset order", used: areas{"0": {start + 3*size, size}, "1": {start, size}, "2": {start + size, size}},
+			end: end, size: size, want: start + 2*size},
+		{name: "overlapping and nested areas", used: areas{"0": {start, 3 * size}, "1": {start + size, 0x1000}, "2": {start + size/2, size}},
+			end: end, size: size, want: start + 3*size},
+		{name: "an area that starts before the keyslots area", used: areas{"0": {0, start + size}}, end: end, size: size, want: start + size},
+		{name: "an area past the end does not open one there", used: areas{"0": {start, 4 * size}, "1": {end + 4*size, size}},
+			end: end, size: size},
+		{name: "a reencrypt area is in use", used: areas{"0": {start, size}, "1": {start + size, size}, "2": {start + 2*size, 2 * size}},
+			types: map[string]string{"1": "reencrypt"}, end: end, size: size},
+		{name: "an area that ends at the largest offset", used: areas{"0": {start, math.MaxInt64 - start}}, end: end, size: size},
+		{name: "a keyslots area that ends at the largest offset", used: areas{"0": {start, math.MaxInt64 - start - 4096}},
+			end: math.MaxInt64, size: 4096},
+		{name: "a size larger than any area", end: end, size: math.MaxInt64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// No digest names any of these keyslots, so all are unbound too.
+			metadata := &header.Metadata{Keyslots: map[string]*header.Keyslot{}}
+			for id, a := range tc.used {
+				kind := tc.types[id]
+				if kind == "" {
+					kind = "luks2"
+				}
+				metadata.Keyslots[id] = &header.Keyslot{Type: kind, Area: &header.KeyslotArea{Offset: formatSize(a[0]), Size: formatSize(a[1])}}
+			}
+
+			got, err := calculateNextKeyslotOffset(metadata, start, tc.end, tc.size)
+			if tc.want == 0 {
+				if !errors.Is(err, ErrNoSpace) {
+					t.Fatalf("offset %d, error %v, want ErrNoSpace", got, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("offset = %d, want %d", got, tc.want)
+			}
+		})
+	}
+
+	for _, bad := range []int64{0, -4096} {
+		if _, err := calculateNextKeyslotOffset(&header.Metadata{}, start, end, bad); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("size %d: error = %v, want ErrInvalidArgument", bad, err)
+		}
+	}
+}
+
+// TestAddKeyReusesTheAreaOfARemovedKeyslot: with the keyslots area full, adding
+// is refused until a keyslot is removed, and then takes the freed area while
+// every other keyslot keeps its bytes.
+func TestAddKeyReusesTheAreaOfARemovedKeyslot(t *testing.T) {
+	defer parallel(t)()
+
+	device := newImage(t, "addkey-gap.img")
+	formatWithLibrary(t, device)
+	first := []byte(conformancePassphrase)
+	opts := func() *addKeyOptionsForTest {
+		return &addKeyOptionsForTest{KDFType: kdfTypePBKDF2, Hash: "sha256", PBKDFIterTime: 1}
+	}
+	pass := func(n int) []byte { return []byte("credential number " + strconv.Itoa(n)) }
+
+	hdr, metadata, err := readHeaderForTest(device)
+	if err != nil {
+		t.Fatalf("read the header: %v", err)
+	}
+	size, err := parseSize(metadata.Keyslots["0"].Area.Size)
+	if err != nil {
+		t.Fatalf("unreadable area size: %v", err)
+	}
+	// Room for exactly three keyslots.
+	metadata.Config.KeyslotsSize = formatSize(3 * size)
+	if err := writeHeaderInternal(device, hdr, metadata); err != nil {
+		t.Fatalf("write the small keyslots area: %v", err)
+	}
+	for n := 1; n <= 2; n++ {
+		if slot, err := addKeyForTest(device, first, pass(n), opts()); err != nil || slot != n {
+			t.Fatalf("add keyslot %d = %d, %v", n, slot, err)
+		}
+	}
+	if _, err := addKeyForTest(device, first, pass(3), opts()); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("adding to a full keyslots area = %v, want ErrNoSpace", err)
+	}
+
+	_, metadata, err = readHeaderForTest(device)
+	if err != nil {
+		t.Fatalf("read the header: %v", err)
+	}
+	freed := metadata.Keyslots["1"].Area.Offset
+	last, err := parseSize(metadata.Keyslots["2"].Area.Offset)
+	if err != nil {
+		t.Fatalf("unreadable area offset: %v", err)
+	}
+	neighbour := readAreaBytes(t, device, last, size)
+
+	if err := killKeyslotForTest(device, 1); err != nil {
+		t.Fatalf("remove keyslot 1: %v", err)
+	}
+	slot, err := addKeyForTest(device, first, pass(3), opts())
+	if err != nil {
+		t.Fatalf("adding after a keyslot was removed: %v", err)
+	}
+
+	_, metadata, err = readHeaderForTest(device)
+	if err != nil {
+		t.Fatalf("read the header: %v", err)
+	}
+	if got := metadata.Keyslots[strconv.Itoa(slot)].Area.Offset; got != freed {
+		t.Fatalf("the new area is at %s, want the freed one at %s", got, freed)
+	}
+	if !bytes.Equal(neighbour, readAreaBytes(t, device, last, size)) {
+		t.Fatal("the add changed another keyslot's key material")
+	}
+	for _, p := range [][]byte{first, pass(2), pass(3)} {
+		if err := testKeyForTest(device, p); err != nil {
+			t.Errorf("%q no longer opens the volume: %v", p, err)
+		}
+	}
+	if err := testKeyForTest(device, pass(1)); err == nil {
+		t.Error("the removed credential still opens the volume")
 	}
 }
 
@@ -859,6 +1014,60 @@ func TestRollBackAddedKeyslotRunsDespiteACancelledCtx(t *testing.T) {
 	}
 }
 
+// TestRollBackAddedKeyslotReportsAnOrphan: a rollback that cannot take the
+// keyslot out of the header matches ErrOrphanedKeyslot; one that only fails to
+// wipe the area does not. Both keep the original cause and their own.
+func TestRollBackAddedKeyslotReportsAnOrphan(t *testing.T) {
+	defer parallel(t)()
+
+	for _, tc := range []struct {
+		name, failOn string
+		orphan       bool
+	}{
+		{"the header write fails", "write the LUKS2 header", true},
+		{"the area wipe fails", "wipe the keyslot area", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			device := newImage(t, "rollback-orphan.img")
+			formatWithLibrary(t, device)
+			slot, err := addKeyForTest(device, []byte(conformancePassphrase), []byte("to be rolled back"),
+				&addKeyOptionsForTest{KDFType: kdfTypePBKDF2, Hash: "sha256", PBKDFIterTime: 1})
+			if err != nil {
+				t.Fatalf("add the keyslot: %v", err)
+			}
+			id := strconv.Itoa(slot)
+
+			dev := lockedDevice(t, device)
+			_, metadata, err := dev.readHeader()
+			if err != nil {
+				t.Fatalf("read the header: %v", err)
+			}
+			cause, boom := errors.New("verification failed (simulated)"), errors.New("write failed (simulated)")
+			dev.sys.keyslotWriteStep = func(_ context.Context, _ *keyslotDevice, op string) error {
+				if op == tc.failOn {
+					return boom
+				}
+				return nil
+			}
+
+			err = rollBackAddedKeyslot(context.Background(), dev, id, metadata.Keyslots[id], cause)
+			if !errors.Is(err, cause) || !errors.Is(err, boom) {
+				t.Errorf("error = %v, want it to match the cause and the rollback failure", err)
+			}
+			if got := errors.Is(err, ErrOrphanedKeyslot); got != tc.orphan {
+				t.Errorf("errors.Is(err, ErrOrphanedKeyslot) = %v, want %v: %v", got, tc.orphan, err)
+			}
+			_, after, err := dev.readHeader()
+			if err != nil {
+				t.Fatalf("read the header after the rollback: %v", err)
+			}
+			if _, present := after.Keyslots[id]; present != tc.orphan {
+				t.Errorf("keyslot %s present = %v, want %v", id, present, tc.orphan)
+			}
+		})
+	}
+}
+
 // TestAddKeyAndUnlockRoundTripOnAES192CBCVolume: a hand-built 24-byte master key keyslot, wrapped under a 64-byte area key as cryptsetup --key-size 192 writes it, round-trips.
 func TestAddKeyAndUnlockRoundTripOnAES192CBCVolume(t *testing.T) {
 	defer parallel(t)()
@@ -939,11 +1148,11 @@ func TestAddKeyAndUnlockRoundTripOnAES192CBCVolume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("keyslotsAreaBounds failed: %v", err)
 	}
-	offset, err := calculateNextKeyslotOffset(metadata, keyslotsStart)
+	alignedSize := alignTo(int64(len(encrypted)), keyslotAreaAlignment)
+	offset, err := calculateNextKeyslotOffset(metadata, keyslotsStart, keyslotsEnd, alignedSize)
 	if err != nil {
 		t.Fatalf("calculateNextKeyslotOffset failed: %v", err)
 	}
-	alignedSize := alignTo(int64(len(encrypted)), keyslotAreaAlignment)
 	if offset+alignedSize > keyslotsEnd {
 		t.Fatalf("the fixture keyslot would end at %d, past the keyslots area end %d", offset+alignedSize, keyslotsEnd)
 	}
@@ -1438,7 +1647,7 @@ func TestKeyslotPlacementRefusesAnUnreadableSiblingExtent(t *testing.T) {
 	// Positive control first, so a function refusing everything fails.
 	t.Run("an ordinary container still places a keyslot", func(t *testing.T) {
 		m := md(map[string]*header.Keyslot{"0": good})
-		if _, err := calculateNextKeyslotOffset(m, start); err != nil {
+		if _, err := calculateNextKeyslotOffset(m, start, start+0x200000, 0x40000); err != nil {
 			t.Fatalf("calculateNextKeyslotOffset on a healthy container = %v, want success", err)
 		}
 		if _, err := findFreeKeyslotArea(hdr, m, 0x40000); err != nil {
@@ -1452,10 +1661,13 @@ func TestKeyslotPlacementRefusesAnUnreadableSiblingExtent(t *testing.T) {
 	}{
 		{"an unparseable area offset", &header.Keyslot{Type: "luks2", Area: &header.KeyslotArea{Offset: "not-a-size", Size: formatSize(0x40000)}}},
 		{"an unparseable area size", &header.Keyslot{Type: "luks2", Area: &header.KeyslotArea{Offset: formatSize(start), Size: "enormous"}}},
+		{"a negative area offset", &header.Keyslot{Type: "luks2", Area: &header.KeyslotArea{Offset: "-4096", Size: formatSize(0x40000)}}},
+		{"a negative area size", &header.Keyslot{Type: "luks2", Area: &header.KeyslotArea{Offset: formatSize(start), Size: "-4096"}}},
+		{"an area that ends past the largest offset", &header.Keyslot{Type: "luks2", Area: &header.KeyslotArea{Offset: formatSize(start), Size: formatSize(math.MaxInt64)}}},
 	} {
 		t.Run(tc.name+" is refused by AddKey's placement", func(t *testing.T) {
 			m := md(map[string]*header.Keyslot{"0": good, "3": tc.bad})
-			_, err := calculateNextKeyslotOffset(m, start)
+			_, err := calculateNextKeyslotOffset(m, start, start+0x200000, 0x40000)
 			if err == nil {
 				t.Fatal("calculateNextKeyslotOffset accepted a sibling whose extent it could not read -- " +
 					"AddKey would place new key material without knowing where that keyslot ends")
