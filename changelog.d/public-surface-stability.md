@@ -1,6 +1,7 @@
 ### Changed
 
 - **public-surface-stability**: Every sentinel error's text now starts with its package prefix, `filesystem: ` in `pkg/filesystem` and `luks2: ` for the header, KDF, device-mapper and FIPS import errors, and a wrapped cause no longer repeats a prefix the message already shows. `errors.Is` is unchanged; update code that compares the text. ([#698](../../issues/698))
+- **public-surface-stability**: `luks2.ErrUnsupported` now reads `luks2: not supported`, so a refused cipher, checksum, integrity type, key size or FIPS choice no longer blames the page cache. An error for a device that cannot be read past the page cache still says so and names the device; `errors.Is` is unchanged. ([#652](../../issues/652))
 
 ### Added
 
