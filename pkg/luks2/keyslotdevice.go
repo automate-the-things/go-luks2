@@ -10,7 +10,6 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/jeremyhahn/go-luks2/internal/clock"
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
@@ -37,25 +36,6 @@ func pinnedKeyslotDevice(lock *deviceLock, path string, sys volumeSys) (*keyslot
 		return nil, err
 	}
 	return &keyslotDevice{path: path, file: file, locked: lock.locked, sys: sys}, nil
-}
-
-// keyslotLockWait is how long a keyslot operation waits for the device locks; a variable for tests.
-var keyslotLockWait = DefaultLockWait
-
-// lockKeyslotDevice validates the path, opens and locks it once, and returns the
-// lock together with the device pinned to the locked descriptor. The caller
-// releases the lock.
-func lockKeyslotDevice(ctx context.Context, device string, sys volumeSys) (*deviceLock, *keyslotDevice, error) {
-	lock, err := acquireFileLock(ctx, device, keyslotLockWait, clock.System{}, sys)
-	if err != nil {
-		return nil, nil, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "failed to acquire lock", Err: err}
-	}
-	dev, err := pinnedKeyslotDevice(lock, device, sys)
-	if err != nil {
-		_ = lock.Release()
-		return nil, nil, err
-	}
-	return lock, dev, nil
 }
 
 // requireLockableDevice checks the descriptor is a regular file or block device.

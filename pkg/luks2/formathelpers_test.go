@@ -81,6 +81,29 @@ const (
 	lockBackoffMax = device.LockBackoffMax
 )
 
+// acquireFileLock acquires an exclusive lock on a device, polling with backoff for up to wait on the given clock; a wait of zero or less tries once.
+func acquireFileLock(ctx context.Context, path string, wait time.Duration, clk clock.Clock, sys volumeSys) (*deviceLock, error) {
+	pinned, err := device.OpenPinned(ctx, "lock the device", path, os.O_RDWR, sys.openFile)
+	if err != nil {
+		return nil, err
+	}
+	locked, err := pinned.Lock(ctx, device.LockExclusive, wait, clk, cryptsetupLockDir, device.DefaultOpenLockFile, sys.lockHeld)
+	if err != nil {
+		_ = pinned.Close()
+		return nil, err
+	}
+	return &deviceLock{locked: locked}, nil
+}
+
+// Release releases the file lock
+func (l *deviceLock) Release() error {
+	if l.locked == nil {
+		return nil
+	}
+	_ = l.locked.Unlock()
+	return l.locked.File().Close()
+}
+
 // acquireDeviceLock acquires an exclusive lock on a device, waiting up to DefaultLockWait.
 func acquireDeviceLock(path string) (*deviceLock, error) {
 	return acquireDeviceLockTimeout(path, DefaultLockWait)
