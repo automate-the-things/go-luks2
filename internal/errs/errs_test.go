@@ -61,6 +61,66 @@ func TestErrorRendersThePkgPrefixOncePkgIsSet(t *testing.T) {
 	}
 }
 
+// hidingError unwraps to an error its own text leaves out.
+type hidingError struct{ err error }
+
+func (hidingError) Error() string   { return "hidden" }
+func (e hidingError) Unwrap() error { return e.err }
+
+// uncomparableError is a kind that == panics on.
+type uncomparableError []string
+
+func (uncomparableError) Error() string { return "uncomparable" }
+
+// TestErrorNamesAKindTheCausePrintsOnce: the outer kind is left out exactly
+// when the cause's own text has the same kind, whatever carries it there.
+func TestErrorNamesAKindTheCausePrintsOnce(t *testing.T) {
+	kind := errors.New("luks2: not supported")
+	other := errors.New("luks2: invalid header")
+	inner := func() *Error { return &Error{Kind: kind, Detail: "inner"} }
+	for _, tc := range []struct {
+		name string
+		err  *Error
+		// bare is the text before At has run, stamped the text after it.
+		bare, stamped string
+	}{
+		{"classified cause", &Error{Kind: kind, Detail: "outer", Err: inner()},
+			"luks2: outer: not supported: inner", "luks2: Op /dev/x: outer: not supported: inner"},
+		{"two wrappers", &Error{Kind: kind, Detail: "outer", Err: &Error{Kind: kind, Detail: "middle", Err: inner()}},
+			"luks2: outer: middle: not supported: inner", "luks2: Op /dev/x: outer: middle: not supported: inner"},
+		{"no detail", &Error{Kind: kind, Err: inner()},
+			"luks2: not supported: inner", "luks2: Op /dev/x: not supported: inner"},
+		{"the sentinel itself", &Error{Kind: kind, Detail: "outer", Err: kind},
+			"luks2: outer: not supported", "luks2: Op /dev/x: outer: not supported"},
+		{"under an unclassified wrapper", &Error{Kind: kind, Detail: "outer", Err: &Error{Detail: "middle", Err: inner()}},
+			"luks2: outer: middle: luks2: not supported: inner", "luks2: Op /dev/x: outer: middle: luks2: not supported: inner"},
+		{"through fmt.Errorf", &Error{Kind: context.Canceled, Detail: "outer", Err: fmt.Errorf("middle: %w", context.Canceled)},
+			"outer: middle: context canceled", "luks2: Op /dev/x: outer: middle: context canceled"},
+		{"joined", &Error{Kind: kind, Detail: "outer", Err: errors.Join(io.EOF, inner())},
+			"luks2: outer: EOF\nluks2: not supported: inner", "luks2: Op /dev/x: outer: EOF\nluks2: not supported: inner"},
+		{"another kind", &Error{Kind: other, Detail: "outer", Err: inner()},
+			"luks2: invalid header: outer: not supported: inner", "luks2: Op /dev/x: invalid header: outer: not supported: inner"},
+		{"the same words in free text", &Error{Kind: kind, Detail: "outer", Err: errors.New("luks2: not supported")},
+			"luks2: not supported: outer: not supported", "luks2: Op /dev/x: not supported: outer: not supported"},
+		{"a cause that hides it", &Error{Kind: kind, Detail: "outer", Err: hidingError{inner()}},
+			"luks2: not supported: outer: hidden", "luks2: Op /dev/x: not supported: outer: hidden"},
+		{"an uncomparable kind", &Error{Kind: uncomparableError{}, Detail: "outer", Err: uncomparableError{}},
+			"uncomparable: outer: uncomparable", "luks2: Op /dev/x: uncomparable: outer: uncomparable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.err.Error(); got != tc.bare {
+				t.Errorf("Error() = %q, want %q", got, tc.bare)
+			}
+			if got := tc.err.Unwrap(); len(got) != 2 {
+				t.Errorf("Unwrap() = %v, want the kind and the cause", got)
+			}
+			if got := At("luks2", "Op", "/dev/x", tc.err).Error(); got != tc.stamped {
+				t.Errorf("after At, Error() = %q, want %q", got, tc.stamped)
+			}
+		})
+	}
+}
+
 func TestAtFillsOpAndPathOnlyWhenEmpty(t *testing.T) {
 	e := &Error{Kind: errKind}
 	got := At("luks2", "Volume.Open", "/dev/loop0", e)
