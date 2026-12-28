@@ -83,7 +83,7 @@ How tags are made:
   below it, so the candidate and the stable version sort above every alpha made
   before them, and Go never picks an older alpha over them. Before the first
   `v1.1.0-rc.N` is tagged, the alpha workflow is changed to leave those tags
-  out when it takes the highest tag (handbook issue 386).
+  out when it takes the highest tag.
 - A release cut by hand uses `make release-alpha`, `make release-candidate`
   (`VERSION=vX.Y.Z-rc.N`) or `make release` (`VERSION=vX.Y.Z`); each refuses
   a tag of any other kind.
