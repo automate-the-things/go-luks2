@@ -122,7 +122,33 @@ If `luks2` was killed, a mapping, a loop device or a keyring entry may remain:
 - Keyring entry: when `luks2` reports that a key may still be present, run the
   `keyctl unlink` command the error prints.
 - Damaged primary header: [restore it from the secondary](../header/user.md#recover-from-a-damaged-primary-header).
-- Interrupted key rotation: `sudo cryptsetup reencrypt --resume-only <device>`.
+- Interrupted key rotation: [finish it](#finish-an-interrupted-key-rotation).
+
+### Finish an interrupted key rotation
+
+A volume whose key rotation was interrupted does not open until the rotation is
+finished. The CLI has no reencrypt command, so use cryptsetup:
+
+```bash
+sudo cryptsetup reencrypt --resume-only <device>
+```
+
+If it exits with `Device requires reencryption recovery. Run repair first.`,
+the run stopped while it was rewriting a part of the data. Recover that part,
+then resume:
+
+```bash
+sudo cryptsetup repair <device>
+sudo cryptsetup reencrypt --resume-only <device>
+```
+
+Run `repair` only when cryptsetup asks for it: a run that stopped between two
+parts resumes without it.
+
+From Go, `(*luks2.Volume).ResumeReencrypt` recovers the part itself and needs no
+`repair`. It refuses with `ErrUnsupported` a run with checksum resilience,
+started by another tool, that stopped with a part half rewritten; finish that
+one with the cryptsetup commands above.
 
 ### Upgrade
 
@@ -148,7 +174,7 @@ process stays running.
 | `mount` refuses with "carries no signature blkid recognizes" or "carries more than one filesystem signature" | `blkid` could not pick one filesystem type. A `blkid` that exits 2 for several signatures, as util-linux 2.41.5 does, gives the first message for them too | Run `sudo wipefs -n /dev/mapper/<name>` before anything else. If it lists a filesystem, pass its type with `-t <type>`; make a filesystem only if it lists nothing, because `mkfs` destroys what is there |
 | A key file "does not work" though the text looks right | The trailing newline from `echo` is part of the passphrase | Use `printf %s` instead of `echo` when writing the key file, or know that `create` wrote the passphrase with the newline it was given — see [cli.md](cli.md#the-trailing-newline) |
 | `create` on a block device refuses, naming a filesystem or LUKS signature | The device already holds data | Confirm it is the right device, then `--force` |
-| `open` refuses, naming the mandatory requirement `online-reencrypt…` | A key rotation was interrupted | Finish it with `cryptsetup reencrypt --resume-only <device>`, or `(*luks2.Volume).ResumeReencrypt` from Go; the CLI has no reencrypt command |
+| `open` refuses, naming the mandatory requirement `online-reencrypt…` | A key rotation was interrupted | [Finish the rotation](#finish-an-interrupted-key-rotation) with cryptsetup, or with `(*luks2.Volume).ResumeReencrypt` from Go; the CLI has no reencrypt command |
 
 For a failure not in this table, [cli.md](cli.md#failures) under `open` lists
 more `luks2 open` messages and what they mean.

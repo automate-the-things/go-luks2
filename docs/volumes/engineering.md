@@ -752,7 +752,10 @@ reencryption.
 **After an interruption**. A volume left in reencryption does not unlock:
 `Unlock` returns `ErrUnsupportedRequirement`. `ResumeReencrypt` or
 `cryptsetup reencrypt --resume-only` continues the run, with the credential of
-any keyslot that `Keyslots` named, since each opens both keys. `Format` and
+any keyslot that `Keyslots` named, since each opens both keys. When the header
+records a hot zone, cryptsetup refuses to resume until `cryptsetup repair` has
+recovered it; `ResumeReencrypt` recovers the zone itself, except a part-written
+checksum zone (below). `Format` and
 `Erase` do not refuse such a volume; they destroy it as they do any other. If
 `ResumeReencrypt` reports that the volume is not in reencryption
 (`ErrInvalidArgument`), the run either never started or was already finished:
@@ -909,7 +912,8 @@ encryption sector, which matches no checksum, and a journal cannot protect it:
 the keyslot area holds the checksums, the only recovery data there is. So on a
 device without a large enough atomic write unit that resume is
 `ErrUnsupported` and both header copies and the data stay as they are;
-`cryptsetup reencrypt --resume-only` can finish such a run. Where writes cannot tear, a second crash
+`cryptsetup repair`, then `cryptsetup reencrypt --resume-only`, can finish such
+a run. Where writes cannot tear, a second crash
 during the recovery write is recovered like the first.
 
 **Checkpoint size.** Start and resume encode the largest checkpoint the run
