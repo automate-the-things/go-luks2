@@ -127,6 +127,38 @@ type Metadata struct {
 	// drop these entries from the on-disk header, which is a repair an
 	// operator should be able to find out about afterwards.
 	DroppedNullEntries []DroppedEntry `json:"-"`
+
+	// unknown holds the top-level members this package does not model, which
+	// a rewrite writes back; see unknownfields.go.
+	unknown unknownFields `json:"-"`
+}
+
+// UnmarshalJSON decodes the metadata object and carries any top-level member
+// this package does not model.
+func (m *Metadata) UnmarshalJSON(data []byte) error {
+	raw, err := decodeMembers(metadataObjectHeader, data, metadataKnownMembers)
+	if err != nil {
+		return err
+	}
+
+	type alias Metadata
+	if err := json.Unmarshal(data, (*alias)(m)); err != nil {
+		return metadataError(metadataJSONDecode, err)
+	}
+	m.unknown = splitKnown(raw, metadataKnownMembers)
+
+	return nil
+}
+
+// MarshalJSON encodes the metadata object together with the top-level members
+// it carried in. Value receiver, for the reason given on Segment.MarshalJSON.
+func (m Metadata) MarshalJSON() ([]byte, error) {
+	type alias Metadata
+	typed, err := MarshalCanonicalJSON(alias(m))
+	if err != nil {
+		return nil, metadataError(metadataJSONEncode, err)
+	}
+	return m.unknown.mergeInto(typed, metadataObjectHeader)
 }
 
 // DroppedEntry identifies one metadata entry removed by ReadHeader because the
