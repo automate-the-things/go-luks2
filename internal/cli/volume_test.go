@@ -208,3 +208,24 @@ func TestRunInfoOnANonLUKSFile(t *testing.T) {
 		t.Fatal("runInfo: want an error for a non-LUKS2 file")
 	}
 }
+
+// An option given where info expects its device is a usage error, not a path
+// that does not exist.
+func TestRunInfoRefusesAnOptionAsTheDevice(t *testing.T) {
+	path := newTestVolumeImage(t, "info-option.img")
+	for _, option := range []string{"--foo", "-x", "--foo=bar"} {
+		for _, args := range [][]string{{option, path}, {option}} {
+			e, _, _, stdout, stderr := newTestEnv(&bytes.Buffer{})
+			line := append([]string{"luks2", "info"}, args...)
+			if code := dispatch(context.Background(), e, line); code != 1 {
+				t.Errorf("%q: exit status = %d, want 1", line, code)
+			}
+			if want := "usage: info: unknown option " + option; !strings.Contains(stderr.String(), want) {
+				t.Errorf("%q: stderr = %q, want %q", line, stderr.String(), want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("%q: stdout = %q, want none", line, stdout.String())
+			}
+		}
+	}
+}
