@@ -73,8 +73,8 @@ func activationSegmentWithFIPS(metadata *header.Metadata, fipsMode func() fips.M
 		// in FIPS mode only an approved one; all before any key is derived.
 		if segment.HasIntegrity() {
 			if _, err := integrity.FromSegment(segment, segmentVolumeKeyBytes(metadata, id), fipsMode()); err != nil {
-				return "", nil, &errs.Error{Kind: errs.KindOf(err, ErrUnsupported),
-					Detail: "select the segment to activate: " + segmentLabel(id) + " is authenticated by dm-integrity", Err: err}
+				return "", nil, wrapSameKind(err, ErrUnsupported,
+					"select the segment to activate: "+segmentLabel(id)+" is authenticated by dm-integrity")
 			}
 		}
 		return id, segment, nil
@@ -116,8 +116,7 @@ func segmentTargetIntegrity(segment *header.Segment, keyBytes int, mode fips.Mod
 	}
 	p, err := integrity.FromSegment(segment, keyBytes, mode)
 	if err != nil {
-		return nil, &errs.Error{Kind: errs.KindOf(err, ErrUnsupported),
-			Detail: "map the authenticated segment", Err: err}
+		return nil, wrapSameKind(err, ErrUnsupported, "map the authenticated segment")
 	}
 	if p.VolumeKeyBytes() != keyBytes {
 		return nil, &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
@@ -125,6 +124,19 @@ func segmentTargetIntegrity(segment *header.Segment, keyBytes int, mode fips.Mod
 			keyBytes, p.Combination().Encryption, p.Combination().Type, p.VolumeKeyBytes())}
 	}
 	return &TargetIntegrity{TagBytes: p.TagBytes(), Cipher: p.DMCryptCipher(), Arg: p.DMCryptIntegrityArg()}, nil
+}
+
+// wrapSameKind puts detail in front of err under the kind err carries, or
+// fallback when it carries none. The cause is wrapped without that kind, so
+// the message says the kind once; errors.Is still finds it on the wrapper.
+func wrapSameKind(err, fallback error, detail string) error {
+	kind := errs.KindOf(err, fallback)
+	if inner, ok := err.(*errs.Error); ok && inner.Kind == kind {
+		cause := *inner
+		cause.Kind = nil
+		err = &cause
+	}
+	return &errs.Error{Kind: kind, Detail: detail, Err: err}
 }
 
 // unlockKeyslot unlocks keyslotID with the passphrase and returns the master key in protected memory; every intermediate secret is destroyed on every path.
