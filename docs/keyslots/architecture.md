@@ -42,8 +42,9 @@ chosen when a caller does not set one (see
   weak-but-plausible number with no error, so failure is a typed
   `*KDFCalibrationError` (`TestCalibratePBKDF2FailsClosedWhenUnmeasurable`);
   and a calibrated count measures the defender's hardware, not the
-  attacker's, so a hardware-independent floor applies too
-  (`PBKDF2FloorFor` in `internal/kdf/cost.go`).
+  attacker's, so a hardware-independent floor applies too, to calibrated and
+  explicit counts alike (`PBKDF2FloorFor` in `internal/kdf/cost.go`, the one
+  copy of the policy, which `pkg/luks2/kdf.go` calls).
 - **Authenticating `RemoveKeyslot` with a credential.** Rejected: removal is
   guarded (`ErrLastKeyslot`, `ErrKeyslotAreaOverlap`, `ErrDeviceInUse`), not
   authenticated;

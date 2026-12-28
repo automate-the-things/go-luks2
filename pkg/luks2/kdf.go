@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -407,26 +406,20 @@ func pbkdf2IterationFloor(hashAlgo string, targetMs int) float64 {
 	return kdf.PBKDF2IterationFloor(hashAlgo, targetMs)
 }
 
-// keyslotCostPolicy selects the PBKDF2 floor for a new keyslot: strict for caller-supplied credentials, minPBKDF2Iterations for 256-bit credentials this package generated. Unexported, zero value strict.
-type keyslotCostPolicy int
+// keyslotCostPolicy is kdf.CostPolicy, unexported here so that no caller can name it: strict for caller-supplied credentials and for the zero value.
+type keyslotCostPolicy = kdf.CostPolicy
 
 const (
 	// callerSuppliedCredential is the strict policy and the zero value.
-	callerSuppliedCredential keyslotCostPolicy = iota
+	callerSuppliedCredential = kdf.CallerSuppliedCredential
 
 	// libraryGeneratedCredential relaxes the floor to minPBKDF2Iterations for a credential drawn from custody.Random; used by AddRecoveryKey.
-	libraryGeneratedCredential
+	libraryGeneratedCredential = kdf.LibraryGeneratedCredential
 )
 
 // pbkdf2FloorFor returns the smallest iteration count a policy permits.
 func pbkdf2FloorFor(hashAlgo string, policy keyslotCostPolicy) int {
-	if policy == libraryGeneratedCredential {
-		return minPBKDF2Iterations
-	}
-	// Rounded UP. pbkdf2IterationFloor returns a float because its other caller
-	// compares it against an unrounded extrapolation; truncating here would
-	// admit a count one iteration below the floor.
-	return int(math.Ceil(pbkdf2IterationFloor(hashAlgo, pbkdf2ReferenceTargetMs)))
+	return kdf.PBKDF2FloorFor(hashAlgo, policy)
 }
 
 // forcedPBKDF2Iterations validates an explicit iteration count against the same hash-dependent floor calibration applies under policy, and returns it unchanged.

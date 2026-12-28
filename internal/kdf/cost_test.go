@@ -4,14 +4,7 @@
 
 package kdf
 
-import (
-	"errors"
-	"fmt"
-	"strings"
-	"testing"
-
-	"github.com/jeremyhahn/go-luks2/internal/errs"
-)
+import "testing"
 
 func TestValidateCostPBKDF2(t *testing.T) {
 	for _, tc := range []struct {
@@ -75,38 +68,22 @@ func TestValidateCostUnsupportedType(t *testing.T) {
 }
 
 func TestPBKDF2FloorFor(t *testing.T) {
-	if got := PBKDF2FloorFor("sha256", LibraryGeneratedCredential); got != MinPBKDF2Iterations {
-		t.Fatalf("library-generated credential: got %d, want the absolute minimum %d", got, MinPBKDF2Iterations)
-	}
-	if got := PBKDF2FloorFor("sha512", CallerSuppliedCredential); got < MinPBKDF2Iterations {
-		t.Fatalf("caller-supplied credential: got %d, below the absolute minimum %d", got, MinPBKDF2Iterations)
-	}
-}
-
-func TestForcedPBKDF2Iterations(t *testing.T) {
-	floor := PBKDF2FloorFor("sha512", CallerSuppliedCredential)
-
-	if got, err := ForcedPBKDF2Iterations("sha512", floor, CallerSuppliedCredential); err != nil || got != floor {
-		t.Fatalf("at the floor: got %d, %v; want %d, nil", got, err, floor)
-	}
-
-	if _, err := ForcedPBKDF2Iterations("sha512", floor-1, CallerSuppliedCredential); !errors.Is(err, errs.ErrInvalidArgument) {
-		t.Fatalf("below the floor: got %v, want errs.ErrInvalidArgument", err)
-	}
-
-	if _, err := ForcedPBKDF2Iterations("sha512", MaxKDFIterations+1, CallerSuppliedCredential); !errors.Is(err, errs.ErrInvalidArgument) {
-		t.Fatalf("above the ceiling: got %v, want errs.ErrInvalidArgument", err)
-	}
-
-	if got, err := ForcedPBKDF2Iterations("sha512", MinPBKDF2Iterations, LibraryGeneratedCredential); err != nil || got != MinPBKDF2Iterations {
-		t.Fatalf("library-generated at the absolute minimum: got %d, %v", got, err)
-	}
-
-	var refusal *errs.Error
-	if _, err := ForcedPBKDF2Iterations("sha512", 1, CallerSuppliedCredential); !errors.As(err, &refusal) {
-		t.Fatalf("got %v, want an *errs.Error", err)
-	} else if !strings.Contains(refusal.Detail, fmt.Sprintf("..%d", MaxKDFIterations)) {
-		t.Fatalf("detail = %q, want it to report the ceiling %d", refusal.Detail, MaxKDFIterations)
+	for _, tc := range []struct {
+		hashAlgo string
+		policy   CostPolicy
+		want     int
+	}{
+		{"sha1", CallerSuppliedCredential, 1_300_000},
+		{"sha256", CallerSuppliedCredential, 600_000},
+		{"sha384", CallerSuppliedCredential, 210_000},
+		{"sha512", CallerSuppliedCredential, 210_000},
+		{"sha3-256", CallerSuppliedCredential, MinPBKDF2Iterations},
+		{"sha256", LibraryGeneratedCredential, MinPBKDF2Iterations},
+		{"sha512", LibraryGeneratedCredential, MinPBKDF2Iterations},
+	} {
+		if got := PBKDF2FloorFor(tc.hashAlgo, tc.policy); got != tc.want {
+			t.Errorf("PBKDF2FloorFor(%q, %d) = %d, want %d", tc.hashAlgo, tc.policy, got, tc.want)
+		}
 	}
 }
 
@@ -159,8 +136,8 @@ func TestArgon2BoundsMatchTheKeyslotsCostTable(t *testing.T) {
 
 // TestPBKDF2CeilingIsTheReadersBound pins keyslots engineering.md, PBKDF2
 // calibration and Fixed iteration counts: the write ceiling is 100,000,000,
-// the same bound the read check applies, so a keyslot written at the ceiling
-// reopens and one past it is refused on both sides.
+// and the read check accepts a count at it and refuses one past it. The write
+// side is held to the same constant by pkg/luks2's forcedPBKDF2Iterations tests.
 func TestPBKDF2CeilingIsTheReadersBound(t *testing.T) {
 	if MaxKDFIterations != 100_000_000 {
 		t.Fatalf("MaxKDFIterations = %d, want 100000000", MaxKDFIterations)
@@ -171,11 +148,5 @@ func TestPBKDF2CeilingIsTheReadersBound(t *testing.T) {
 	}
 	if err := ValidateCost(Params{Type: "pbkdf2", Hash: "sha256", Iterations: &past}); err == nil {
 		t.Error("the read check accepts a count past the ceiling")
-	}
-	if got, err := ForcedPBKDF2Iterations("sha256", at, CallerSuppliedCredential); err != nil || got != at {
-		t.Errorf("ForcedPBKDF2Iterations at the ceiling = %d, %v; want %d", got, err, at)
-	}
-	if _, err := ForcedPBKDF2Iterations("sha256", past, CallerSuppliedCredential); err == nil {
-		t.Error("ForcedPBKDF2Iterations accepts a count past the ceiling")
 	}
 }
