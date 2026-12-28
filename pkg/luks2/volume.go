@@ -48,7 +48,6 @@ type volumeSys struct {
 	nodeRdev             func(string) (uint64, error)
 	pinnedDeviceReader   func(*os.File) io.ReaderAt
 	readDeviceDirect     func(context.Context, string, int64, int) ([]byte, error)
-	removeFile           func(string) error
 	sha1CostTimer        pbkdf2Timer
 	syncDevice           func(*os.File) error
 	syncKeyslotArea      func(*os.File) error
@@ -80,12 +79,11 @@ func defaultVolumeSys() volumeSys {
 		killKeyslot:          killKeyslotLocked,
 		measureDeviceSize:    deviceSizeFromFile,
 		newUUID:              uuid.New,
-		nodeRdev:             statRdev,
+		nodeRdev:             device.StatRdev,
 		pinnedDeviceReader:   func(f *os.File) io.ReaderAt { return f },
 		readDeviceDirect: func(ctx context.Context, path string, off int64, n int) ([]byte, error) {
 			return readDirectAt(ctx, path, off, n, os.OpenFile)
 		},
-		removeFile:      os.Remove,
 		sha1CostTimer:   wallClockPBKDF2,
 		syncDevice:      (*os.File).Sync,
 		syncKeyslotArea: (*os.File).Sync,

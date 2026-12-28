@@ -111,11 +111,14 @@ var (
 	// ErrPermissionDenied indicates that an operation could not open the device
 	// because the process lacks access to it.
 	//
-	// It is raised by classifyDeviceOpen, which every open in this package's
-	// header, format and unlock paths goes through, and it wraps the original
-	// *fs.PathError -- so errors.Is(err, os.ErrPermission) stays true of the
-	// same value and a caller that already branched on the standard library's
-	// sentinel does not have to change.
+	// Every open of a device in this package goes through internal/device, which
+	// raises it: device.OpenPinned opens the path a Volume is pinned to, and
+	// Locked.Claim reopens the locked descriptor exclusively for a destructive
+	// write. The reads by path (openDevice, and the reads past the page cache)
+	// share the same classification. It wraps the original *fs.PathError -- so
+	// errors.Is(err, os.ErrPermission) stays true of the same value and a caller
+	// that already branched on the standard library's sentinel does not have to
+	// change.
 	//
 	// The message an operator sees was never the problem: "failed to open
 	// device: open /dev/sdb1: permission denied" says what happened. What was
@@ -123,14 +126,6 @@ var (
 	// and provisioning flows, and errors.Is(err, ErrPermissionDenied) is the
 	// difference between prompting for elevation and failing a deployment.
 	//
-	// Not every open in the package classifies yet: the keyslot rewrite paths
-	// (keyslot.go), the wipe paths (wipe.go), loop-device setup (loopdev.go)
-	// and the recovery-key file paths (recovery.go) still surface a bare
-	// *fs.PathError. Every EXPORTED entry point that touches a device reaches
-	// one of the classified opens first -- each of them reads the header, and
-	// Format opens the device itself -- so the contract holds at the API
-	// surface; the residue is stated here rather than left for the next reader
-	// to discover.
 	// Defined once, in internal/device, and re-exported by value.
 	ErrPermissionDenied = device.ErrPermissionDenied
 
@@ -293,9 +288,10 @@ var (
 	// package verifies. Such a header is refused on read; the error also
 	// matches ErrInvalidHeader.
 
-	// ErrDeviceChanged indicates that a device path resolved to a different
-	// file when it was opened again than when it was locked: a symlink
-	// re-pointed in between. The operation is refused before it writes.
+	// ErrDeviceChanged indicates that a device is no longer the one an operation
+	// started on. No operation of this package returns it: an exclusive claim
+	// reopens the locked descriptor, not the path. pkg/dmcrypt returns it, when a
+	// device-mapper target was replaced or a volume's path names another device.
 	// Defined once, in internal/device, and re-exported by value.
 	ErrDeviceChanged = device.ErrChanged
 
@@ -352,8 +348,8 @@ var (
 // The keyring sentinel family (ErrKeyring, ErrKeyringUnavailable,
 // ErrKeyringBlocked, ErrKeyringUnsupported, ErrKeyringQuotaExhausted,
 // ErrKeyringFailed, ErrKeyringEntryExists, ErrKeyringKeyNotReleased) and
-// KeyringUnavailableError moved to pkg/dmcrypt, re-exported there
-// from internal/keyring by value exactly as they were re-exported here:
+// the KeyringError type are pkg/dmcrypt's. The sentinels are re-exported
+// there from internal/keyring by value:
 // activation is pkg/dmcrypt's now, and this package no longer imports
 // internal/keyring at all.
 

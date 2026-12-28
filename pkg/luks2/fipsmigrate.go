@@ -15,6 +15,7 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
@@ -102,13 +103,13 @@ const (
 )
 
 // stateAfterWriteFailure reports state as read from the medium at the validated area size, or says what is not known.
-func stateAfterWriteFailure(device string, area int64, state string, sys volumeSys) string {
-	sources, err := mediumSources(device, sys.nodeRdev)
+func stateAfterWriteFailure(devicePath string, area int64, state string, sys volumeSys) string {
+	sources, err := device.MediumSources(devicePath, sysDevBlockRoot, sys.nodeRdev)
 	if err != nil {
 		return fipsStateUnconfirmed
 	}
 	deepest := sources[len(sources)-1]
-	medium, err := sys.readDeviceDirect(context.Background(), deepest.path, deepest.offset, int(2*area))
+	medium, err := sys.readDeviceDirect(context.Background(), deepest.Path, deepest.Offset, int(2*area))
 	if err != nil {
 		return fipsStateUnconfirmed
 	}
