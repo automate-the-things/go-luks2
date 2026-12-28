@@ -133,60 +133,6 @@ func wipeOldHeaderCopies(f *os.File, device string, sync func(*os.File) error) e
 	return nil
 }
 
-// formatWithSys creates a new LUKS2 volume with injectable seams; O_EXCL makes an in-use block device fail with ErrDeviceInUse.
-func formatWithSys(opts formatOptionsForTest, sys volumeSys) error {
-	ctx := context.Background()
-	// Validate options
-	if err := validateFormatOptionsForTest(opts); err != nil {
-		return err
-	}
-
-	// Acquire file lock for exclusive access
-	lock, err := acquireFileLock(ctx, opts.Device, DefaultLockWait, sys.clock, sys)
-	if err != nil {
-		return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "lock " + opts.Device, Err: err}
-	}
-	defer func() { _ = lock.Release() }()
-
-	// Set defaults
-	if opts.Cipher == "" {
-		opts.Cipher = defaultCipherAlgo
-	}
-	if opts.CipherMode == "" {
-		opts.CipherMode = defaultCipherMode
-	}
-	if opts.KeySize == 0 {
-		opts.KeySize = DefaultKeySize
-	}
-	// Create the keyslot KDF from the options as given, before HashAlgo is defaulted.
-	kdfOpts := opts
-	if opts.HashAlgo == "" {
-		opts.HashAlgo = defaultHashAlgo
-	}
-	// HashAlgo must be writable (never SHA-1); refused before the KDF or the device.
-	if err := refuseSHA1ForCreation(opts.KDFType, opts.HashAlgo, sys.fipsMode()); err != nil {
-		return err
-	}
-	if err := af.ValidateWriteHash(opts.HashAlgo); err != nil {
-		return err
-	}
-	if opts.SectorSize == 0 {
-		opts.SectorSize = DefaultSectorSize
-	}
-
-	// Claim the device exclusively by reopening the locked descriptor through /proc/self/fd.
-	claimed, err := lock.locked.Claim(ctx, "format the device", os.O_RDWR|os.O_EXCL, sys.openFile)
-	if err != nil {
-		return err
-	}
-	f := claimed.File()
-	defer func() { _ = f.Close() }()
-
-	return formatCore(ctx, f, opts.Device, opts, kdfOpts, sys, func(kdf *header.KDF, keySize int) (enclave.ByteAccess, error) {
-		return sys.passphraseKDF(ctx, opts.Passphrase, kdf, keySize)
-	})
-}
-
 // formatCore writes a new container to the claimed descriptor f with fully resolved options; deriveAreaKey derives keyslot 0's area key.
 func formatCore(ctx context.Context, f *os.File, device string, opts, kdfOpts formatOptionsForTest, sys volumeSys,
 	deriveAreaKey func(kdf *header.KDF, keySize int) (enclave.ByteAccess, error)) error {
@@ -539,8 +485,7 @@ func (p FormatParams) toFormatOptions(device string, fipsMode fips.Mode) (opts, 
 	return opts, kdfOpts
 }
 
-// Format creates a new LUKS2 container on v's device,
-// writing exactly what the package-level Format writes, through v's own
+// Format creates a new LUKS2 container on v's device, through v's own
 // pinned descriptor and exclusive lock rather than reopening the path a
 // second time. pass is the caller's enclave and stays the caller's: it is
 // only ever borrowed, for the passphrase derivation.
@@ -638,17 +583,9 @@ func (v *Volume) formatHeader(ctx context.Context, pass enclave.ByteAccess, p Fo
 	return nil
 }
 
-// createMetadata creates the JSON metadata structure
-// keyslot0Size is the actual size of keyslot 0's area
-// keyslotsAreaSize is the total reserved space for all keyslots (for Config.KeyslotsSize)
-func createMetadata(kdf, digestKDF *header.KDF, digestValue string, opts formatOptionsForTest,
-	masterKeySize, keyslotOffset, keyslot0Size, keyslotsAreaSize, dataOffset int) *header.Metadata {
-	area := keyslotAreaChoice{spec: keyslotAreaEncryption, keySize: masterKeySize}
-	return createMetadataWithArea(kdf, digestKDF, digestValue, opts, masterKeySize, area,
-		keyslotOffset, keyslot0Size, keyslotsAreaSize, dataOffset)
-}
-
-// createMetadataWithArea is createMetadata with keyslot 0's area cipher and key size chosen.
+// createMetadataWithArea creates the JSON metadata structure. area is keyslot 0's
+// area cipher and key size, keyslot0Size the actual size of that area, and
+// keyslotsAreaSize the space reserved for all keyslots (Config.KeyslotsSize).
 func createMetadataWithArea(kdf, digestKDF *header.KDF, digestValue string, opts formatOptionsForTest,
 	masterKeySize int, area keyslotAreaChoice, keyslotOffset, keyslot0Size, keyslotsAreaSize, dataOffset int) *header.Metadata {
 

@@ -6,7 +6,6 @@ package luks2
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
@@ -25,7 +24,7 @@ var custody = secret.System()
 // custody, its randomness and its FIPS mode, read at the call so a test that
 // substitutes one of them is honored.
 func afCodec(sys volumeSys) af.Codec {
-	return af.Codec{Custody: custody, Rand: sys.cryptoRand, FIPS: sys.fipsMode()}
+	return af.Codec{Custody: sys.custody, Rand: sys.cryptoRand, FIPS: sys.fipsMode()}
 }
 
 // kdfDeriver builds the internal/kdf.Deriver each KDF call runs through,
@@ -47,18 +46,6 @@ func randomBytes(n int, cryptoRand io.Reader) ([]byte, error) {
 		return nil, &errs.Error{Kind: errs.ErrIO, Detail: "failed to generate random bytes", Err: err}
 	}
 	return b, nil
-}
-
-// randomBase64 generates a base64-encoded random string
-// -tags=integration, so `unused` fires on a function the default build exercises.
-//
-//nolint:unused // Test-only helper: the tests that call it are excluded under
-func randomBase64(byteCount int, cryptoRand io.Reader) (string, error) {
-	b, err := randomBytes(byteCount, cryptoRand)
-	if err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(b), nil
 }
 
 // parseSize parses a size string (e.g., "512", "4096") to int64
