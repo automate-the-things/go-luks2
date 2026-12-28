@@ -44,7 +44,7 @@ func resolveKeyslotArea(spec string, bits, volumeKeyBytes int, fipsMode fips.Mod
 	t, ok := areacipher.Parse(spec)
 	if !ok {
 		return keyslotAreaChoice{}, &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
-			"keyslot cipher %q is not supported; the supported keyslot ciphers are %v", spec, areacipher.Specs())}
+			"keyslot cipher %q; the supported keyslot ciphers are %v", spec, areacipher.Specs())}
 	}
 	if bool(fipsMode) && !t.XTS() {
 		return keyslotAreaChoice{}, &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(

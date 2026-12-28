@@ -14,6 +14,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -393,5 +394,22 @@ func TestResolveKeyslotAreaDefaults(t *testing.T) {
 			t.Errorf("resolveKeyslotArea(%q, %d, %d) = %s/%d, want %s/%d",
 				tc.spec, tc.bits, tc.volBytes, got.spec, got.keySize, tc.wantSpec, tc.wantBytes)
 		}
+	}
+}
+
+// TestResolveKeyslotAreaRefusalText checks that an unknown keyslot cipher is
+// quoted, the supported ones are listed, and the detail leaves "not supported"
+// to the kind.
+func TestResolveKeyslotAreaRefusalText(t *testing.T) {
+	_, err := resolveKeyslotArea(unknownAreaSpec, 0, 64, fips.Mode(false))
+	requireKindOnce(t, err, ErrUnsupported)
+	for _, part := range []string{"keyslot cipher " + strconv.Quote(unknownAreaSpec), "supported keyslot ciphers are", DefaultCipher} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("resolveKeyslotArea = %q, want it to contain %q", err, part)
+		}
+	}
+	var e *Error
+	if errors.As(err, &e) && strings.Contains(e.Detail, "not supported") {
+		t.Errorf("Detail = %q repeats what the kind says", e.Detail)
 	}
 }
