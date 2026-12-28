@@ -646,3 +646,30 @@ func TestDevRequestRefusesKeyBytesAndANumberlessDevice(t *testing.T) {
 		t.Fatalf("ResumeDevice(0) = %v, want ErrInvalidArgument", err)
 	}
 }
+
+// TestCryptTargetRefusesAFieldTheKernelWouldSplit: an empty field or one with
+// white space never reaches the ioctl, whichever field it is.
+func TestCryptTargetRefusesAFieldTheKernelWouldSplit(t *testing.T) {
+	good := CryptTarget{Length: 512, BackendDevice: "8:16", Cipher: "aes-xts-plain64", KeyID: ":64:logon:k", Flags: []string{"allow_discards"}}
+	if _, err := good.Spec(); err != nil {
+		t.Fatalf("Spec of a good target = %v", err)
+	}
+	fields := map[string]func(c *CryptTarget, v string){
+		"cipher": func(c *CryptTarget, v string) { c.Cipher = v },
+		"key":    func(c *CryptTarget, v string) { c.KeyID = v },
+		"device": func(c *CryptTarget, v string) { c.BackendDevice = v },
+		"flag":   func(c *CryptTarget, v string) { c.Flags = []string{v} },
+	}
+	for field, set := range fields {
+		for _, v := range []string{"", ":a b", " :a", ":a ", ":a\tb", ":a\nb", ":a\vb", ":a\fb", ":a\rb", ":a\xa0b"} {
+			bad := good
+			set(&bad, v)
+			if spec, err := bad.Spec(); !errors.Is(err, errs.ErrInvalidArgument) || spec != "" {
+				t.Errorf("Spec with %s %q = %q, %v, want ErrInvalidArgument", field, v, spec, err)
+			}
+			if _, err := devRequest(1, 0, 0, []CryptTarget{bad}); !errors.Is(err, errs.ErrInvalidArgument) {
+				t.Errorf("devRequest with %s %q = %v, want ErrInvalidArgument", field, v, err)
+			}
+		}
+	}
+}
