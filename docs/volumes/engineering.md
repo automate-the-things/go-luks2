@@ -1,6 +1,7 @@
 # Volumes — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23 against ffd751c.
+> **Status: NORMATIVE** · Last verified: 2026-12-23 against ffd751c; the key
+> rotation sections 2026-12-28 against 87bb6f58.
 > The container flag table follows `test/tools/docker-run`'s `privileges`;
 > its measurements were not re-run.
 > Conflicts with this document are defects. Fix them here first.
@@ -199,8 +200,9 @@ observes it only where stopping leaves the device consistent:
 | KDF (PBKDF2, Argon2) and PBKDF2 calibration | Not interruptible. `ctx` is checked before each derivation and each calibration probe; a derivation that finishes after a cancellation has its output destroyed and the cancellation is returned (`internal/kdf/kdf.go`, `calibration.go`) |
 | Keyslot, token, header and FIPS-migration writes | Checked only before each write step: the keyslot-area write, the header write, the keyslot-area wipe (`volumeSys.keyslotWriteStep`, `pkg/luks2/keyslotdevice.go`). Once `AddKeyslot` or `ChangeKeyslot` has written its keyslot area, the rest of the transaction runs under `context.WithoutCancel` to its next consistent state, so no area holding a wrapped volume key is left unnamed by the header (`pkg/luks2/keyslot.go`) |
 | Rollback of a written keyslot | Always under `context.WithoutCancel`: a keyslot that was written and could not be proved to open is taken back out whether or not the caller is still waiting |
-| Header-copy repair on read | One write step, never cancelled (`repairHeaderCopies`) |
-| `Format` random fill, header wipe | Checked per 64 KiB chunk; a cancelled fill names the bytes written in `Detail` (`writeRandom`, `zeroRange`) |
+| Key rotation | Checked between hot zones; a zone, once begun, runs to its post-zone header under `context.WithoutCancel` (`reencryptRun`, `pkg/luks2/reencrypt.go`). See [Offline reencryption data path](#offline-reencryption-data-path) |
+| Header-copy repair on read | One write step, never canceled (`repairHeaderCopies`) |
+| `Format` random fill, header wipe | Checked per 64 KiB chunk; a canceled fill names the bytes written in `Detail` (`writeRandom`, `zeroRange`) |
 
 ## Error semantics
 
@@ -236,7 +238,7 @@ second time. `Error()` prints `<pkg>: <Op> <Path>: <kind>[: <Detail>][: <Err>]`
 and names the package once, dropping the sentinel's own prefix
 (`internal/errs`, `(*Error).Error`); an `*Error` that never passed through
 `errs.At` (`RecoveryKey.WriteTo`'s, for one) prints only
-`<kind>[: <Detail>][: <Err>]`. A cancelled or expired context is reported
+`<kind>[: <Detail>][: <Err>]`. A canceled or expired context is reported
 with `Kind` set to `ctx.Err()` (`errs.KindOf` carries it through a wrapper),
 so `errors.Is(err, context.DeadlineExceeded)` holds.
 
@@ -740,22 +742,35 @@ reads the whole zone as old ciphertext and so destroys the part already
 rewritten.
 
 **Cancellation**. The context is checked between hot zones; `Progress` runs
-on the caller's goroutine after each zone, so cancelling from it stops the
+on the caller's goroutine after each zone, so canceling from it stops the
 run at the next checkpoint. `Progress` must not call a method of the same
 `Volume`: the run holds the volume lock, and a method that takes it deadlocks.
-A canceled run returns `ctx.Err()` (wrapped) and
-leaves the header in reencryption; `ResumeReencrypt` or
-`cryptsetup reencrypt --resume-only` continues it.
+A canceled run returns `ctx.Err()` (wrapped). Canceled before the init header,
+it leaves the volume under the old key; after it, the header stays in
+reencryption.
 
-**Errors**. `ErrInvalidArgument`: a nil key, no keyslots or an incomplete
-list, an unknown resilience, `Reencrypt` on a volume already in reencryption,
-`ResumeReencrypt` on one that is not, or with anything but `Progress`
-set.
-`ErrWrongKey`: a credential that does not open its slot, or a resume
-passphrase that does not open both keys. `ErrUnsupported`: datashift,
-backward, encrypt, decrypt, an integrity change, a cipher outside the table,
-or a header with more than one segment. `ErrDeviceInUse`: the volume is open.
-`Unlock` refuses a volume in reencryption, since its requirement flag is set.
+**After an interruption**. A volume left in reencryption does not unlock:
+`Unlock` returns `ErrUnsupportedRequirement`. `ResumeReencrypt` or
+`cryptsetup reencrypt --resume-only` continues the run, with the credential of
+any keyslot that `Keyslots` named, since each opens both keys. `Format` and
+`Erase` do not refuse such a volume; they destroy it as they do any other. If
+`ResumeReencrypt` reports that the volume is not in reencryption
+(`ErrInvalidArgument`), the run either never started or was already finished:
+`Unlock` opens the volume. An error while the freed keyslot areas are wiped is
+of the second kind, since the final header is written before that wipe.
+
+**Errors**. `ErrInvalidArgument`: a nil key or passphrase, no keyslots or an
+incomplete list, an unknown resilience, `Reencrypt` on a volume already in
+reencryption, `ResumeReencrypt` on one that is not, or with anything but
+`Progress` set.
+`ErrWrongKey`: a key that does not match the data segment's digest, a
+credential that does not open its slot, or a resume passphrase that does not
+open both keys. `ErrUnsupported`: datashift, backward, encrypt, decrypt, a data segment with integrity, a cipher or key size
+`Format` does not write, a fresh checksum run, or a header with more than one
+segment. `ErrFIPSNotApproved`: a cipher or keyslot KDF that FIPS mode refuses.
+`ErrNoSpace`: no free keyslot, or no room in the header, for the new key's
+keyslots. `ErrInvalidHeader`: a data segment the device cannot hold, or
+recorded progress that does not fit it. `ErrDeviceInUse`: the volume is open.
 
 **Open volumes**. Only an inactive device is rewritten: a mapped or mounted
 volume fails the exclusive claim with `ErrDeviceInUse` before anything is read
@@ -815,8 +830,9 @@ lock, in cryptsetup's order:
 
 1. A digest for the new key, bound to no segment (`LUKS2_digest_create`), and
    one new passphrase keyslot assigned to it for each keyslot being rebound
-   (`crypt_keyslot_add_by_key` with `CRYPT_VOLUME_KEY_NO_SEGMENT`). This step
-   uses the ordinary header write.
+   (`crypt_keyslot_add_by_key` with `CRYPT_VOLUME_KEY_NO_SEGMENT`). Only the
+   keyslot areas are written here; no header names them before step 4, and a
+   failure before it wipes them again.
 2. The reencrypt keyslot, the backup segments and the requirement flag
    (`header.ReencryptInit`).
 3. The verification digest (`LUKS2_keyslot_reencrypt_digest_create`): a
@@ -825,8 +841,9 @@ lock, in cryptsetup's order:
    (`reenc_keyslot_serialize`) and the backup segments
    (`backup_segments_serialize`). The buffer holds both keys, so it lives in
    locked memory.
-4. Both header copies, encoded with `EncodeMetadataIgnoringRequirements` and
-   checked against the header-wide rules before the write.
+4. Both header copies, naming all of the above in one header write, encoded
+   with `EncodeMetadataIgnoringRequirements` and checked against the
+   header-wide rules before the write.
 
 **Run** (`reencryptRun`, cryptsetup `reencrypt_load` then `reencrypt_step`
 per hot zone). The verification digest is checked against both keys first
