@@ -73,10 +73,17 @@ func TestFlagsBareDashIsPositional(t *testing.T) {
 }
 
 func TestFlagsMissingValue(t *testing.T) {
-	f := newFlags("test")
-	f.String("name", "")
-	if _, err := f.parse([]string{"--name"}); err == nil {
-		t.Fatal("parse: want an error when --name has no value")
+	for _, option := range []string{"--name", "-n"} {
+		f := newFlags("test")
+		f.String("name", "")
+		f.String("n", "")
+		_, err := f.parse([]string{option})
+		if err == nil {
+			t.Fatalf("parse: want an error when %s has no value", option)
+		}
+		if want := "usage: test: " + option + " requires a value"; err.Error() != want {
+			t.Errorf("parse error = %q, want %q", err, want)
+		}
 	}
 }
 

@@ -109,10 +109,7 @@ func runHeaderSecondary(ctx context.Context, e *env, args []string) error {
 
 // showHeader prints one header copy, labeled by the copy actually read (Header.Offset).
 func showHeader(ctx context.Context, e *env, args []string, command string, read func(context.Context, *luks2.Volume) (*luks2.Header, error)) error {
-	if len(args) < 1 {
-		return &UsageError{Command: command, Detail: "want <device>"}
-	}
-	device, err := absPath(command, args[0])
+	device, err := deviceArg(command, args)
 	if err != nil {
 		return err
 	}

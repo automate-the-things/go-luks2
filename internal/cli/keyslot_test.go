@@ -56,6 +56,23 @@ func TestRunKeyslotsListsSlots(t *testing.T) {
 	}
 }
 
+// Any negative --slot means the lowest free slot, as the page documents.
+func TestAddKeyNegativeSlotIsTheLowestFree(t *testing.T) {
+	for _, slot := range []string{"-1", "-2"} {
+		path := newTestVolumeImage(t, "addkey-negative-slot.img")
+		e, _, _, _, stderr := newTestEnv(bytes.NewBufferString(testPassphrase + "\n" + testSecondPassphrase + "\n"))
+		args := append([]string{"luks2", "addkey", "--slot", slot}, fastKDFArgs...)
+		if code := dispatch(context.Background(), e, append(args, path)); code != 0 {
+			t.Fatalf("--slot %s: exit status = %d, stderr = %q, want 0", slot, code, stderr.String())
+		}
+		// removekey opens only the slot it is given, so it proves where the key went.
+		e, _, _, _, stderr = newTestEnv(bytes.NewBufferString(testSecondPassphrase + "\n"))
+		if code := dispatch(context.Background(), e, []string{"luks2", "removekey", path, "1"}); code != 0 {
+			t.Errorf("--slot %s: the new passphrase is not in slot 1: exit status = %d, stderr = %q", slot, code, stderr.String())
+		}
+	}
+}
+
 func TestRunKeyslotsNoKeyslots(t *testing.T) {
 	path := newPlainImage(t, "keyslots-plain.img")
 	e, _, _, _, _ := newTestEnv(&bytes.Buffer{})

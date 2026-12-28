@@ -109,8 +109,8 @@ func (f *flags) parse(args []string) ([]string, error) {
 			continue
 		}
 
-		name, inline, hasInline := strings.Cut(arg, "=")
-		name = strings.TrimLeft(name, "-")
+		typed, inline, hasInline := strings.Cut(arg, "=")
+		name := strings.TrimLeft(typed, "-")
 
 		if f.bools[name] != nil || f.strings[name] != nil || f.ints[name] != nil {
 			f.given[name] = true
@@ -121,7 +121,7 @@ func (f *flags) parse(args []string) ([]string, error) {
 			if hasInline {
 				value, err := strconv.ParseBool(inline)
 				if err != nil {
-					return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("--%s takes no value", name)}
+					return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("%s takes no value", typed)}
 				}
 				*f.bools[name] = value
 				continue
@@ -132,7 +132,7 @@ func (f *flags) parse(args []string) ([]string, error) {
 			value := inline
 			if !hasInline {
 				if i+1 >= len(args) {
-					return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("--%s requires a value", name)}
+					return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("%s requires a value", typed)}
 				}
 				i++
 				value = args[i]
@@ -143,7 +143,7 @@ func (f *flags) parse(args []string) ([]string, error) {
 			}
 			n, err := strconv.Atoi(value)
 			if err != nil {
-				return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("--%s requires a number, not %q", name, value)}
+				return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("%s requires a number, not %q", typed, value)}
 			}
 			*f.ints[name] = n
 
@@ -162,4 +162,17 @@ func batchFlags(f *flags) func() bool {
 	batch := f.Bool("batch-mode")
 	yes := f.Bool("yes")
 	return func() bool { return *batch || *yes }
+}
+
+// deviceArg returns the absolute path of the device a command that takes only
+// a device was given. An option in its place is a usage error, not a path; a
+// device whose name starts with a dash is given as ./-name.
+func deviceArg(command string, args []string) (string, error) {
+	if len(args) < 1 {
+		return "", &UsageError{Command: command, Detail: "want <device>"}
+	}
+	if strings.HasPrefix(args[0], "-") && args[0] != "-" {
+		return "", &UsageError{Command: command, Detail: fmt.Sprintf("unknown option %s", args[0])}
+	}
+	return absPath(command, args[0])
 }
