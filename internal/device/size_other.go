@@ -12,7 +12,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
-// Size reports the size of f. BLKGETSIZE64 is Linux-only (A.3), so off Linux
+// Size reports the size of f. BLKGETSIZE64 is Linux-only, so off Linux
 // this is always a regular file's size.
 func Size(f *os.File) (int64, error) {
 	stat, err := f.Stat()

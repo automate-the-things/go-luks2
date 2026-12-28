@@ -53,7 +53,7 @@ type MediumSource struct {
 }
 
 // StatRdev reports the device number of the node at path, or 0 for a regular
-// file. It is the default statRdev MediumSources takes.
+// file. A caller passes it to MediumSources as statRdev.
 func StatRdev(path string) (uint64, error) {
 	var st unix.Stat_t
 	if err := unix.Stat(path, &st); err != nil {
@@ -205,7 +205,8 @@ func bufferedLoopBehind(backing, sysDevBlockRoot string, statRdev func(string) (
 
 // CompareRegion reads the first n bytes through cached -- the page cache --
 // and past it at every source, with readPastCache, and returns the cached
-// bytes if all agree. readPastCache is a parameter rather than a call to
+// bytes if all agree. A device shorter than n gives fewer bytes and no error;
+// a source that differs is ErrCacheStale. readPastCache is a parameter rather than a call to
 // ReadPastCache directly, so a caller with its own fault-injection seam over
 // that read (pkg/luks2's readDeviceDirect) is honored here too.
 func CompareRegion(ctx context.Context, cached io.ReaderAt, device string, sources []MediumSource, n int, readPastCache func(ctx context.Context, path string, off int64, n int) ([]byte, error)) ([]byte, error) {

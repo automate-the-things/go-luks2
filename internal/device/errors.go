@@ -32,9 +32,10 @@ var (
 	// O_EXCL.
 	ErrInUse = errors.New("luks2: the device is in use: it is mounted, mapped, or held open exclusively")
 
-	// ErrChanged indicates that a device path resolved to a different file
-	// when it was opened again than when it was locked: a symlink
-	// re-pointed in between.
+	// ErrChanged indicates that a device is no longer the one the operation
+	// started on: the path names a different device than the one the target
+	// was read from, or the device-mapper target was replaced before it was
+	// activated. pkg/dmcrypt raises it.
 	ErrChanged = errors.New("luks2: the device path now names a different file than the one locked")
 
 	// ErrCacheStale indicates that bytes read from the device through the
@@ -48,6 +49,8 @@ var (
 	// filesystem (where the cache is the only copy there is), or the
 	// platform has no O_DIRECT at all. What is on the medium therefore
 	// cannot be confirmed, and an operation that needs it confirmed refuses.
+	// It is also the kind of every other unsupported case in this module,
+	// such as an integrity combination internal/integrity does not list.
 	ErrUnsupported = errors.New("luks2: the device cannot be read past the page cache, so what is on the medium cannot be confirmed")
 
 	// ErrLockContended indicates that a lock on a device could not be taken
@@ -58,8 +61,8 @@ var (
 	// ErrMetadataLockUnavailable indicates that cryptsetup's metadata lock
 	// for a block device could not be taken at all: its directory
 	// (/run/cryptsetup) is missing and cannot be created, is not a
-	// directory, is a symlink, or does not admit the caller. Nothing was
-	// read or written.
+	// directory, is a symlink, or does not admit the caller, or the lock
+	// file in it cannot be opened or locked. Nothing was read or written.
 	ErrMetadataLockUnavailable = errors.New("luks2: cryptsetup's metadata lock for the device cannot be taken")
 )
 
@@ -71,8 +74,7 @@ const PermissionRemedy = "A LUKS2 container's header, keyslots and data segment 
 	"Run as root, or give this process access to the node itself (on most distributions the node is owned by root and the `disk` group)"
 
 // Error is a device/op/cause failure: what went wrong, doing what, to which
-// device. pkg/luks2's DeviceError is a type alias of it, so every existing
-// construction and type assertion in that package keeps working unchanged.
+// device. Discard returns it on Linux.
 type Error struct {
 	Device string
 	Op     string

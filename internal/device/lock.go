@@ -97,6 +97,11 @@ func (p *Pinned) Close() error { return p.file.Close() }
 // IT WAITS, AND THAT IS THE POINT: a bare LOCK_NB with no retry turns
 // ordinary contention for a host-global device into an immediate failure.
 // See pollLock.
+//
+// A lock still held when wait runs out is a *LockTimeoutError, which matches
+// ErrLockContended. A cryptsetup lock that cannot be taken at all is
+// ErrMetadataLockUnavailable, a canceled ctx keeps its own kind, and any
+// other failure is ErrIO. On an error neither lock is held.
 func (p *Pinned) Lock(ctx context.Context, mode LockMode, wait time.Duration, clk clock.Clock, lockDir string, openLockFile OpenLockFileFunc, held func(string)) (*Locked, error) {
 	started := clk.Now()
 	deadline := started.Add(wait)
@@ -226,8 +231,9 @@ func (l *Locked) Unlock() error {
 
 // Claim reopens the locked descriptor's own inode -- via its /proc/self/fd
 // entry, so the claim targets by construction exactly the file that was
-// locked, never the operator's path again -- with flag (which must include
-// an exclusive-open intent; callers pass os.O_EXCL) added.
+// locked, never the operator's path again. flag is passed to the open as
+// it is, so it must include os.O_EXCL for the claim to be exclusive. A device
+// something else holds is ErrInUse; see ClassifyOpen.
 //
 // The kernel grants an exclusive claim only on an open BY PATH: that is a
 // second descriptor beside the locked one, and resolving the operator's path
