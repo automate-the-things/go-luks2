@@ -13,20 +13,24 @@ import (
 
 // Error is the one error shape of this module (internal/errs): the sentinel
 // that classifies the failure, Op and Path set at the exported entry, and the
-// cause.
+// cause. Sanitize returns an *Error for every failure except a lock timeout,
+// which is a *LockTimeoutError.
 type Error = errs.Error
 
 // LockTimeoutError reports that the exclusive lock on a device could not be
-// taken within the wait budget. A type alias of internal/device's.
+// taken within the wait budget of 30 seconds. It matches ErrLockContended. A
+// type alias of internal/device's.
 type LockTimeoutError = device.LockTimeoutError
 
 var (
 	// ErrVerification indicates that what was read back from the medium,
-	// past every cache in front of it, is not what the last pass wrote.
+	// past every cache in front of it, is not what the last pass wrote, or
+	// ended before the size that was written.
 	ErrVerification = errors.New("wipe: the medium does not hold what the last pass wrote")
 
-	// ErrDeviceInUse indicates that Sanitize refused a device something
-	// else holds open: it is mounted, mapped, or held exclusively. Defined
+	// ErrDeviceInUse indicates that Sanitize refused a block device
+	// something else holds: it is mounted, mapped, or held open
+	// exclusively. Nothing was written. Defined
 	// once in internal/device and re-exported by value,
 	// so errors.Is holds regardless of which package's name a caller
 	// matches against.

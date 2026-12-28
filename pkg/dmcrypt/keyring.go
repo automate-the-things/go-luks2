@@ -19,7 +19,10 @@ import (
 
 // CheckKeyring verifies that this process can actually place a volume key
 // in the kernel keyring, and returns the same typed, actionable error
-// Activate would return if it cannot.
+// Activate would return if it cannot: a *KeyringError, which matches
+// ErrKeyringUnavailable and has a Remedy. A probe that was added and could not
+// be removed again is an *Error that matches ErrKeyringKeyNotReleased. It does
+// not need root, and does not check that the process may use device-mapper.
 //
 // # Why a preflight exists
 //

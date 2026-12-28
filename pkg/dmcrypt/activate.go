@@ -12,7 +12,13 @@
 // path. The mapping is a transaction from the moment its create ioctl
 // succeeds: every failure after that point rolls the target back, under a
 // cancellation-proof context and its own clock budget, so a canceled
-// caller never leaves a plaintext device behind.
+// caller does not leave a plaintext device behind. A rollback that cannot
+// confirm the removal is reported as ErrStillLive.
+//
+// Importing this package also registers the step (*luks2.Volume).Format needs
+// for an authenticated segment (luks2.FormatParams.Integrity): it writes the
+// dm-integrity superblock and zeroes the data area, and needs root. Without
+// the import that format is refused with luks2.ErrUnsupported.
 package dmcrypt
 
 import (
@@ -53,7 +59,34 @@ func safeInt64ToUint64(v int64) (uint64, error) {
 	return uint64(v), nil
 }
 
-// Activate maps v's data segment as name with key, passing the key to dm-crypt as a kernel-keyring reference.
+// Activate maps v's data segment as name with key, passing the key to dm-crypt
+// as a kernel-keyring reference. It needs root, and v must be on a block
+// device: attach an image file to a loop device first.
+//
+// A segment with integrity is mapped as two devices, name over <name>_dif, so
+// its name can have at most MaxNameLength-4 bytes.
+//
+// v and key stay the caller's to close and destroy, on success and on failure.
+// The mapping needs neither once Activate has returned. It lives until
+// Deactivate or a reboot.
+//
+// Errors to handle, with errors.Is:
+//
+//   - ErrInvalidName, or luks2.ErrInvalidArgument for a nil v or key;
+//   - ErrActive: the name is in use. The mapping that holds it is untouched;
+//   - luks2.ErrWrongKey: the header as it is now does not verify key;
+//   - ErrPermissionDenied: the process may not use device-mapper;
+//   - ErrKeyringUnavailable: the keyring cannot hold the key. errors.As
+//     finds a *KeyringError, and there is no fallback that puts the key in the table;
+//   - ErrKeyringEntryExists and ErrKeyringKeyNotReleased: a keyring entry was
+//     there before, or could not be removed after;
+//   - ErrDeviceChanged and ErrNodeUnverified: the target or its /dev node is
+//     not the one this call created;
+//   - ErrStillLive: the call failed and a mapping it created may still exist.
+//     The message names the command or the call that checks for it or closes it.
+//
+// Errors from reading the header pass through from pkg/luks2. After the target
+// is created, a failure can be a join of the cause and the rollback's error.
 func Activate(ctx context.Context, v *luks2.Volume, key *luks2.Key, name string) (*Mapping, error) {
 	const op = "Activate"
 	if err := ctxErr(ctx); err != nil {
@@ -385,10 +418,22 @@ func rollback(ctx context.Context, name, uuid string, devNo uint64) error {
 	return nil
 }
 
-// Deactivate closes a device-mapper mapping.
+// Deactivate removes the device-mapper target name and, for a segment with
+// integrity, the <name>_dif device under it. It needs root. It does not check
+// that name is a dm-crypt target: any device-mapper target of that name is
+// removed.
+//
+// A name with no target is ErrNotActive, so a second call is not a success. A
+// target something holds open is retried for 3 seconds, then left in place
+// with ErrBusy; if ctx ends during that wait, the error matches ctx's. If the
+// target is removed or replaced by someone else during the wait, Deactivate
+// returns nil and leaves the replacement and <name>_dif alone. ErrStillLive
+// means that name is gone and <name>_dif is not: remove that one with the
+// dmsetup command in the message, because a second Deactivate(name) returns
+// ErrNotActive.
 //
 // There is deliberately nothing keyring-related here: the entry holding
-// the volume key is released as soon as the activation ioctl returns, not
+// the volume key is released as soon as the target has been resumed, not
 // kept for the mapping's lifetime, so by the time anything can be closed
 // there is nothing left to release.
 func Deactivate(ctx context.Context, name string) error {
