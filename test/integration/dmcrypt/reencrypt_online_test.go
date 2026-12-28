@@ -8,15 +8,18 @@ package dmcrypt_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +29,8 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-luks2/internal/device"
+	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
@@ -541,17 +546,26 @@ func TestOnlineReencryptCrashResume(t *testing.T) {
 	verifyUnderNewKey(t, loopDev, before)
 }
 
+// rotationStop is the state of a rotation the test kills cryptsetup in. near
+// is polled while cryptsetup runs and only has to be cheap; at decides, and is
+// asked while cryptsetup is stopped and nothing can change the volume.
+type rotationStop struct {
+	near, at func(loopDev string) bool
+}
+
 // killCryptsetupRotation starts cryptsetup's online rotation of the volume
-// mapped as name and kills it once its header records rewritten data. helpers
-// are the mappings cryptsetup stacks under name; each is recorded in the run
-// ledger as soon as it is seen.
-func killCryptsetupRotation(t *testing.T, loopDev, name, resilience string, helpers []string) {
+// mapped as name and kills it in the state stop describes. The state does not
+// depend on when a signal lands: cryptsetup is stopped near it, the state is
+// read while cryptsetup cannot run, and only then is it killed or let run on.
+// It reports false when cryptsetup ended before it was stopped in that state.
+// helpers are the mappings cryptsetup stacks under name; each is recorded in
+// the run ledger as soon as it is seen.
+func killCryptsetupRotation(t *testing.T, loopDev, name, resilience, hotzone string, stop rotationStop, helpers []string) bool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	// Small hot zones make the run long enough to be killed in the middle.
 	cmd := exec.CommandContext(ctx, "cryptsetup", "reencrypt", "--batch-mode", "--active-name", name, // #nosec G204 -- test device and run-scoped name
-		"--resilience", resilience, "--hotzone-size", "64k", "--sector-size", "512",
+		"--resilience", resilience, "--hotzone-size", hotzone, "--sector-size", "512",
 		"--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "210000", loopDev)
 	cmd.Stdin = strings.NewReader(canonicalPassphrase)
 	var out strings.Builder
@@ -568,20 +582,66 @@ func killCryptsetupRotation(t *testing.T, loopDev, name, resilience string, help
 		_ = cmd.Process.Kill()
 		<-exited
 	}
+	defer kill()
 	recorded := map[string]bool{}
-	for !rotationMidRun(loopDev) {
+	// pause waits a moment and reports whether cryptsetup is still there.
+	pause := func() bool {
 		recordHelpers(t, helpers, recorded, kill)
 		select {
 		case <-exited:
-			t.Fatalf("cryptsetup ended before it could be killed:\n%s", out.String())
-		case <-time.After(5 * time.Millisecond):
+			if ctx.Err() != nil {
+				t.Fatalf("cryptsetup ran into its timeout before it could be killed: %v\n%s", ctx.Err(), out.String())
+			}
+			t.Logf("cryptsetup ended before it was stopped in the wanted state:\n%s", out.String())
+			return false
+		case <-time.After(100 * time.Microsecond):
+			return true
 		}
 	}
-	kill()
-	recordHelpers(t, helpers, recorded, kill)
-	if !rotationMidRun(loopDev) {
-		t.Fatalf("the killed cryptsetup was not mid-run; the test would measure nothing\n%s", out.String())
+	for {
+		if !stop.near(loopDev) {
+			if !pause() {
+				return false
+			}
+			continue
+		}
+		if err := cmd.Process.Signal(unix.SIGSTOP); err != nil {
+			if !pause() {
+				return false
+			}
+			continue
+		}
+		// The stop takes effect once the system call it landed in is done.
+		for !processStopped(cmd.Process.Pid) {
+			if !pause() {
+				return false
+			}
+		}
+		if stop.at(loopDev) {
+			break
+		}
+		if err := cmd.Process.Signal(unix.SIGCONT); err != nil {
+			t.Fatalf("continuing cryptsetup: %v", err)
+		}
 	}
+	recordHelpers(t, helpers, recorded, kill)
+	kill()
+	if !stop.at(loopDev) {
+		t.Fatalf("the killed cryptsetup left another state than the one it was stopped in\n%s", out.String())
+	}
+	return true
+}
+
+// processStopped reports whether a SIGSTOP took effect on the process pid.
+func processStopped(pid int) bool {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	// The command name before the state is in parentheses and may hold any
+	// character.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	return len(fields) > 0 && fields[0] == "T"
 }
 
 // recordHelpers records each live mapping of names not in recorded yet,
@@ -604,20 +664,168 @@ func recordHelpers(t *testing.T, names []string, recorded map[string]bool, kill 
 	}
 }
 
-// rotationMidRun reports whether the header on loopDev records a rotation
-// with some data rewritten and some not. A header that cannot be read, as
-// while its owner rewrites it, reports false.
-func rotationMidRun(loopDev string) bool {
+// rotationProgress returns what the header on loopDev records of a rotation;
+// ok is false when it records none or cannot be read, as while its owner
+// rewrites it.
+func rotationProgress(loopDev string) (p header.ReencryptProgress, ok bool) {
 	_, m, err := harness.ReadCurrentHeader(loopDev)
 	if err != nil {
-		return false
+		return p, false
 	}
 	st, in, err := m.ReencryptState()
 	if err != nil || !in {
+		return p, false
+	}
+	p, err = st.Progress(m)
+	return p, err == nil
+}
+
+// rotationMidRun reports whether the header on loopDev records a rotation
+// with some data rewritten and some not.
+func rotationMidRun(loopDev string) bool {
+	p, ok := rotationProgress(loopDev)
+	return ok && p.Done.Length > 0 && !p.Complete
+}
+
+// rotationBetweenZones is rotationMidRun with no hot zone recorded.
+func rotationBetweenZones(loopDev string) bool {
+	p, ok := rotationProgress(loopDev)
+	return ok && p.Done.Length > 0 && !p.Complete && !p.InHotzone
+}
+
+// rotationInZone reports whether the header on loopDev records a hot zone.
+func rotationInZone(loopDev string) bool {
+	p, ok := rotationProgress(loopDev)
+	return ok && p.InHotzone
+}
+
+// hotZone is the checksum hot zone a header records: where it lies on the
+// device, and where the checksums of its old ciphertext are.
+type hotZone struct {
+	offset, length int64
+	checksums      int64
+	block          int64
+}
+
+// readHotZone returns the checksum hot zone the header on loopDev records.
+func readHotZone(loopDev string) (hotZone, error) {
+	var z hotZone
+	_, m, err := harness.ReadCurrentHeader(loopDev)
+	if err != nil {
+		return z, err
+	}
+	st, in, err := m.ReencryptState()
+	if err != nil {
+		return z, err
+	}
+	if !in || len(st.InReencryption) != 1 {
+		return z, errors.New("the header records no single hot zone")
+	}
+	if st.Keyslot.Resilience != luks2.ReencryptResilienceChecksum || st.Keyslot.Hash != "sha256" || st.Keyslot.SectorSize == 0 {
+		return z, fmt.Errorf("the hot zone is not under sha256 checksums: %+v", st.Keyslot)
+	}
+	z.block = int64(st.Keyslot.SectorSize)
+	seg := m.Segments[st.InReencryption[0]]
+	if z.offset, err = strconv.ParseInt(seg.Offset, 10, 64); err != nil {
+		return z, err
+	}
+	if z.length, err = strconv.ParseInt(seg.Size, 10, 64); err != nil {
+		return z, err
+	}
+	z.checksums, err = strconv.ParseInt(m.Keyslots[st.KeyslotID].Area.Offset, 10, 64)
+	return z, err
+}
+
+// hotZoneStillOld reports whether the header on loopDev records a checksum hot
+// zone of which nothing is rewritten: every block has its old checksum. It
+// reads past the page cache, which device-mapper writes do not go through.
+func hotZoneStillOld(loopDev string) bool {
+	z, err := readHotZone(loopDev)
+	if err != nil {
 		return false
 	}
-	p, err := st.Progress(m)
-	return err == nil && p.Done.Length > 0 && !p.Complete
+	read := func(off, n int64) []byte {
+		b, err := device.ReadPastCache(context.Background(), "read the hot zone", loopDev, off, int(n), os.OpenFile)
+		if err != nil || int64(len(b)) != n {
+			return nil
+		}
+		return b
+	}
+	data := read(z.offset, z.length)
+	want := read(z.checksums, z.length/z.block*sha256.Size)
+	if data == nil || want == nil {
+		return false
+	}
+	for block := range slices.Chunk(data, int(z.block)) {
+		sum := sha256.Sum256(block)
+		if len(want) < len(sum) || !bytes.Equal(sum[:], want[:len(sum)]) {
+			return false
+		}
+		want = want[len(sum):]
+	}
+	return true
+}
+
+// tearHotZone puts the first half of the still old hot zone on loopDev under
+// the new key, as a crash in the middle of cryptsetup's write of it does. The
+// new ciphertext is taken from a copy of the volume cryptsetup finishes.
+func tearHotZone(t *testing.T, loopDev string) {
+	t.Helper()
+	z, err := readHotZone(loopDev)
+	if err != nil {
+		t.Fatalf("the hot zone to tear: %v", err)
+	}
+	half := z.length / 2
+	if half == 0 || half%z.block != 0 {
+		t.Fatalf("half of the hot zone, %d bytes, is not whole %d-byte checksum blocks", half, z.block)
+	}
+	dev, err := os.OpenFile(loopDev, os.O_RDWR, 0) // #nosec G304 -- the test's own loop device
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dev.Close() }()
+	image := filepath.Join(t.TempDir(), "finished.img")
+	finished, err := os.Create(image) // #nosec G304 -- under t.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.Copy(finished, dev)
+	if err = errors.Join(err, finished.Close()); err != nil {
+		t.Fatalf("copying the volume: %v", err)
+	}
+	copyDev := attachLoop(t, image)
+	cryptsetupRun(t, canonicalPassphrase, "reencrypt", "--resume-only", "--batch-mode", copyDev)
+	requireRotated(t, copyDev, "cryptsetup")
+
+	rewritten, err := device.ReadPastCache(t.Context(), "read the rewritten zone", copyDev, z.offset, int(half), os.OpenFile)
+	if err != nil || int64(len(rewritten)) != half {
+		t.Fatalf("reading the rewritten zone: %d bytes, %v", len(rewritten), err)
+	}
+	if _, err := dev.WriteAt(rewritten, z.offset); err != nil {
+		t.Fatalf("tearing the hot zone: %v", err)
+	}
+	if err := dev.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if hotZoneStillOld(loopDev) {
+		t.Fatal("the torn hot zone still holds its old ciphertext; the test would measure nothing")
+	}
+}
+
+// deviceSum hashes everything on loopDev: both header copies, the keyslots
+// area and the data.
+func deviceSum(t *testing.T, loopDev string) [sha256.Size]byte {
+	t.Helper()
+	f, err := os.Open(loopDev) // #nosec G304 -- the test's own loop device
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		t.Fatalf("hashing %s: %v", loopDev, err)
+	}
+	return [sha256.Size]byte(h.Sum(nil))
 }
 
 // cutPower drops the mappings names, lowest first, and the filesystem on dir
@@ -725,46 +933,102 @@ func TestOnlineReencryptCrashFinishedByCryptsetup(t *testing.T) {
 	verifyAfterCrash(t, loopDev, before)
 }
 
+// crashCryptsetupAttempts bounds how many volumes a case may use up before
+// cryptsetup is stopped in the state the case needs.
+const crashCryptsetupAttempts = 5
+
+// crashCryptsetup kills cryptsetup's rotation of a mounted volume under load
+// in the state stop describes and cuts the power. It returns the volume and
+// the files synced before the rotation.
+func crashCryptsetup(t *testing.T, base, resilience, hotzone string, stop rotationStop) (string, map[string][sha256.Size]byte) {
+	t.Helper()
+	for attempt := range crashCryptsetupAttempts {
+		loopDev, name, dir := newOnlineVolumeBy(t, fmt.Sprintf("%s-%d", base, attempt), activateCryptsetup)
+		w := startFileWriter(t, dir, "f")
+		w.waitFor(t, writerFiles)
+		before := w.finish(t)
+
+		load := startFileWriter(t, dir, "load-f")
+		load.waitFor(t, 1)
+		// cryptsetup stacks these under name for the time of its run.
+		helpers := []string{name + "-hotzone-forward", name + "-overlay"}
+		stack := append(slices.Clone(helpers), name)
+		t.Cleanup(func() { cutPower(t, dir, load, stack...) })
+		killed := killCryptsetupRotation(t, loopDev, name, resilience, hotzone, stop, helpers)
+		cutPower(t, dir, load, stack...)
+		if killed {
+			return loopDev, before
+		}
+	}
+	t.Fatalf("cryptsetup was not stopped in the wanted state in %d runs", crashCryptsetupAttempts)
+	return "", nil
+}
+
+// resumeHere finishes the rotation recorded on loopDev with this library.
+func resumeHere(t *testing.T, loopDev string) error {
+	t.Helper()
+	v, err := luks2.Open(context.Background(), loopDev)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = v.Close() }()
+	pass, err := enclave.NewMemoryCopy([]byte(canonicalPassphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pass.Destroy() }()
+	nk, err := v.ResumeReencrypt(context.Background(), pass, luks2.ReencryptParams{})
+	if err != nil {
+		return err
+	}
+	nk.Destroy()
+	return nil
+}
+
 // TestOnlineReencryptCryptsetupCrashFinishedHere: cryptsetup's rotation of a
 // mounted volume under load is killed and the power cut; this library
-// finishes it, and every file synced before the rotation is intact.
+// finishes it, and every file synced before the rotation is intact. The one
+// run it does not finish is a checksum run that stopped with its hot zone
+// written in part: that is refused with nothing changed, and cryptsetup
+// finishes it. Each case steers the kill into the state it is about.
 func TestOnlineReencryptCryptsetupCrashFinishedHere(t *testing.T) {
 	requireRoot(t)
 	requireCryptsetupDeclared(t)
-	for _, resilience := range []string{luks2.ReencryptResilienceChecksum, luks2.ReencryptResilienceJournal} {
-		t.Run(resilience, func(t *testing.T) {
-			loopDev, name, dir := newOnlineVolumeBy(t, "cross-cs-"+resilience, activateCryptsetup)
-			w := startFileWriter(t, dir, "f")
-			w.waitFor(t, writerFiles)
-			before := w.finish(t)
-
-			load := startFileWriter(t, dir, "load-f")
-			load.waitFor(t, 1)
-			// cryptsetup stacks these under name for the time of its run.
-			helpers := []string{name + "-hotzone-forward", name + "-overlay"}
-			stack := append(slices.Clone(helpers), name)
-			t.Cleanup(func() { cutPower(t, dir, load, stack...) })
-			killCryptsetupRotation(t, loopDev, name, resilience, helpers)
-			cutPower(t, dir, load, stack...)
-
-			v, err := luks2.Open(context.Background(), loopDev)
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			defer func() { _ = v.Close() }()
-			pass, err := enclave.NewMemoryCopy([]byte(canonicalPassphrase))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = pass.Destroy() }()
-			nk, err := v.ResumeReencrypt(context.Background(), pass, luks2.ReencryptParams{})
-			if err != nil {
-				t.Fatalf("ResumeReencrypt of cryptsetup's run: %v", err)
-			}
-			nk.Destroy()
-			_ = v.Close()
-			requireRotated(t, loopDev, "this library")
-			verifyAfterCrash(t, loopDev, before)
-		})
+	finishedHere := func(t *testing.T, loopDev string, before map[string][sha256.Size]byte) {
+		t.Helper()
+		if err := resumeHere(t, loopDev); err != nil {
+			t.Fatalf("ResumeReencrypt of cryptsetup's run: %v", err)
+		}
+		requireRotated(t, loopDev, "this library")
+		verifyAfterCrash(t, loopDev, before)
 	}
+	// Small hot zones make a run long enough to be stopped in the middle.
+	t.Run("checksum", func(t *testing.T) {
+		loopDev, before := crashCryptsetup(t, "cross-cs-checksum", luks2.ReencryptResilienceChecksum, "64k",
+			rotationStop{near: rotationBetweenZones, at: rotationBetweenZones})
+		finishedHere(t, loopDev, before)
+	})
+	t.Run("journal", func(t *testing.T) {
+		loopDev, before := crashCryptsetup(t, "cross-cs-journal", luks2.ReencryptResilienceJournal, "64k",
+			rotationStop{near: rotationMidRun, at: rotationMidRun})
+		finishedHere(t, loopDev, before)
+	})
+	t.Run("checksum-torn-zone", func(t *testing.T) {
+		// A zone this size takes longer to encrypt than its header takes to
+		// read, so a stop finds it recorded and not yet written.
+		loopDev, before := crashCryptsetup(t, "cross-cs-torn", luks2.ReencryptResilienceChecksum, "4M",
+			rotationStop{near: rotationInZone, at: hotZoneStillOld})
+		tearHotZone(t, loopDev)
+
+		sum := deviceSum(t, loopDev)
+		if err := resumeHere(t, loopDev); !errors.Is(err, luks2.ErrUnsupported) {
+			t.Fatalf("ResumeReencrypt of a run stopped inside its hot zone: %v, want ErrUnsupported", err)
+		}
+		if deviceSum(t, loopDev) != sum {
+			t.Fatal("the refused resume changed the volume")
+		}
+		cryptsetupRun(t, canonicalPassphrase, "reencrypt", "--resume-only", "--batch-mode", loopDev)
+		requireRotated(t, loopDev, "cryptsetup")
+		verifyAfterCrash(t, loopDev, before)
+	})
 }
