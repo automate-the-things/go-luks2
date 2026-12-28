@@ -318,7 +318,7 @@ func TestAddKeyReusesTheAreaOfARemovedKeyslot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unreadable area offset: %v", err)
 	}
-	neighbour := readAreaBytes(t, device, last, size)
+	neighbor := readAreaBytes(t, device, last, size)
 
 	if err := killKeyslotForTest(device, 1); err != nil {
 		t.Fatalf("remove keyslot 1: %v", err)
@@ -335,7 +335,7 @@ func TestAddKeyReusesTheAreaOfARemovedKeyslot(t *testing.T) {
 	if got := metadata.Keyslots[strconv.Itoa(slot)].Area.Offset; got != freed {
 		t.Fatalf("the new area is at %s, want the freed one at %s", got, freed)
 	}
-	if !bytes.Equal(neighbour, readAreaBytes(t, device, last, size)) {
+	if !bytes.Equal(neighbor, readAreaBytes(t, device, last, size)) {
 		t.Fatal("the add changed another keyslot's key material")
 	}
 	for _, p := range [][]byte{first, pass(2), pass(3)} {
