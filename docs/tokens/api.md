@@ -44,9 +44,11 @@ _, err := v.Enroll(ctx, key, provider, luks2.KeyslotParams{})
 ```
 
 `keyprovider.WithDevice` names the authenticator and is required. A helper
-that does not start or exits non-zero gives a `*keyprovider.HelperError`, whose
-`Stderr` carries the helper's own message (wrong PIN, no touch, no such
-device). The full surface is in
+that cannot be started or exits non-zero gives a `*keyprovider.HelperError`,
+whose `Stderr` carries the helper's own message (wrong PIN, no touch, no such
+device). A helper that is missing or fails the trusted-executable checks is
+never run: that error matches `ErrHelperFailed` but is not a `*HelperError`.
+The full surface is in
 [engineering.md](engineering.md#exported-surface).
 
 No request/response schema, status code mapping or `scp` permission applies.
