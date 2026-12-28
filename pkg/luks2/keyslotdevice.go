@@ -64,8 +64,7 @@ func requireLockableDevice(f *os.File, path string) error {
 	if err != nil {
 		return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "stat the locked descriptor " + path, Err: err}
 	}
-	mode := info.Mode()
-	if !mode.IsRegular() && mode&os.ModeDevice == 0 {
+	if !isFileOrDevice(info.Mode()) {
 		return &errs.Error{Kind: ErrInvalidArgument, Detail: path + " is neither a regular file nor a block device"}
 	}
 	return nil

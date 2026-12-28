@@ -10,14 +10,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-luks2/internal/clock"
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
-	"github.com/jeremyhahn/go-luks2/internal/integrity"
 	"github.com/jeremyhahn/go-luks2/internal/kdf"
 )
 
@@ -60,8 +58,7 @@ func validateDevicePath(device string) error {
 	}
 
 	// Must be a regular file or block device
-	mode := info.Mode()
-	if !mode.IsRegular() && (mode&os.ModeDevice == 0) {
+	if !isFileOrDevice(info.Mode()) {
 		return &errs.Error{Kind: ErrInvalidArgument, Detail: "device path is neither a regular file nor a block device"}
 	}
 
@@ -130,57 +127,26 @@ func validateArgon2CreateCost(opts formatOptionsForTest) error {
 	return nil
 }
 
-// validateFormatOptionsForTest validates all format options
-func validateFormatOptionsForTest(opts formatOptionsForTest) error {
-	// Validate device path
-	if err := validateDevicePath(opts.Device); err != nil {
-		return err
-	}
+// isFileOrDevice reports whether mode is one a container can live on: a regular file or a device node.
+func isFileOrDevice(mode os.FileMode) bool {
+	return mode.IsRegular() || mode&os.ModeDevice != 0
+}
 
-	// Validate passphrase
-	if err := validatePassphraseBytes(opts.Passphrase); err != nil {
-		return err
+// validateKeySize accepts the volume key sizes of a plain segment, in bits: zero (the default), minKeySize or maxKeySize.
+func validateKeySize(bits int) error {
+	if bits != 0 && bits != minKeySize && bits != maxKeySize {
+		return &errs.Error{Kind: ErrInvalidArgument,
+			Detail: fmt.Sprintf("KeySize %d (must be %d or %d bits)", bits, minKeySize, maxKeySize)}
 	}
+	return nil
+}
 
-	// Validate key size
-	if opts.Integrity != "" {
-		// An authenticated segment's key is the cipher key followed by the
-		// integrity key: one of the combined sizes integrity admits.
-		if opts.KeySize%8 != 0 || !slices.Contains(integrity.VolumeKeySizes(), opts.KeySize/8) {
-			return ErrInvalidArgument
-		}
-	} else if opts.KeySize != 0 && opts.KeySize != 256 && opts.KeySize != 512 {
-		return ErrInvalidArgument
+// validateSectorSize accepts the sector sizes Format writes, in bytes: zero (the default), minSectorSize or maxSectorSize.
+func validateSectorSize(size int) error {
+	if size != 0 && size != minSectorSize && size != maxSectorSize {
+		return &errs.Error{Kind: ErrInvalidArgument,
+			Detail: fmt.Sprintf("SectorSize %d (must be %d or %d bytes)", size, minSectorSize, maxSectorSize)}
 	}
-
-	// Validate sector size
-	if opts.SectorSize != 0 && opts.SectorSize != 512 && opts.SectorSize != 4096 {
-		return ErrInvalidArgument
-	}
-
-	if err := validateMetadataSize(opts.MetadataSize); err != nil {
-		return err
-	}
-
-	// Cipher, mode and key size as a combination, and the two labels.
-	if err := validateFormatChoices(opts); err != nil {
-		return err
-	}
-
-	// Validate Argon2 parameters if specified
-	if err := validateArgon2CreateCost(opts); err != nil {
-		return err
-	}
-
-	// Check for integer overflow in size calculations
-	if opts.KeySize > 0 {
-		keyBytes := opts.KeySize / 8
-		afSize := keyBytes * header.AFStripes
-		if afSize/header.AFStripes != keyBytes {
-			return ErrInvalidArgument
-		}
-	}
-
 	return nil
 }
 
@@ -220,25 +186,7 @@ type deviceLock struct {
 // which is the failure this replaces.
 const DefaultLockWait = device.DefaultLockWait
 
-// The backoff a device lock wait uses, as internal/device.Lock does it.
-// Tests assert the acquisition's timing against these.
-const (
-	lockBackoffMin = device.LockBackoffMin
-	lockBackoffMax = device.LockBackoffMax
-)
-
-// acquireDeviceLock acquires an exclusive lock on a device, waiting up to DefaultLockWait.
-func acquireDeviceLock(path string) (*deviceLock, error) {
-	return acquireDeviceLockTimeout(path, DefaultLockWait)
-}
-
-// acquireDeviceLockTimeout is acquireDeviceLock with an explicit budget, polling with backoff; zero or less tries once.
-func acquireDeviceLockTimeout(path string, wait time.Duration) (*deviceLock, error) {
-	ctx := context.Background()
-	return acquireFileLock(ctx, path, wait, clock.System{}, defaultVolumeSys())
-}
-
-// acquireFileLock is acquireDeviceLockTimeout on the given clock and sys.
+// acquireFileLock acquires an exclusive lock on a device, polling with backoff for up to wait on the given clock; a wait of zero or less tries once.
 func acquireFileLock(ctx context.Context, path string, wait time.Duration, clk clock.Clock, sys volumeSys) (*deviceLock, error) {
 	pinned, err := device.OpenPinned(ctx, "lock the device", path, os.O_RDWR, sys.openFile)
 	if err != nil {

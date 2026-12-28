@@ -67,7 +67,7 @@ func writeHeaderTo(f *os.File, hdr *header.BinaryHeader, metadata *header.Metada
 
 // readHeaderForTest reads and validates the primary header; JSON-null keyslots and tokens are removed and reported in DroppedNullEntries.
 func readHeaderForTest(device string) (*header.BinaryHeader, *header.Metadata, error) {
-	return readHeaderCopy(device, header.PrimaryHeaderOffset)
+	return readHeaderCopyWithSys(device, header.PrimaryHeaderOffset, defaultVolumeSys())
 }
 
 // restorePrimaryHeaderCore rewrites the primary from the fully validated secondary read through f, refusing an intact, newer primary unless force; sequence id goes one above both.
@@ -107,14 +107,8 @@ func restorePrimaryHeaderCore(f *os.File, path string, force bool, sync func(*os
 	return header.WriteEncodedHeader(f, hdr, jsonData, area, sync)
 }
 
-// readHeaderCopy reads and validates one header copy at a known offset.
-func readHeaderCopy(device string, offset int64) (*header.BinaryHeader, *header.Metadata, error) {
-	return readHeaderCopyWithSys(device, offset, defaultVolumeSys())
-}
-
-// readHeaderCopyWithSys is readHeaderCopy, parameterized by sys so this
-// package's tests can inject a seam the unparameterized helper has no room
-// for.
+// readHeaderCopyWithSys reads and validates one header copy at a known offset,
+// opening the device through sys.
 func readHeaderCopyWithSys(device string, offset int64, sys volumeSys) (*header.BinaryHeader, *header.Metadata, error) {
 	if err := validateDevicePath(device); err != nil {
 		return nil, nil, err
