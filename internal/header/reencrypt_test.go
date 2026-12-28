@@ -948,6 +948,73 @@ func TestReencryptWithResilienceKeepsUnknownMembers(t *testing.T) {
 	}
 }
 
+// TestReencryptCopyKeepsUnknownMemberBytes: the copy a checkpoint is built
+// from writes a carried member as it was read, <, > and & included, and
+// shares no memory with its source.
+func TestReencryptCopyKeepsUnknownMemberBytes(t *testing.T) {
+	const member = `"x<y>":{"s":"a<b>c&d","e":"\u003c","n":1.50e0}`
+	const doc = `{"keyslots":{},"tokens":{},"segments":{"0":{"type":"linear","offset":"0","size":"512",` + member + `}},` +
+		`"digests":{"0":{"type":"pbkdf2","keyslots":[],"segments":[],"hash":"sha256","iterations":1000,"salt":"","digest":"",` + member + `}},` +
+		`"config":{"json_size":"12288","keyslots_size":"0",` + member + `},` + member + `}`
+	m := &Metadata{}
+	if err := json.Unmarshal([]byte(doc), m); err != nil {
+		t.Fatal(err)
+	}
+	m.DroppedNullEntries = []DroppedEntry{{Kind: "token", ID: "3"}}
+	want := encodeReencryptFixture(t, m)
+	if n := bytes.Count(want, []byte(member)); n != 4 {
+		t.Fatalf("the source carries %d of 4 members\n%s", n, want)
+	}
+
+	out, err := cloneReencryptMetadata(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := encodeReencryptFixture(t, out); !bytes.Equal(got, want) {
+		t.Errorf("the copy encodes as\n%s\nwant\n%s", got, want)
+	}
+	digest, err := cloneDigest(m.Digests["0"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := MarshalCanonicalJSON(digest); err != nil || !bytes.Contains(got, []byte(member)) {
+		t.Errorf("the digest copy encodes as %s, %v; want it to contain %s", got, err, member)
+	}
+
+	for _, unknown := range []unknownFields{
+		out.unknown, out.Config.unknown, out.Segments["0"].unknown, out.Digests["0"].unknown, digest.unknown,
+	} {
+		for _, raw := range unknown {
+			for i := range raw {
+				raw[i] = 'X'
+			}
+		}
+	}
+	out.DroppedNullEntries[0].ID = "9"
+	if got := encodeReencryptFixture(t, m); !bytes.Equal(got, want) {
+		t.Errorf("writing to the copy changed the source\n%s", got)
+	}
+	if got := m.DroppedNullEntries[0].ID; got != "3" {
+		t.Errorf("writing to the copy changed the source's dropped entry to %q", got)
+	}
+}
+
+// TestSegmentFlagEditsKeepOtherFlagBytes: adding or removing a flag writes
+// the other flags without escaping them.
+func TestSegmentFlagEditsKeepOtherFlagBytes(t *testing.T) {
+	seg := &Segment{unknown: unknownFields{"flags": json.RawMessage(`["a<b>c&d"]`)}}
+	if err := addSegmentFlag(seg, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(seg.unknown["flags"]), `["a<b>c&d","x"]`; got != want {
+		t.Errorf("after the add: flags = %s, want %s", got, want)
+	}
+	removeSegmentFlag(seg, "x")
+	if got, want := string(seg.unknown["flags"]), `["a<b>c&d"]`; got != want {
+		t.Errorf("after the removal: flags = %s, want %s", got, want)
+	}
+}
+
 func TestReencryptWithResilienceRefusals(t *testing.T) {
 	m := parseReencryptFixture(t, reencryptChecksumForward)
 	s := reencryptStateOf(t, m)

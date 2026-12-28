@@ -661,9 +661,10 @@ func ReencryptCheckpoint(m *Metadata, s *ReencryptState, offset, length, dataSiz
 }
 
 // cloneReencryptMetadata deep-copies m through its JSON form, which keeps
-// every unmodeled member.
+// every unmodeled member. The form is the on-disk one: json.Marshal would
+// escape <, > and & inside those members.
 func cloneReencryptMetadata(m *Metadata) (*Metadata, error) {
-	raw, err := json.Marshal(m)
+	raw, err := MarshalCanonicalJSON(m)
 	if err != nil {
 		return nil, headerStructureError("copy metadata: %v", err)
 	}
@@ -671,7 +672,7 @@ func cloneReencryptMetadata(m *Metadata) (*Metadata, error) {
 	if err := json.Unmarshal(raw, out); err != nil {
 		return nil, headerStructureError("copy metadata: %v", err)
 	}
-	out.DroppedNullEntries = m.DroppedNullEntries
+	out.DroppedNullEntries = slices.Clone(m.DroppedNullEntries)
 	return out, nil
 }
 
@@ -915,7 +916,7 @@ func jsonString(s string) json.RawMessage {
 }
 
 func cloneDigest(d *Digest) (*Digest, error) {
-	raw, err := json.Marshal(d)
+	raw, err := MarshalCanonicalJSON(d)
 	if err != nil {
 		return nil, reencryptArgError("copy digest: %v", err)
 	}
@@ -1280,7 +1281,7 @@ func addSegmentFlag(seg *Segment, flag string) error {
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(append(flags, flag))
+	raw, err := MarshalCanonicalJSON(append(flags, flag))
 	if err != nil {
 		return headerStructureError("segment flags: %v", err)
 	}
@@ -1584,7 +1585,7 @@ func removeSegmentFlag(seg *Segment, flag string) {
 		delete(seg.unknown, "flags")
 		return
 	}
-	raw, err := json.Marshal(flags)
+	raw, err := MarshalCanonicalJSON(flags)
 	if err == nil {
 		seg.unknown["flags"] = raw
 	}
