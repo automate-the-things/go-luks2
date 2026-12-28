@@ -122,7 +122,8 @@ func isluksCommand() *command {
 		name:     "isluks",
 		synopsis: "Exit 0 if the device holds a LUKS container",
 		usage: "Usage: luks2 isluks [--luks2] [-v|--verbose] <device>\n\n" +
-			"Exit 0 if the device holds a LUKS header, 1 if it does not.\n" +
+			"Exit 0 if the device holds a LUKS header, 1 if it does not or if the\n" +
+			"device cannot be read. A LUKS2 header with no valid copy counts as a no.\n" +
 			"--luks2 narrows the question to LUKS2 specifically.\n" +
 			"-v, --verbose prints the reason for a no on stderr.\n",
 		run: runIsLUKS,

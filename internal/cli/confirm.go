@@ -31,7 +31,8 @@ func absPath(command, arg string) (string, error) {
 
 // confirmDestructive asks the operator to type YES before a destructive
 // operation proceeds, unless batch is true (--batch-mode or --yes).
-// Anything but the literal answer YES is refused.
+// Anything but the literal answer YES is refused with a *ConfirmationError,
+// and so is a read that fails or finds no answer.
 func confirmDestructive(e *env, prompt string, batch bool) error {
 	if batch {
 		return nil
@@ -50,7 +51,9 @@ func confirmDestructive(e *env, prompt string, batch bool) error {
 }
 
 // readConfirmation reads one line, with no secrecy requirement: neither a
-// confirmation answer nor a volume label is a credential.
+// confirmation answer nor a volume label is a credential. End of input ends
+// the line too, but with nothing read it is io.ErrUnexpectedEOF. A line over
+// maxConfirmationLine bytes is returned cut short, without an error.
 func readConfirmation(r io.Reader) (string, error) {
 	var (
 		line []byte

@@ -2,11 +2,11 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// Package cli is the luks2 command-line tool, built on
-// pkg/luks2's Volume API, pkg/dmcrypt, pkg/loop, pkg/filesystem
-// and pkg/wipe only -- never on the old free-function
-// pkg/luks2 API cmd/luks2 used before this package existed. cmd/luks2 is
-// now just main.go: signal context in, Run, os.Exit.
+// Package cli is the luks2 command-line tool. Every volume, mapping, loop,
+// filesystem and wipe operation goes through the public packages pkg/luks2,
+// pkg/dmcrypt, pkg/loop, pkg/filesystem and pkg/wipe; the internal packages
+// it imports supply locked memory, the error type and the keyslot cipher
+// names. cmd/luks2 is just main.go: signal context in, Run, os.Exit.
 package cli
 
 import (
@@ -101,7 +101,9 @@ COMMANDS:
     version                      Show version information
 
 NON-INTERACTIVE USE:
-    Commands that read a passphrase accept --key-file:
+    Commands that read a passphrase accept --key-file (recovery verify takes
+    --recovery-file instead). A key file's trailing newline is part of the
+    passphrase; a piped line's is not:
 
     printf %s 'my passphrase' > /etc/luks/backup.key
     luks2 open --key-file /etc/luks/backup.key /dev/sdb1 backup
@@ -209,9 +211,9 @@ func registry() map[string]*command {
 
 // RegisteredVerbs returns every verb this package's dispatch table answers
 // to -- "<verb>" for a bare command, "<verb> <sub>" for each entry of a
-// command group -- for test/integration/cli/commands's enumerating parity
-// check: the table there must have a CommandDefinition for
-// every name this returns, or the check fails. This is the minimum this
+// command group, in no particular order -- for test/integration/cli's
+// enumerating parity check: the table in test/integration/cli/commands must
+// have a CommandDefinition for every name this returns, or the check fails. This is the minimum this
 // package exports toward that: the registry's keys, nothing of the
 // unexported command type itself.
 func RegisteredVerbs() []string {

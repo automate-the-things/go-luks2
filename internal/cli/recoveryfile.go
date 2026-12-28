@@ -104,7 +104,7 @@ func showRecoveryKey(e *env, rk *luks2.RecoveryKey) error {
 }
 
 // recoveryFileMeta is the context recorded in a --output file's comment
-// lines, alongside the key itself.
+// lines, alongside the key itself. With an empty UUID none of it is written.
 type recoveryFileMeta struct {
 	UUID    string
 	Keyslot int
