@@ -70,10 +70,7 @@ func keyslotsCommand() *command {
 }
 
 func runKeyslots(ctx context.Context, e *env, args []string) error {
-	if len(args) < 1 {
-		return &UsageError{Command: "keyslots", Detail: "want <device>"}
-	}
-	device, err := absPath("keyslots", args[0])
+	device, err := deviceArg("keyslots", args)
 	if err != nil {
 		return err
 	}

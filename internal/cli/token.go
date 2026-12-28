@@ -54,10 +54,7 @@ func tokenCommand() *command {
 }
 
 func runTokenList(ctx context.Context, e *env, args []string) error {
-	if len(args) < 1 {
-		return &UsageError{Command: "token list", Detail: "want <device>"}
-	}
-	device, err := absPath("token list", args[0])
+	device, err := deviceArg("token list", args)
 	if err != nil {
 		return err
 	}
@@ -240,10 +237,7 @@ func runTokenRemove(ctx context.Context, e *env, args []string) error {
 }
 
 func runTokenFree(ctx context.Context, e *env, args []string) error {
-	if len(args) < 1 {
-		return &UsageError{Command: "token free", Detail: "want <device>"}
-	}
-	device, err := absPath("token free", args[0])
+	device, err := deviceArg("token free", args)
 	if err != nil {
 		return err
 	}
@@ -302,10 +296,7 @@ func runTokenExists(ctx context.Context, e *env, args []string) error {
 }
 
 func runTokenCount(ctx context.Context, e *env, args []string) error {
-	if len(args) < 1 {
-		return &UsageError{Command: "token count", Detail: "want <device>"}
-	}
-	device, err := absPath("token count", args[0])
+	device, err := deviceArg("token count", args)
 	if err != nil {
 		return err
 	}

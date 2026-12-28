@@ -58,6 +58,19 @@ func TestRunMountExplicitType(t *testing.T) {
 	}
 }
 
+// A type option with no value is named as it was typed.
+func TestMountTypeWithoutAValueNamesTheOptionTyped(t *testing.T) {
+	for _, option := range []string{"-t", "--type"} {
+		e, _, _, _, stderr := newTestEnv(&bytes.Buffer{})
+		if code := dispatch(context.Background(), e, []string{"luks2", "mount", option}); code != 1 {
+			t.Errorf("mount %s: exit status = %d, want 1", option, code)
+		}
+		if want := "usage: mount: " + option + " requires a value"; !strings.Contains(stderr.String(), want) {
+			t.Errorf("mount %s: stderr = %q, want %q", option, stderr.String(), want)
+		}
+	}
+}
+
 // TestRunMountDefaultsToNosuidNodev is S3: a filesystem on an encrypted volume
 // is untrusted content, so setuid files and device nodes on it are inert
 // unless the operator opts in.

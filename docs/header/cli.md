@@ -22,7 +22,8 @@ Layout: [architecture.md](architecture.md#layout). The verbs are in
 | `isluks` | `--luks2` | bool | false | Answer yes only for a valid LUKS2 header |
 | `isluks` | `-v`, `--verbose` | bool | false | Print the reason for a no on stderr |
 
-`header show` and `header secondary` take no flags.
+`header show` and `header secondary` take no flags. An option given in place of
+`<device>` is a usage error (exit 1).
 
 ## show and secondary
 

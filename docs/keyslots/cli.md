@@ -41,7 +41,8 @@ is the size of the volume key in bytes, not the size `--keyslot-key-size` sets. 
 tries only slots bound to the data segment: `prefer` slots first, then `normal`
 ones, each in that order, and never an `ignore` slot, as `cryptsetup open`
 without `--key-slot` does. A header with no keyslots prints `<device> has NO keyslots. Nothing can open
-this volume.` on stderr and exits 1.
+this volume.` on stderr and exits 1. An option given in place of `<device>` is a
+usage error (exit 1).
 
 ## testkey
 
