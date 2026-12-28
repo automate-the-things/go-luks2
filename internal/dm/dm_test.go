@@ -564,3 +564,85 @@ func TestControlIoctlRefusesAShortRequest(t *testing.T) {
 		t.Fatalf("controlIoctl with a short buffer = %v, want ErrInvalidArgument", err)
 	}
 }
+
+func TestDevRequestAddressesTheDeviceByNumberAlone(t *testing.T) {
+	const devNo = 0xfd03
+	targets := []CryptTarget{
+		{Start: 0, Length: 4096, BackendDevice: "8:16", BackendOffset: 16 << 20, Cipher: "aes-xts-plain64",
+			KeyID: ":64:logon:cryptsetup:u-new", IVOffset: 0, SectorSize: 4096, Flags: []string{"allow_discards"}},
+		{Start: 4096, Length: 8192, BackendDevice: "8:16", BackendOffset: 16<<20 + 4096, Cipher: "aes-xts-plain64",
+			KeyID: ":64:logon:cryptsetup:u-old", IVOffset: 8, SectorSize: 512},
+	}
+	buf, err := devRequest(devNo, 0, 0, targets)
+	if err != nil {
+		t.Fatalf("devRequest = %v", err)
+	}
+	var req unix.DmIoctl
+	if err := binary.Read(bytes.NewReader(buf), binary.NativeEndian, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Dev != devNo || req.Name != [128]byte{} || req.Uuid != [129]byte{} {
+		t.Fatalf("request dev %#x name %q uuid %q, want dev %#x and no name or UUID", req.Dev, req.Name[:8], req.Uuid[:8], uint64(devNo))
+	}
+	if req.Target_count != 2 || int(req.Data_size) != len(buf) || req.Data_start != unix.SizeofDmIoctl {
+		t.Fatalf("request counts %d targets in %d bytes (start %d), buffer %d", req.Target_count, req.Data_size, req.Data_start, len(buf))
+	}
+	want := []string{
+		"aes-xts-plain64 :64:logon:cryptsetup:u-new 0 8:16 32768 2 allow_discards sector_size:4096",
+		"aes-xts-plain64 :64:logon:cryptsetup:u-old 8 8:16 32776 0",
+	}
+	off := unix.SizeofDmIoctl
+	for i, w := range want {
+		var spec unix.DmTargetSpec
+		if err := binary.Read(bytes.NewReader(buf[off:]), binary.NativeEndian, &spec); err != nil {
+			t.Fatal(err)
+		}
+		params := buf[off+unix.SizeofDmTargetSpec : off+int(spec.Next)]
+		got := string(params[:bytes.IndexByte(params, 0)])
+		typ := string(spec.Target_type[:bytes.IndexByte(spec.Target_type[:], 0)])
+		if typ != "crypt" || got != w || spec.Sector_start != targets[i].Start/512 || spec.Length != targets[i].Length/512 || spec.Next%8 != 0 {
+			t.Fatalf("target %d = %s %q at %d+%d next %d, want crypt %q", i, typ, got, spec.Sector_start, spec.Length, spec.Next, w)
+		}
+		off += int(spec.Next)
+	}
+	if off != len(buf) {
+		t.Fatalf("targets end at %d, buffer is %d bytes", off, len(buf))
+	}
+
+	resume, err := devRequest(devNo, 0, udevPrimarySource, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := binary.Read(bytes.NewReader(resume), binary.NativeEndian, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Dev != devNo || req.Event_nr != udevPrimarySource || req.Target_count != 0 || len(resume) != unix.SizeofDmIoctl {
+		t.Fatalf("resume request dev %#x event %#x targets %d len %d", req.Dev, req.Event_nr, req.Target_count, len(resume))
+	}
+}
+
+func TestDevRequestRefusesKeyBytesAndANumberlessDevice(t *testing.T) {
+	good := CryptTarget{Length: 512, BackendDevice: "8:16", Cipher: "aes-xts-plain64", KeyID: ":64:logon:k"}
+	if _, err := devRequest(0, 0, 0, nil); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("devRequest without a device number = %v, want ErrInvalidArgument", err)
+	}
+	bad := good
+	bad.KeyID = "00112233445566778899aabbccddeeff"
+	if _, err := devRequest(1, 0, 0, []CryptTarget{bad}); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("devRequest with a hex key = %v, want ErrInvalidArgument", err)
+	}
+	bad = good
+	bad.Length = 100
+	if _, err := devRequest(1, 0, 0, []CryptTarget{bad}); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("devRequest with a partial sector = %v, want ErrInvalidArgument", err)
+	}
+	if err := LoadCryptTable(1); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("LoadCryptTable with no target = %v, want ErrInvalidArgument", err)
+	}
+	if err := SuspendDevice(0); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("SuspendDevice(0) = %v, want ErrInvalidArgument", err)
+	}
+	if err := ResumeDevice(0); !errors.Is(err, errs.ErrInvalidArgument) {
+		t.Fatalf("ResumeDevice(0) = %v, want ErrInvalidArgument", err)
+	}
+}

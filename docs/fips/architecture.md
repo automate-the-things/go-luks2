@@ -33,8 +33,8 @@ could be chosen or run:
 
 The data cipher of a rotation has its own check, not a `RequireKDF` call:
 `reencryptFIPSCipher` (`pkg/luks2/reencrypt_v2.go`) accepts only
-`aes-xts-plain64` in FIPS mode. `Volume.Reencrypt` calls it before it writes
-anything, and the refusal matches both `ErrFIPSNotApproved` and
+`aes-xts-plain64` in FIPS mode. `Volume.Reencrypt` and `Volume.ResumeReencrypt`
+call it before they write anything, and the refusal matches both `ErrFIPSNotApproved` and
 `ErrUnsupported`.
 
 `RequireKDF` refuses the names `argon2i` and `argon2id`, compared without case

@@ -16,6 +16,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 	"github.com/jeremyhahn/go-luks2/internal/volkey"
 )
@@ -218,12 +219,27 @@ func (v *Volume) UnlockWithVolumeKey(ctx context.Context, vk enclave.ByteAccess)
 // ErrWrongKey, as is a key unlocked from a different volume. Beyond that
 // check, key is consulted only for its size.
 func (v *Volume) Target(ctx context.Context, key *Key) (*Target, error) {
+	if install := reencryptlive.InstallFrom[Target](ctx); install != nil {
+		var got *Target
+		err := v.withTarget(ctx, key, func(headerUUID string, t *Target) error {
+			got = t
+			return install(headerUUID, t)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return got, nil
+	}
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	if err := v.checkOpen("Volume.Target"); err != nil {
 		return nil, err
 	}
+	return v.target(ctx, key)
+}
 
+// target is Target's body; the caller holds mu.
+func (v *Volume) target(ctx context.Context, key *Key) (*Target, error) {
 	const op = "Volume.Target"
 	locked, segmentID, metadata, err := v.unlockHeader(ctx, op)
 	if err != nil {

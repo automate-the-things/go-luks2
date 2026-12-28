@@ -60,6 +60,9 @@ func reencTestSys() volumeSys {
 		}
 		return enclave.NewMemoryCopy(out[:size])
 	}
+	// A 4Kn test device: checksum runs over every sector size the tests
+	// format. Tests of a device that writes less atomically set their own.
+	sys.atomicWriteUnit = func(*os.File) (uint64, error) { return 4096, nil }
 	return sys
 }
 
@@ -103,13 +106,21 @@ func newReencFixture(t *testing.T, sectorSize int) *reencFixture {
 	if sectorSize <= 0 || sectorSize > 4096 {
 		t.Fatalf("sector size %d", sectorSize)
 	}
+	zone := 2 * uint64(sectorSize)
+	return newReencFixtureSized(t, sectorSize, uint32(sectorSize), zone, int(zone)*reencTestZones+sectorSize)
+}
+
+// newReencFixtureSized formats a fixture of dataLen data bytes whose
+// checksum block is block bytes and whose hot zone is zone bytes.
+func newReencFixtureSized(t *testing.T, sectorSize int, block uint32, zone uint64, dataLen int) *reencFixture {
+	t.Helper()
+
 	f := &reencFixture{
 		path:        filepath.Join(t.TempDir(), "volume.img"),
 		sectorSize:  sectorSize,
-		sectorBytes: uint32(sectorSize),
-		zone:        2 * uint64(sectorSize),
+		sectorBytes: block,
+		zone:        zone,
 	}
-	dataLen := int(f.zone)*reencTestZones + sectorSize
 	img, err := os.Create(f.path)
 	if err != nil {
 		t.Fatal(err)
@@ -240,6 +251,45 @@ func (f *reencFixture) run(t *testing.T, ctx context.Context, sys volumeSys, old
 	})
 }
 
+// TestReencryptRefusesDataShorterThanASector: a data area that holds no whole
+// encryption sector is refused before a keyslot or a header copy changes, and
+// a header already in such a run is refused as it is.
+func TestReencryptRefusesDataShorterThanASector(t *testing.T) {
+	for _, rest := range []int64{0, 512, 3584} {
+		t.Run(strconv.FormatInt(rest, 10), func(t *testing.T) {
+			f := newReencFixture(t, 4096)
+			size := reencTestPos(t, f.side(t, "0").offset) + rest
+			if err := os.Truncate(f.path, size); err != nil {
+				t.Fatal(err)
+			}
+			pristine := f.raw(t, 0, int(size))
+			if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); !errors.Is(err, ErrInvalidHeader) {
+				t.Errorf("start: %v, want ErrInvalidHeader", err)
+			}
+			if !bytes.Equal(f.raw(t, 0, int(size)), pristine) {
+				t.Error("a refused start wrote the image")
+			}
+		})
+	}
+	t.Run("resume", func(t *testing.T) {
+		f := newReencFixture(t, 4096)
+		if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
+			t.Fatal(err)
+		}
+		size := reencTestPos(t, f.side(t, "0").offset) + 512
+		if err := os.Truncate(f.path, size); err != nil {
+			t.Fatal(err)
+		}
+		before := f.raw(t, 0, int(size))
+		if err := f.run(t, context.Background(), reencTestSys(), f.oldKey, f.newKey); !errors.Is(err, ErrInvalidHeader) {
+			t.Errorf("run: %v, want ErrInvalidHeader", err)
+		}
+		if !bytes.Equal(f.raw(t, 0, int(size)), before) {
+			t.Error("a refused run wrote the image")
+		}
+	})
+}
+
 // checkDone checks the final header and the data under the new key.
 func (f *reencFixture) checkDone(t *testing.T) {
 	t.Helper()
@@ -335,6 +385,7 @@ func TestReencryptCrashResume(t *testing.T) {
 		for name, zone := range zones {
 			for _, op := range ops {
 				t.Run(name+"/"+op, func(t *testing.T) {
+					t.Parallel()
 					f := newReencFixture(t, ss)
 					if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
 						t.Fatalf("start: %v", err)
@@ -500,13 +551,17 @@ func TestReencryptRecoverZoneBoundsTheHotzone(t *testing.T) {
 			header.ReencryptRange{Offset: 1<<20 - block, Length: 2 * block}},
 		{"journal end past the data area", header.ReencryptResilienceJournal, 1 << 20,
 			header.ReencryptRange{Offset: 1<<20 - block, Length: 2 * block}},
+		{"past the journal", header.ReencryptResilienceJournal, 1 << 20,
+			header.ReencryptRange{Offset: 0, Length: areaSize + block}},
+		{"not whole checksum blocks", header.ReencryptResilienceChecksum, 1 << 20,
+			header.ReencryptRange{Offset: 0, Length: block + block/2}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			// No device: a zone that passes the bounds would panic on r.dev.
 			r := &reencryptRunner{block: block, hashSize: hashSize, areaSize: areaSize,
 				dataSize: tc.dataSize, resilience: tc.resilience}
-			if err := r.recoverZone(context.Background(), tc.zone); !errors.Is(err, ErrInvalidHeader) {
+			if err := r.recoverZone(context.Background(), tc.zone, false); !errors.Is(err, ErrInvalidHeader) {
 				t.Fatalf("recoverZone: %v, want ErrInvalidHeader", err)
 			}
 		})

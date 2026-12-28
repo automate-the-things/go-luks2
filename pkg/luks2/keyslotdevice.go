@@ -89,7 +89,39 @@ func (d *keyslotDevice) readHeader() (*header.BinaryHeader, *header.Metadata, er
 		return nil, nil, err
 	}
 	if cur.Stale && !d.leveled {
-		if err := repairHeaderCopies(d, cur); err != nil {
+		if headerInReencryption(cur.Metadata) {
+			// Not repaired here: the reencryption state is not verified yet,
+			// and this caller may refuse the volume. Only the runner, once
+			// reencryptDigestVerify has passed, repairs the other copy
+			// (repairVerifiedReencryptHeader).
+			return cur.Header, cur.Metadata, nil
+		}
+		if err := repairHeaderCopies(d, cur, false); err != nil {
+			return nil, nil, err
+		}
+	}
+	d.leveled = true
+	return cur.Header, cur.Metadata, nil
+}
+
+// headerInReencryption reports whether m carries a reencryption state, or a
+// reencrypt keyslot whose state does not parse.
+func headerInReencryption(m *header.Metadata) bool {
+	_, in, err := m.ReencryptState()
+	return in || err != nil
+}
+
+// repairVerifiedReencryptHeader is readHeader for the reencryption runner
+// after it has verified the recorded state: it repairs a stale copy with the
+// encoder that carries the run's own requirement, and returns the current
+// header as the repair leaves it.
+func (d *keyslotDevice) repairVerifiedReencryptHeader() (*header.BinaryHeader, *header.Metadata, error) {
+	cur, err := readCurrentHeader(d.reader())
+	if err != nil {
+		return nil, nil, err
+	}
+	if cur.Stale && !d.leveled {
+		if err := repairHeaderCopies(d, cur, true); err != nil {
 			return nil, nil, err
 		}
 	}
