@@ -386,11 +386,11 @@ func extract(r io.Reader, dir string) (_ []labstrings.Entry, rerr error) {
 		parent := filepath.FromSlash(path.Dir(name))
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := root.MkdirAll(target, 0o755); err != nil {
+			if err := root.MkdirAll(target, 0o750); err != nil {
 				return nil, err
 			}
 		case tar.TypeReg:
-			if err := root.MkdirAll(parent, 0o755); err != nil {
+			if err := root.MkdirAll(parent, 0o750); err != nil {
 				return nil, err
 			}
 			f, err := root.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o755)|0o600)
@@ -412,7 +412,7 @@ func extract(r io.Reader, dir string) (_ []labstrings.Entry, rerr error) {
 			if err := safeLink(name, hdr.Linkname); err != nil {
 				return nil, err
 			}
-			if err := root.MkdirAll(parent, 0o755); err != nil {
+			if err := root.MkdirAll(parent, 0o750); err != nil {
 				return nil, err
 			}
 			if err := root.Symlink(hdr.Linkname, target); err != nil {

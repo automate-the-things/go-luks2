@@ -133,7 +133,8 @@ func (p KDFParams) validateWith(fipsMode func() fips.Mode, policy keyslotCostPol
 	switch p.Type {
 	case "", KDFArgon2id, KDFArgon2i, KDFPBKDF2:
 	default:
-		return &errs.Error{Kind: ErrUnsupported, Detail: string(p.Type)}
+		return &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
+			"KDF type %q; the supported types are %s, %s and %s", string(p.Type), KDFArgon2id, KDFArgon2i, KDFPBKDF2)}
 	}
 	if p.Iterations < 0 {
 		// Refused whatever the type; zero asks for calibration.
@@ -479,7 +480,7 @@ func createKDF(opts formatOptionsForTest, keySize int, policy keyslotCostPolicy,
 	case kdfTypeArgon2i, kdfTypeArgon2id:
 		return createArgon2KDF(kdfType, opts, saltB64)
 	default:
-		return nil, &errs.Error{Kind: ErrUnsupported, Detail: kdfType + " (supported: pbkdf2, pbkdf2-sha256, pbkdf2-sha384, pbkdf2-sha512, argon2i, argon2id)"}
+		return nil, &errs.Error{Kind: ErrUnsupported, Detail: "KDF type " + strconv.Quote(kdfType) + " (supported: pbkdf2, pbkdf2-sha256, pbkdf2-sha384, pbkdf2-sha512, argon2i, argon2id)"}
 	}
 }
 
@@ -596,7 +597,7 @@ func createArgon2KDF(kdfType string, opts formatOptionsForTest, saltB64 string) 
 
 	// Hold the KDF to header.ValidateKDFCost, so nothing written is refused on read.
 	if err := header.ValidateKDFCost(kdf); err != nil {
-		return nil, &errs.Error{Kind: errs.KindOf(err, errs.ErrInvalidArgument), Detail: "refusing to write an Argon2 keyslot the read path would refuse", Err: err}
+		return nil, wrapSameKind(err, errs.ErrInvalidArgument, "refusing to write an Argon2 keyslot the read path would refuse")
 	}
 	return kdf, nil
 }

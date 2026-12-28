@@ -49,7 +49,7 @@ and the token JSON written match their goldens. The unit test
 `TestEveryPkgExportIsNamedInAFeatureDoc` fails when an exported identifier of
 any package under `pkg/` is named in no feature folder (a folder holding an
 `api.md`) and is not listed in `test/tools/apidump/doc-exceptions.tsv`. Neither checks prose
-against behaviour; that is what each file's `Last verified:` stamp records.
+against behavior; that is what each file's `Last verified:` stamp records.
 The surfaces and the gate are described in
 [public-surface-stability](public-surface-stability/architecture.md).
 
