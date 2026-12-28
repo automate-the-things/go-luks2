@@ -24,25 +24,6 @@ func wipeHeaders(ctx context.Context, f *os.File) error {
 	return f.Sync()
 }
 
-// zeroRange writes size zero bytes at offset, in fixed-size chunks so a size
-// read from a header never chooses an allocation.
-func zeroRange(ctx context.Context, f *os.File, offset, size int64) error {
-	zeros := make([]byte, keyslotWipeChunk)
-	for done := int64(0); done < size; {
-		// ctx is checked per chunk, so a cancellation stops the wipe between
-		// writes.
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n := min(int64(len(zeros)), size-done)
-		if _, err := f.WriteAt(zeros[:n], offset+done); err != nil {
-			return err
-		}
-		done += n
-	}
-	return nil
-}
-
 // wipeRegion is one byte range a header-only wipe zeroes.
 type wipeRegion struct {
 	offset, size int64
@@ -191,21 +172,4 @@ func wipeProbeHeaderCopy(f *os.File, offset int64) (size int64, valid, ok bool) 
 	}
 	valid = header.ValidateHeaderChecksum(&hdr, f, offset, area) == nil
 	return int64(area), valid, true
-}
-
-// keyslotWipeChunk is how much of a keyslot area is zeroed per write.
-const keyslotWipeChunk = 64 * 1024
-
-// writeZeros zeroes size bytes at the file's current position, in fixed-size
-// chunks, so a size read from a header never chooses an allocation.
-func writeZeros(f *os.File, size int64) error {
-	zeros := make([]byte, keyslotWipeChunk)
-	for remaining := size; remaining > 0; {
-		n := min(int64(len(zeros)), remaining)
-		if _, err := f.Write(zeros[:n]); err != nil {
-			return err
-		}
-		remaining -= n
-	}
-	return nil
 }

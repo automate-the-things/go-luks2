@@ -5,10 +5,7 @@
 package luks2
 
 import (
-	"context"
-	"fmt"
 	"io"
-	"os"
 
 	"github.com/jeremyhahn/go-luks2/internal/af"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
@@ -69,43 +66,4 @@ func alignTo(value, alignment int64) int64 {
 // isPowerOf2 checks if a number is a power of 2
 func isPowerOf2(n int) bool {
 	return header.IsPowerOf2(n)
-}
-
-// randomFillChunk is how much random data is generated and written per call in
-// writeRandom. It is keyslotWipeChunk (wipe.go), not a second copy of the same
-// number, so the two fill loops cannot drift apart.
-const randomFillChunk = keyslotWipeChunk
-
-// writeRandom writes size bytes of CSPRNG output at the file's current position in fixed-size chunks, like zeroRange.
-func writeRandom(ctx context.Context, f *os.File, size int64, cryptoRand io.Reader) error {
-	if size <= 0 {
-		return nil
-	}
-
-	// The buffer is not wiped afterwards. What it holds is the fill that was
-	// just written to the device in the clear; it is not key material and
-	// clearing it would protect a copy of something already on disk.
-	buf := make([]byte, randomFillChunk)
-
-	var written int64
-	for remaining := size; remaining > 0; {
-		// Checked per chunk, so a cancellation is observed
-		// between writes rather than only before the first or after the last.
-		if err := ctx.Err(); err != nil {
-			return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: fmt.Sprintf("canceled after writing %d of %d bytes", written, size), Err: err}
-		}
-		n := int64(len(buf))
-		if remaining < n {
-			n = remaining
-		}
-		if _, err := io.ReadFull(cryptoRand, buf[:n]); err != nil {
-			return &errs.Error{Kind: errs.ErrIO, Detail: "failed to generate random fill", Err: err}
-		}
-		if _, err := f.Write(buf[:n]); err != nil {
-			return err
-		}
-		written += n
-		remaining -= n
-	}
-	return nil
 }
