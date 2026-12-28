@@ -369,6 +369,55 @@ func TestWritePassStopsAtTheChunkBoundaryOnCancellation(t *testing.T) {
 	}
 }
 
+// expiredAfter is a context that ends with cause once done is set.
+type expiredAfter struct {
+	context.Context
+	done  *bool
+	cause error
+}
+
+func (c expiredAfter) Err() error {
+	if *c.done {
+		return c.cause
+	}
+	return nil
+}
+
+// checkCanceledText checks an interrupted pass's error, as Sanitize returns
+// it: cause is matched and printed once, next to how far the pass got.
+func checkCanceledText(t *testing.T, err, cause error, progress string) {
+	t.Helper()
+	err = errs.At("wipe", "Sanitize", "/x", err)
+	var e *Error
+	if !errors.Is(err, cause) || !errors.As(err, &e) {
+		t.Fatalf("error = %#v, want a *Error matching %v", err, cause)
+	}
+	if want := "wipe: Sanitize /x: " + cause.Error() + ": " + progress; err.Error() != want {
+		t.Fatalf("error text = %q, want %q", err, want)
+	}
+}
+
+// TestInterruptedWipeNamesItsCauseOnce: a write or verify pass stopped by its
+// context prints the cause once.
+func TestInterruptedWipeNamesItsCauseOnce(t *testing.T) {
+	const size = 2 * chunk
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			s, _ := newPassStream(Zeros)
+			done := false
+			ctx := expiredAfter{context.Background(), &done, cause}
+			stop := func(Progress) { done = true }
+			err := writePass(ctx, &recordingFile{}, "/x", size, s, stop, 1, 1)
+			checkCanceledText(t, err, cause, fmt.Sprintf("%d of %d bytes written", chunk, size))
+
+			done = false
+			path := writeFixture(t, size, 0)
+			err = verifyWrite(ctx, path, path, size, s, stop, 1, baseSys())
+			checkCanceledText(t, err, cause, fmt.Sprintf("%d of %d bytes verified", chunk, size))
+		})
+	}
+}
+
 // busyClaimOpenFile fails every O_EXCL open of a /proc/self/fd entry with
 // EBUSY -- what the kernel answers for a block device that is mounted,
 // mapped or held -- and records whether one was attempted.

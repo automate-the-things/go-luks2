@@ -276,7 +276,8 @@ func writePass(ctx context.Context, f passFile, path string, size int64, stream 
 
 	for off := int64(0); off < size; {
 		if err := ctx.Err(); err != nil {
-			return &errs.Error{Kind: err, Detail: fmt.Sprintf("%d of %d bytes written", off, size), Err: err}
+			// The cause is the kind alone: set as Err too, the text would print it twice.
+			return &errs.Error{Kind: err, Detail: fmt.Sprintf("%d of %d bytes written", off, size)}
 		}
 
 		n := int64(chunk)
