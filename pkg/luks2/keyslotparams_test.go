@@ -413,3 +413,25 @@ func TestResolveKeyslotAreaRefusalText(t *testing.T) {
 		t.Errorf("Detail = %q repeats what the kind says", e.Detail)
 	}
 }
+
+// TestResolveKeyslotAreaFIPSRefusalText: the cause says that the algorithm is
+// not approved, so the detail says only what was refused and what to use.
+func TestResolveKeyslotAreaFIPSRefusalText(t *testing.T) {
+	for _, tc := range []struct {
+		spec string
+		bits int
+		want string
+	}{
+		{"aes-cbc-essiv:sha256", 256, `keyslot cipher "aes-cbc-essiv:sha256"; use an aes-xts keyslot cipher`},
+		{"aes-xts-plain64", 384, "keyslot key size of 384 bits for aes-xts-plain64; use 256 or 512 bits"},
+	} {
+		_, err := resolveKeyslotArea(tc.spec, tc.bits, 64, true)
+		if want := "luks2: not supported: " + tc.want + ": algorithm not approved in FIPS 140-3 mode"; err == nil || err.Error() != want {
+			t.Errorf("got %v, want %q", err, want)
+		}
+		if !errors.Is(err, fips.ErrNotApproved) {
+			t.Errorf("%v is not fips.ErrNotApproved", err)
+		}
+		requireKindOnce(t, err, ErrUnsupported)
+	}
+}

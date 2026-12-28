@@ -105,6 +105,39 @@ func requireKindAndOp(t *testing.T, what string, err error, kind error, op, want
 	}
 }
 
+// TestVolumeMethodErrorsNameTheKindOnce drives every method on a device that
+// holds no LUKS header, where most refusals go through a wrapper that carries
+// the kind of its cause.
+func TestVolumeMethodErrorsNameTheKindOnce(t *testing.T) {
+	v, err := Open(context.Background(), scratchDevice(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = v.Close() }()
+	calls := volumeErrorShapeCalls()
+	delete(calls, "Erase") // needs no header
+	// The scan for a secondary header puts the text of its cause in its
+	// Detail, where the kind is only words.
+	for _, name := range []string{"SecondaryHeader", "RestorePrimaryHeader", "ReplacePrimaryHeader"} {
+		delete(calls, name)
+	}
+	invalidHeader := 0
+	for name, c := range calls {
+		err := c.run(v, context.Background())
+		if err == nil {
+			t.Errorf("%s: no error on a device without a header", name)
+			continue
+		}
+		t.Run(name, func(t *testing.T) { requireKindOnce(t, err, errs.KindOf(err, ErrIO)) })
+		if errors.Is(err, ErrInvalidHeader) {
+			invalidHeader++
+		}
+	}
+	if invalidHeader == 0 {
+		t.Error("no method reported the missing header")
+	}
+}
+
 // TestVolumeMethodErrorsAreClassified checks every Volume method's refusal on a closed, read-only or canceled volume is one classified *errs.Error.
 // errorShapeCall is one row of volumeErrorShapeCalls.
 type errorShapeCall struct {

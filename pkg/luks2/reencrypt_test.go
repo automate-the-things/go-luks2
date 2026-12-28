@@ -690,6 +690,42 @@ func TestReencryptRefusals(t *testing.T) {
 	})
 }
 
+// TestReencryptUnsupportedTextsNameTheKindOnce: the texts do not repeat the
+// "not supported" that the kind puts in front of them.
+func TestReencryptUnsupportedTextsNameTheKindOnce(t *testing.T) {
+	const xts = "aes-xts-plain64"
+	base := header.ReencryptKeyslot{
+		Mode: header.ReencryptModeReencrypt, Direction: header.ReencryptDirectionForward,
+		Resilience: header.ReencryptResilienceChecksum, Hash: "sha256", SectorSize: 512,
+	}
+	if err := checkReencryptSupported(base, xts); err != nil {
+		t.Fatalf("the supported base is refused: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		edit   func(*header.ReencryptKeyslot)
+		cipher string
+		want   string
+	}{
+		{"mode", func(k *header.ReencryptKeyslot) { k.Mode = "encrypt" }, xts, "encrypt mode"},
+		{"direction", func(k *header.ReencryptKeyslot) { k.Direction = "backward" }, xts, "backward reencryption"},
+		{"hash", func(k *header.ReencryptKeyslot) { k.Hash = "md5" }, xts, `hash "md5"`},
+		{"sector size", func(k *header.ReencryptKeyslot) { k.SectorSize = 768 }, xts, "sector size 768"},
+		{"resilience", func(k *header.ReencryptKeyslot) { k.Resilience = header.ReencryptResilienceDatashift }, xts, "datashift resilience"},
+		{"cipher", func(*header.ReencryptKeyslot) {}, "serpent-xts-plain64", `cipher "serpent-xts-plain64"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := base
+			tc.edit(&k)
+			err := checkReencryptSupported(k, tc.cipher)
+			requireKindOnce(t, err, ErrUnsupported)
+			if err != nil && !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%q does not name %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestReencryptStartRefusesShortDevice: a device too short for its data
 // segment is refused before the init header, so the image is unchanged and
 // stays out of reencryption.
