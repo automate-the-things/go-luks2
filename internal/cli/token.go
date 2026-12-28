@@ -319,12 +319,16 @@ func runTokenCount(ctx context.Context, e *env, args []string) error {
 // tokenDeviceAndID parses the <device> <id> pair every single-token
 // subcommand takes.
 func tokenDeviceAndID(command string, args []string) (string, int, error) {
-	if len(args) < 2 {
-		return "", 0, &UsageError{Command: command, Detail: "want <device> <id>"}
+	const want = "want <device> <id>"
+	if len(args) < 1 {
+		return "", 0, &UsageError{Command: command, Detail: want}
 	}
-	device, err := absPath(command, args[0])
+	device, err := deviceArg(command, args)
 	if err != nil {
 		return "", 0, err
+	}
+	if len(args) < 2 {
+		return "", 0, &UsageError{Command: command, Detail: want}
 	}
 	id, err := parseTokenID(command, args[1])
 	if err != nil {
