@@ -82,12 +82,13 @@ func CheckRecordedMapping(rm Remover, name, recorded string) error {
 // mapping recorded in l before activate starts, then checks the live
 // mapping against that record. Recording what activate created once it has
 // returned is too late: a run killed in between leaves a mapping no ledger
-// attributes, and the next run's reaper refuses the host.
+// attributes, so no later run's reaper removes it.
 //
 // An error from activate is returned as it is, so a caller can still tell a
-// refused activation by its sentinel. If the check fails the mapping exists
-// under an identity the reaper will not match; removing it is the caller's
-// job, since this package does not activate anything itself.
+// refused activation by its sentinel. If the check fails, either the mapping
+// exists under an identity the reaper will not match, or its identity could not
+// be read. The mapping may then still be live, and removing it is the caller's
+// job: this method does not undo what activate did.
 func (l *Ledger) ActivateRecordedAhead(rm Remover, device, name string, activate func() error) error {
 	uuid, err := l.RecordMappingAhead(device, name)
 	if err != nil {

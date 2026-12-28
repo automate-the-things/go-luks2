@@ -13,9 +13,8 @@
 // --privileged for a scoped capability and device set changed what the
 // container can reach and changed nothing here. When a run dies without cleaning up --
 // a failing test, a timeout, a container torn down mid-run -- that state
-// outlives it, and the device-mapper guard then correctly refuses every later run on that
-// host because it cannot attribute what it finds. One failed run poisons a
-// runner until a human clears it by hand.
+// outlives it, and without a record nothing in a later run can tell whose it
+// is. It then stays on the runner until a human clears it by hand.
 //
 // # Why a write-ahead ledger, and not the obvious alternatives
 //
@@ -35,10 +34,9 @@
 //
 // Two rejected approaches, both of which read as reasonable:
 //
-//   - A hardcoded list of the names the suite uses. It is already wrong: the
-//     suite creates 28 distinct volume-name literals today, and the next test
-//     someone adds is the one that leaks. A cleanup keyed to an enumeration
-//     reproduces the bug on the first name outside it.
+//   - A hardcoded list of the names the suite uses. The next test someone adds
+//     is the one that leaks. A cleanup keyed to an enumeration reproduces the
+//     bug on the first name outside it.
 //   - Matching the dm UUID SHAPE, "CRYPT-LUKS2-<hex>-<name>". That identifies a
 //     LUKS2 mapping, not OUR mapping: a developer's live encrypted root has the
 //     same shape, so a guard matching it would classify and remove a system
@@ -47,7 +45,8 @@
 //
 // What this package does instead is record the EXACT identity before creating
 // it -- for a mapping, its name and the dm UUID the creating call is about to
-// pass -- and remove only where the live resource still carries that exact
+// pass; for loop devices, the directory their backing files live in, which this
+// run created -- and remove only where the live resource still carries that exact
 // recorded identity. Ownership is established by record and confirmed by
 // observation. A name that was reused between the record and the reap does not
 // match, and is left alone.
@@ -78,9 +77,9 @@ const StateDirEnv = "LUKS2_TEST_STATE_DIR"
 // It comes from LUKS2_TEST_STATE_DIR, and the default is deliberately a fixed
 // path rather than a temp directory: a record that lives inside the run it
 // describes is a record that dies with it, which is the one thing this package
-// may not do. In the container the CI invocation bind-mounts a host path here,
-// so the ledger outlives the container; on a developer host the default already
-// outlives the process.
+// may not do. The integration image sets the variable to a path of its own and
+// each run bind-mounts a host directory there, so the ledger outlives the
+// container; on a developer host the default already outlives the process.
 func StateDir() string {
 	if dir := os.Getenv(StateDirEnv); dir != "" {
 		return dir
@@ -129,6 +128,9 @@ const (
 	// in /sys/block/loop<N>/loop/backing_file after the container that created
 	// it is gone, marked "(deleted)". So the reaper resolves path to device by
 	// observation, against a path it recorded first.
+	//
+	// The suites do not need it for the devices they attach under their run
+	// root: the KindLoopRoot record already covers those.
 	KindLoopBacking Kind = "loop-backing"
 )
 
@@ -140,7 +142,8 @@ type Entry struct {
 	// Identity is the additional fact that distinguishes THIS resource from
 	// another that later takes the same Value. Empty where the kind has no such
 	// fact; a reaper must then rely on Value alone and is correspondingly
-	// weaker, which is why KindMapping always carries one.
+	// weaker. A KindMapping entry needs one: Record does not check for it, but
+	// the reaper leaves a mapping recorded without an identity alone.
 	Identity string
 }
 
@@ -162,9 +165,13 @@ type Ledger struct {
 
 // OpenLedger creates the ledger for one run.
 //
-// runID must be unique per run; the reaper processes every ledger in the
-// directory EXCEPT the one belonging to the run asking, so a collision would
-// have a live run reaping its own state out from under itself.
+// runID must be unique per run. If a live run already holds the ledger of that
+// name, OpenLedger fails; if a dead run left one, OpenLedger appends to it, and
+// Reap then skips that run's records as the caller's own.
+//
+// dir is created with mode 0700 if it is absent. Every error matches
+// ErrLedgerUnavailable. The caller ends the ledger with Close, which keeps the
+// file, or Discard, which deletes it.
 func OpenLedger(dir, runID string) (*Ledger, error) {
 	// The directory is part of the trust boundary (statedir.go), checked on both writer and reaper paths.
 	if runID == "" || strings.ContainsAny(runID, `/\`) || runID == "." || runID == ".." {
@@ -183,7 +190,7 @@ func OpenLedger(dir, runID string) (*Ledger, error) {
 		return nil, &LockFileError{Action: "opening", Path: path, Err: err}
 	}
 
-	// Hold an exclusive flock for the run's life; the kernel releases it only when the holder dies, which tells a reaper the run is gone.
+	// Hold an exclusive flock for the run's life; it is released when the ledger is closed or the holder dies, which tells a reaper the run is gone.
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = f.Close()
 		_ = sd.Close()
@@ -206,9 +213,9 @@ func OpenLedger(dir, runID string) (*Ledger, error) {
 // it.
 //
 // So ownership is not inferred from the device at all. The run holds a lock for
-// its lifetime; a reaper that can TAKE that lock knows the holder is gone,
-// because the kernel would not have released it otherwise. A reaper that cannot
-// take it leaves the ledger completely alone.
+// its lifetime; a reaper that can TAKE that lock knows the holder is gone or
+// has closed its ledger, because the kernel would not have released it
+// otherwise. A reaper that cannot take it leaves the ledger completely alone.
 //
 // FAILING TO CLEAN IS RECOVERABLE. Removing a live job's device is not: it
 // fails a different run, in a way that reads as a flaky test, on a host that
@@ -258,6 +265,9 @@ func (l *Ledger) entries() ([]Entry, error) {
 // the operation you were about to perform. Creating the resource anyway
 // produces host state nothing can attribute -- the exact condition this package
 // exists to prevent -- and it does so silently.
+//
+// Every error is a *RecordError and matches ErrLedgerUnavailable, including the
+// refusal of a value or identity that contains a tab or a newline.
 func (l *Ledger) Record(kind Kind, value, identity string) error {
 	if strings.ContainsAny(value+identity, "\t\n") {
 		return &RecordError{Kind: kind, Value: value,
@@ -308,6 +318,9 @@ func (l *Ledger) Close() error {
 // other run's reaper: closing first let a sibling consume this run's record in
 // the window before the unlink, and this run's own Remove then failed a clean
 // run with ENOENT.
+//
+// If the unlink fails, the ledger is closed all the same and the file stays for
+// the next run's reaper.
 func (l *Ledger) Discard() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -329,7 +342,10 @@ var ledgerCloseHook = func(*Ledger) {}
 // ReadLedger parses one ledger file.
 //
 // A line it cannot parse is an error, not something to skip. Skipping would
-// leave the reaper reporting a clean pass over a set it did not fully read.
+// leave the reaper reporting a clean pass over a set it did not fully read. It
+// is a *CorruptLedgerError, which matches ErrLedgerCorrupt; a file that cannot
+// be opened or read returns that error as it is. ReadLedger takes no lock and
+// does not check the state directory.
 func ReadLedger(path string) ([]Entry, error) {
 	f, err := os.Open(path) // #nosec G304 -- path comes from a directory listing of the configured state dir
 	if err != nil {
