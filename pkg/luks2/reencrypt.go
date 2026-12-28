@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"maps"
 	"math"
 	"os"
@@ -424,10 +425,15 @@ func encodeReencryptHeader(hdr *header.BinaryHeader, m *header.Metadata) ([]byte
 }
 
 // writeEncodedReencryptHeader writes a header encodeReencryptHeader
-// encoded, under the next sequence id.
+// encoded, under the next sequence id. The id is raised right before the
+// write: a failure before that leaves hdr as it was. Once the write has begun
+// the medium may hold the raised id, so hdr keeps it whatever happens.
 func writeEncodedReencryptHeader(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, jsonData []byte, area int, op string) error {
 	if err := dev.sys.keyslotWriteStep(ctx, dev, op); err != nil {
 		return err
+	}
+	if _, err := dev.file.Seek(header.PrimaryHeaderOffset, io.SeekStart); err != nil {
+		return &errs.Error{Kind: ErrIO, Detail: "failed to seek to the primary header", Err: err}
 	}
 	hdr.SequenceID++
 	return reclassifyMetadataTooLarge(header.WriteEncodedHeader(dev.file, hdr, jsonData, area, dev.sys.syncDevice))
@@ -1862,8 +1868,12 @@ func (r *reencryptRunner) finish(ctx context.Context) error {
 		}
 	}
 
-	r.hdr.SequenceID++
-	if err := r.dev.writeHeader(ctx, r.hdr, m); err != nil {
+	// The requirement is gone, so the final header passes the normal guard.
+	jsonData, area, err := header.EncodeMetadataForHeader(r.hdr, m)
+	if err != nil {
+		return reclassifyMetadataTooLarge(err)
+	}
+	if err := writeEncodedReencryptHeader(ctx, r.dev, r.hdr, jsonData, area, "write the LUKS2 header"); err != nil {
 		return err
 	}
 	r.m = m

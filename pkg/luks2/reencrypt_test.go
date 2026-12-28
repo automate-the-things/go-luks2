@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -808,5 +809,71 @@ func TestReencryptHeaderWriteValidates(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("the refused header changed the device")
+	}
+}
+
+// TestReencryptHeaderWriteFailureKeepsHeader: a header write of a rotation
+// that fails before its first byte, in any step, leaves the in-memory header
+// and the device as they were.
+func TestReencryptHeaderWriteFailureKeepsHeader(t *testing.T) {
+	refused := errors.New("refused step")
+	writers := map[string]func(*reencryptRunner) error{
+		"checkpoint": func(r *reencryptRunner) error {
+			return writeReencryptHeader(context.Background(), r.dev, r.hdr, r.m, "write the post-zone header")
+		},
+		"finish": func(r *reencryptRunner) error { return r.finish(context.Background()) },
+	}
+	failures := map[string]struct {
+		arrange func(*testing.T, *reencryptRunner)
+		want    error
+	}{
+		"encoding": {func(_ *testing.T, r *reencryptRunner) {
+			// More JSON than any header area of the format holds.
+			r.m.Tokens["0"] = &header.Token{Type: "x", Keyslots: []string{}, FIDO2Credential: strings.Repeat("A", 5<<20)}
+		}, ErrNoSpace},
+		"write step": {func(_ *testing.T, r *reencryptRunner) {
+			r.dev.sys.keyslotWriteStep = func(context.Context, *keyslotDevice, string) error { return refused }
+		}, refused},
+		"seek": {func(t *testing.T, r *reencryptRunner) {
+			closed, err := os.Open(os.DevNull)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := closed.Close(); err != nil {
+				t.Fatal(err)
+			}
+			r.dev.file = closed
+		}, os.ErrClosed},
+	}
+	for writer, write := range writers {
+		for name, failure := range failures {
+			t.Run(writer+"/"+name, func(t *testing.T) {
+				f := newReencFixture(t, 512)
+				if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
+					t.Fatalf("start: %v", err)
+				}
+				pristine := f.raw(t, 0, 16<<20+len(f.plain))
+				err := f.withDevice(t, reencTestSys(), func(dev *keyslotDevice) error {
+					r, err := loadReencryptRunner(dev, enclaveFrom(t, f.oldKey), enclaveFrom(t, f.newKey), reencryptRunOptions{maxHotzone: f.zone})
+					if err != nil {
+						t.Fatal(err)
+					}
+					file, before := dev.file, *r.hdr
+					defer func() { dev.file = file }()
+					failure.arrange(t, r)
+					err = write(r)
+					if *r.hdr != before {
+						t.Errorf("the failed write changed the in-memory header: sequence id %d, was %d", r.hdr.SequenceID, before.SequenceID)
+					}
+					return err
+				})
+				if !errors.Is(err, failure.want) {
+					t.Fatalf("got %v, want %v", err, failure.want)
+				}
+				if !bytes.Equal(f.raw(t, 0, len(pristine)), pristine) {
+					t.Fatal("the failed write changed the device")
+				}
+			})
+		}
 	}
 }
