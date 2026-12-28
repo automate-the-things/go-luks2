@@ -98,7 +98,7 @@ and output. The flags and output are documented there, once, not copied here.
 | `help` (`--help`, `-h`), `version` (`--version`, `-v`) | [volumes/cli.md](../volumes/cli.md) |
 
 The exit statuses every verb shares are in
-[volumes/cli.md](../volumes/cli.md#exit-status); the FIPS-mode behaviour of
+[volumes/cli.md](../volumes/cli.md#exit-status); the FIPS-mode behavior of
 the verbs is in [fips/cli.md](../fips/cli.md).
 
 The checked listing of this surface is
