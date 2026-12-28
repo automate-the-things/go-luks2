@@ -271,6 +271,76 @@ func TestSourceMissingFromTheCacheFails(t *testing.T) {
 	})
 }
 
+// TestReplacedModuleIsReadFromItsReplacement covers a replaced module `go list`
+// gives no directory for: the replacement's license counts, under the name of
+// the module it replaces.
+func TestReplacedModuleIsReadFromItsReplacement(t *testing.T) {
+	mit := map[string]string{"LICENSE": text(t, "texts", "MIT.txt")}
+	gpl := map[string]string{"LICENSE": text(t, "texts", "GPL-3.0.txt")}
+	exception := depPath + " | GPL-3.0 | tests only | no other module does it | #1"
+
+	t.Run("another module", func(t *testing.T) {
+		fork := module{Path: "example.com/fork", Version: "v1.0.0"}
+		graph := func(original, replacement map[string]string) fixture {
+			dirs := map[string]string{
+				depPath + "@" + depVersion:     source(t, original),
+				fork.Path + "@" + fork.Version: source(t, replacement),
+			}
+			f := oneDep("")
+			f.modules[1].Replace = &fork
+			f.hashed = []string{fork.Path + " " + fork.Version}
+			f.download = func(_ string, args ...string) ([]byte, error) {
+				return json.Marshal(module{Dir: dirs[args[len(args)-1]]})
+			}
+			return f
+		}
+		if out, err := graph(gpl, mit).run(t); err != nil || !strings.Contains(out, "MIT") {
+			t.Errorf("the replacement's license is not the one read: %v\n%s", err, out)
+		}
+		f := graph(mit, gpl)
+		_, err := f.run(t)
+		wantFailure(t, err, ErrLicenceNotAllowed, depPath, depVersion, "GPL-3.0")
+		f.exceptions = []string{exception}
+		if _, err := f.run(t); err != nil {
+			t.Errorf("an exception for the replaced module does not admit it: %v", err)
+		}
+	})
+
+	// No download is set, so a call of `go mod download` fails these.
+	t.Run("a directory", func(t *testing.T) {
+		root := t.TempDir()
+		for name, files := range map[string]map[string]string{"mit": mit, "gpl": gpl} {
+			if err := os.Mkdir(filepath.Join(root, name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(root, name), "LICENSE", files["LICENSE"])
+		}
+		// run checks a module in a directory of its own, so a relative path
+		// is written from there.
+		noGo := func(_ string, args ...string) ([]byte, error) {
+			t.Errorf("unexpected go %v", args)
+			return nil, errors.New("not called")
+		}
+		main := filepath.Join(root, "main")
+		for _, path := range []string{filepath.Join(root, "mit"), "../mit"} {
+			m := module{Path: depPath, Version: depVersion, Replace: &module{Path: path}}
+			if got, err := sourceDir(main, m, noGo); err != nil || got != filepath.Join(root, "mit") {
+				t.Errorf("source of a module replaced by %s = %q, %v", path, got, err)
+			}
+		}
+
+		f := oneDep("")
+		f.hashed = nil
+		f.modules[1].Replace = &module{Path: filepath.Join(root, "mit")}
+		if out, err := f.run(t); err != nil || !strings.Contains(out, "MIT") {
+			t.Errorf("the directory's license is not the one read: %v\n%s", err, out)
+		}
+		f.modules[1].Replace = &module{Path: filepath.Join(root, "gpl")}
+		_, err := f.run(t)
+		wantFailure(t, err, ErrLicenceNotAllowed, depPath, depVersion, "GPL-3.0")
+	})
+}
+
 func TestMainModuleIsNotChecked(t *testing.T) {
 	f := fixture{modules: []module{{Path: "example.com/main", Main: true, Dir: t.TempDir()}}}
 	out, err := f.run(t)
