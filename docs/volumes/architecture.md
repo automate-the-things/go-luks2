@@ -209,7 +209,8 @@ the backup segments, and `Unlock` refuses it with `ErrUnsupportedRequirement`.
 The online-key-rotation row in [SPEC.md](../SPEC.md#features) asks for more
 than main does. Main already changes the cipher and the key size
 (`ReencryptParams.Cipher` and `KeySize`, the volume's current values by
-default) and refuses only an authenticated volume. The row still asks for the
+default; a new cipher given without a key size takes the smallest size `Format`
+writes for it) and refuses only an authenticated volume. The row still asks for the
 rotation to run on an open, mounted volume, and for the same operation to
 change the integrity mode, so retiring an algorithm is a rotation, never a new
 volume. Selection follows go-xkms's
@@ -226,8 +227,8 @@ behaviour. Unlock and activation are two calls: `(*Volume).Unlock(ctx, pass)
 header under the shared lock and re-verifies the key against its digest, so a
 header rewritten since Unlock, or another volume's key, is refused with
 `ErrWrongKey`; the lock is released before the table is loaded) before mapping the pinned descriptor's major:minor. Rollback after a failed or
-cancelled `Activate` runs under `context.WithoutCancel(ctx)` with its own
-clock budget, so a cancelled caller never leaves a plaintext device behind.
+canceled `Activate` runs under `context.WithoutCancel(ctx)` with its own
+clock budget, so a canceled caller never leaves a plaintext device behind.
 
 The lock order and the write path are type properties, not a calling
 convention. `internal/device` implements `Pinned` (read-only),
@@ -363,7 +364,7 @@ The keyring logic lives in `internal/keyring`, called from `pkg/dmcrypt`;
 
 | Part | Implementation |
 |---|---|
-| Device-mapper | Wraps `anatol/devmapper.go` behind a seam. The dm UUID is `CRYPT-LUKS2-<header uuid without dashes>-<name>`. Without udev the library creates `/dev/dm-N` with `mknod`, and `/dev/mapper/<name>` as a symlink to it. |
+| Device-mapper | Wraps `anatol/devmapper.go` behind a seam. The dm UUID is `CRYPT-LUKS2-<header uuid without dashes>-<name>`, cut to 128 bytes. Without udev the library creates `/dev/dm-N` with `mknod`, and `/dev/mapper/<name>` as a symlink to it. |
 | Mapping names | `dmcrypt.ValidateName`: `[A-Za-z0-9]`, then `[A-Za-z0-9_.+-]`, at most `dmcrypt.MaxNameLength` (127) bytes, and not `control` (the device-mapper control node). Anything else: `dmcrypt.ErrInvalidName` |
 | Close | `dmcrypt.Deactivate` records the target's UUID and device number, then retries removal on `EBUSY` for up to 3 s, re-checking them before each attempt. A mapping recreated under the same name normally gets a new device number and is left alone; a reused number in the gap between check and removal is a remaining race. Still held: `dmcrypt.ErrBusy`. |
 | Loop devices | Loop ioctls through `/dev/loop-control` |
