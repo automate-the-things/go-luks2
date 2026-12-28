@@ -123,6 +123,37 @@ func TestRunRecoveryVerifyWrongKey(t *testing.T) {
 	}
 }
 
+// A piped line of only whitespace is a malformed recovery key, not a failure
+// of protected memory.
+func TestRecoveryVerifyRefusesABlankLine(t *testing.T) {
+	path := newTestVolumeImage(t, "recovery-verify-blank.img")
+	for _, line := range []string{"   \n", " \t \n"} {
+		e, _, _, _, stderr := newTestEnv(bytes.NewBufferString(line))
+		code := dispatch(context.Background(), e, []string{"luks2", "recovery", "verify", path})
+		if code != 2 {
+			t.Errorf("line %q: exit status = %d, want 2 (an invalid recovery key)", line, code)
+		}
+		if !strings.Contains(stderr.String(), "recovery key is empty") {
+			t.Errorf("line %q: stderr = %q, want it to say the recovery key is empty", line, stderr.String())
+		}
+	}
+}
+
+// Any negative --slot means the first free keyslot, as the page documents.
+func TestRecoveryAddNegativeSlotIsTheFirstFree(t *testing.T) {
+	for _, slot := range []string{"-1", "-2"} {
+		path := newTestVolumeImage(t, "recovery-add-negative-slot.img")
+		e, _, _, stdout, stderr := newTestEnv(bytes.NewBufferString(testPassphrase + "\n"))
+		args := append([]string{"luks2", "recovery", "add", "--slot", slot}, fastKDFArgs...)
+		if code := dispatch(context.Background(), e, append(args, path)); code != 0 {
+			t.Fatalf("--slot %s: exit status = %d, stderr = %q, want 0", slot, code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "Added to keyslot 1 on ") {
+			t.Errorf("--slot %s: stdout = %q, want the first free keyslot, 1", slot, stdout.String())
+		}
+	}
+}
+
 // A failure that never tried the key is not a verdict on it: no "does NOT
 // open" line, and the status is the failure's own, not the wrong-key 2.
 func TestRunRecoveryVerifyOperationalFailureIsNotAVerdict(t *testing.T) {
