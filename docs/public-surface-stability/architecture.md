@@ -6,7 +6,8 @@
 > **This folder is not complete.** It holds this page only: the surfaces, the
 > stability rule and the guards in place today. An engineering page comes with
 > the row's remaining work, when the rule for changes after the platform's
-> version 1 freeze takes effect. The verbs, flags and Go API are documented in
+> production release of version 1 takes effect. The verbs,
+> flags and Go API are documented in
 > the feature folders linked below, not here.
 
 What go-luks2 promises to keep, the version each promise is made under, and
@@ -132,18 +133,22 @@ operator's, not one this library writes.
 
 ## The stability rule
 
-**Until the platform's version 1 release-candidate freeze**, any surface above
-may change with no compatibility or migration code: no shims, no deprecated
+**Until the platform's production release of version 1**, any surface above
+may change, in a release candidate too, with no
+compatibility or migration code: no shims, no deprecated
 aliases, no upgrade path. The cleanest API wins.
 
-**From the freeze:**
+**From that release:**
 
 - no removal or incompatible change within a major version;
 - additive change only (a new export, verb, flag or token type);
 - a deprecated name keeps working until the next major version, and through
   at least two minor releases after the one that deprecates it; the release
   notes state the period;
-- an upgrade from the previous release tested in CI.
+- an upgrade from the previous release tested in CI;
+- a security fix may break a surface only when no compatible fix exists: the
+  project owner approves each case, and the release notes name the break, the
+  reason and what to use instead.
 
 What counts as incompatible is the list in the [versioning
 policy](../README.md#versioning-policy): a removed or renamed export, a
@@ -169,9 +174,10 @@ Each guard fails the build on an incompatible change.
 
   To record a deliberate change, run `make api-baseline`, which rewrites every
   listing from the tree, and commit the listing diff with the change: the
-  reviewer sees each removed line as a removed line. Before the freeze a
-  removal is allowed; after it, a removed line in a listing diff needs a new
-  major version.
+  reviewer sees each removed line as a removed line. Before the
+  platform's production release of version 1 a removal is allowed; from it, a
+  removed line in a listing diff needs a new major version or the project
+  owner's approval of a security fix under the stability rule.
 - **The `luks2` command gate.** `make api-diff` also runs `TestCLISurface`
   (`internal/cli/surface_test.go`). It runs every registered verb with no
   arguments under a test seam in the flag parser, which records the flags the
