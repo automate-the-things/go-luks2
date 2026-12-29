@@ -343,8 +343,8 @@ exceptions (`test/makefile/seamvars_test.go`). The seams live in
 the unexported `volumeSys` each `*Volume` carries, so a test builds a `Volume`
 with its own `volumeSys` and shares no func or interface seam through package
 state. The check does not report package variables of other types:
-`reencryptTestMaxHotzone` and `keyslotLockWait` in `pkg/luks2`, which are
-variables for tests, and the `dataFormatter` hook in `internal/integrity`,
+`reencryptTestMaxHotzone` in `pkg/luks2`, which is a variable for tests, and
+the `dataFormatter` hook in `internal/integrity`,
 which `pkg/dmcrypt` registers.
 
 Integration tests live under `test/integration/<package>/`, except
