@@ -572,19 +572,26 @@ func getHashAlgoForKDFType(kdfType, hashAlgoOverride string) string {
 	}
 }
 
+// The Argon2 cost of a new keyslot when neither the caller nor the container names one.
+const (
+	defaultArgon2Time      = 4
+	defaultArgon2MemoryKiB = 1048576 // 1 GiB
+	defaultArgon2Parallel  = 4
+)
+
 // createArgon2KDF creates an Argon2 KDF structure
 func createArgon2KDF(kdfType string, opts formatOptionsForTest, saltB64 string) (*header.KDF, error) {
 	time := opts.Argon2Time
 	if time == 0 {
-		time = 4 // Default
+		time = defaultArgon2Time
 	}
 	memory := opts.Argon2Memory
 	if memory == 0 {
-		memory = 1048576 // 1GB default
+		memory = defaultArgon2MemoryKiB
 	}
 	cpus := opts.Argon2Parallel
 	if cpus == 0 {
-		cpus = 4 // Default
+		cpus = defaultArgon2Parallel
 	}
 
 	kdf := &header.KDF{

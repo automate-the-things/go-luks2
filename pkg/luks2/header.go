@@ -65,11 +65,6 @@ func writeHeaderTo(f *os.File, hdr *header.BinaryHeader, metadata *header.Metada
 	return reclassifyMetadataTooLarge(header.WriteHeaderTo(f, hdr, metadata, sync))
 }
 
-// readHeaderForTest reads and validates the primary header; JSON-null keyslots and tokens are removed and reported in DroppedNullEntries.
-func readHeaderForTest(device string) (*header.BinaryHeader, *header.Metadata, error) {
-	return readHeaderCopyWithSys(device, header.PrimaryHeaderOffset, defaultVolumeSys())
-}
-
 // restorePrimaryHeaderCore rewrites the primary from the fully validated secondary read through f, refusing an intact, newer primary unless force; sequence id goes one above both.
 func restorePrimaryHeaderCore(f *os.File, path string, force bool, sync func(*os.File) error) error {
 	if err := requireLockableDevice(f, path); err != nil {
@@ -105,22 +100,6 @@ func restorePrimaryHeaderCore(f *os.File, path string, force bool, sync func(*os
 		return err
 	}
 	return header.WriteEncodedHeader(f, hdr, jsonData, area, sync)
-}
-
-// readHeaderCopyWithSys reads and validates one header copy at a known offset,
-// opening the device through sys.
-func readHeaderCopyWithSys(device string, offset int64, sys volumeSys) (*header.BinaryHeader, *header.Metadata, error) {
-	if err := validateDevicePath(device); err != nil {
-		return nil, nil, err
-	}
-
-	f, err := openDevice("read the LUKS2 header", device, os.O_RDONLY, sys)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { _ = f.Close() }()
-
-	return readHeaderCopyFrom(f, offset)
 }
 
 // createBinaryHeader creates a new LUKS2 binary header from sys's cryptoRand

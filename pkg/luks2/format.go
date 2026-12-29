@@ -409,22 +409,17 @@ func splitCipherSpec(spec string) (cipher, mode string) {
 	return cipher, mode
 }
 
-// hashAlgoName names h as the HashAlgo fields spell it: lowercase, no hyphen.
+// hashAlgoName names h as the HashAlgo fields spell it, from cryptoHashNames; zero is empty, and any other hash its own name in lowercase.
 func hashAlgoName(h crypto.Hash) string {
-	switch h {
-	case 0:
+	if h == 0 {
 		return ""
-	case crypto.SHA1:
-		return "sha1"
-	case crypto.SHA256:
-		return "sha256"
-	case crypto.SHA384:
-		return "sha384"
-	case crypto.SHA512:
-		return "sha512"
-	default:
-		return strings.ToLower(h.String())
 	}
+	for _, e := range cryptoHashNames {
+		if e.hash == h {
+			return e.name
+		}
+	}
+	return strings.ToLower(h.String())
 }
 
 // toFormatOptions converts a validated p into the internal digest and KDF option sets.

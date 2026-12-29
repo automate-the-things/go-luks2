@@ -5,14 +5,11 @@
 package luks2
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
-	"time"
 
-	"github.com/jeremyhahn/go-luks2/internal/clock"
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
@@ -90,7 +87,7 @@ func validatePassphraseBytes(passphrase []byte) error {
 	return nil
 }
 
-// minArgon2MemoryKB is the smallest caller-chosen Argon2 memory cost written (Format, AddKey); reading accepts header.MinArgon2Memory.
+// minArgon2MemoryKB is the smallest caller-chosen Argon2 memory cost written (Format, AddKeyslot); reading accepts header.MinArgon2Memory.
 const minArgon2MemoryKB = kdf.MinArgon2MemoryKB
 
 // validateArgon2CreateCost bounds the Argon2 costs a caller supplies, on the KDF as it resolves.
@@ -162,11 +159,6 @@ func validateMetadataSize(size int) error {
 	return nil
 }
 
-// openDevice opens a device through sys.openFile (internal/device.Open), classifying failures such as ErrPermissionDenied.
-func openDevice(op, path string, flag int, sys volumeSys) (*os.File, error) {
-	return device.Open(context.Background(), op, path, flag, sys.openFile)
-}
-
 // deviceLock wraps internal/device's Pinned/Locked pair: the node flock, then cryptsetup's lock for a block device.
 type deviceLock struct {
 	locked *device.Locked
@@ -185,29 +177,6 @@ type deviceLock struct {
 // sit through. Below about 5s it would start refusing ordinary contention,
 // which is the failure this replaces.
 const DefaultLockWait = device.DefaultLockWait
-
-// acquireFileLock acquires an exclusive lock on a device, polling with backoff for up to wait on the given clock; a wait of zero or less tries once.
-func acquireFileLock(ctx context.Context, path string, wait time.Duration, clk clock.Clock, sys volumeSys) (*deviceLock, error) {
-	pinned, err := device.OpenPinned(ctx, "lock the device", path, os.O_RDWR, sys.openFile)
-	if err != nil {
-		return nil, err
-	}
-	locked, err := pinned.Lock(ctx, device.LockExclusive, wait, clk, cryptsetupLockDir, device.DefaultOpenLockFile, sys.lockHeld)
-	if err != nil {
-		_ = pinned.Close()
-		return nil, err
-	}
-	return &deviceLock{locked: locked}, nil
-}
-
-// Release releases the file lock
-func (l *deviceLock) Release() error {
-	if l.locked == nil {
-		return nil
-	}
-	_ = l.locked.Unlock()
-	return l.locked.File().Close()
-}
 
 // safeUint64ToInt converts uint64 to int safely, returning error on overflow
 func safeUint64ToInt(v uint64) (int, error) {
