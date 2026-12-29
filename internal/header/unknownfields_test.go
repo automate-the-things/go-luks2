@@ -932,8 +932,6 @@ func TestUnknownTopLevelMembersSurviveEveryRewrite(t *testing.T) {
 	}
 }
 
-// TestTypedTopLevelMembersWinOverCarriedOnes pins the merge rule for the
-// metadata object, for a value and for a pointer.
 // TestMetadataEncodingDoesNotEscapeHTML holds the metadata object to what
 // TestNoObjectWithACustomMarshalerEscapesHTML asks of the objects inside it:
 // <, > and & are written as they are, in a modeled member and a carried one.
@@ -952,6 +950,8 @@ func TestMetadataEncodingDoesNotEscapeHTML(t *testing.T) {
 	}
 }
 
+// TestTypedTopLevelMembersWinOverCarriedOnes pins the merge rule for the
+// metadata object, for a value and for a pointer.
 func TestTypedTopLevelMembersWinOverCarriedOnes(t *testing.T) {
 	metadata := metadataWithOneKeyslot()
 	want, err := MarshalCanonicalJSON(metadata)
