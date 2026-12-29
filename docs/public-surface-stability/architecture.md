@@ -148,7 +148,14 @@ aliases, no upgrade path. The cleanest API wins.
 - an upgrade from the previous release tested in CI;
 - a security fix may break a surface only when no compatible fix exists: the
   project owner approves each case, and the release notes name the break, the
-  reason and what to use instead.
+  reason and what to use instead. An approved break must be recorded in a list
+  beside this page, with the surface, the exact change, the release, the
+  reason, what to use instead and the reference of the approval. A guard
+  accepts exactly that change, an entry that matches no difference fails the
+  build, the project owner approves each change to the list, and recording a
+  listing or a golden again accepts no break;
+- when a draft standard a surface follows changes, the new form is added beside
+  the old one, and both are written and tested until the old one may go.
 
 What counts as incompatible is the list in the [versioning
 policy](../README.md#versioning-policy): a removed or renamed export, a
@@ -176,8 +183,8 @@ Each guard fails the build on an incompatible change.
   listing from the tree, and commit the listing diff with the change: the
   reviewer sees each removed line as a removed line. Before the
   platform's production release of version 1 a removal is allowed; from it, a
-  removed line in a listing diff needs a new major version or the project
-  owner's approval of a security fix under the stability rule.
+  removed line in a listing diff needs a new major version or an entry in the
+  list of approved breaks.
 - **The `luks2` command gate.** `make api-diff` also runs `TestCLISurface`
   (`internal/cli/surface_test.go`). It runs every registered verb with no
   arguments under a test seam in the flag parser, which records the flags the
