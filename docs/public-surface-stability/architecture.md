@@ -153,7 +153,8 @@ aliases, no upgrade path. The cleanest API wins.
   reason, what to use instead and the reference of the approval. A guard
   accepts exactly that change, an entry that matches no difference fails the
   build, the project owner approves each change to the list, and recording a
-  listing or a golden again accepts no break;
+  listing or a golden again accepts no break. The list is planned
+  ([#838](../../../../issues/838));
 - when a draft standard a surface follows changes, the new form is added beside
   the old one, and both are written and tested until the old one may go.
 
