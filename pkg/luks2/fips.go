@@ -107,6 +107,11 @@ func atoiIDs(ids []string) []int {
 // process it returns an error matching ErrFIPSMigration, a
 // *FIPSMigrationError at Stage "precondition", without touching the device.
 //
+// A new keyslot that does not open when it is read back is removed again. If
+// that removal fails too, the *FIPSMigrationError also matches
+// ErrOrphanedKeyslot, and errors.As finds an *OrphanedKeyslotError in it that
+// names the keyslot.
+//
 // The migration runs on the descriptor Open pinned, under this Volume's own
 // exclusive lock -- its lock wait, clock and lock directory -- as AddKeyslot
 // does: a path re-pointed since Open cannot send it to another device.
