@@ -9,10 +9,30 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
+
+// requireKindOnce checks that err is an *Error of the given kind whose text
+// says the kind once, both bare and with the operation and path of a Volume
+// method in front.
+func requireKindOnce(t *testing.T, err, kind error) {
+	t.Helper()
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != kind {
+		t.Fatalf("%v is not an *Error of kind %v", err, kind)
+	}
+	text := strings.TrimPrefix(kind.Error(), "luks2: ")
+	if n := strings.Count(err.Error(), text); n != 1 {
+		t.Errorf("%q says its kind %d times, want once", err, n)
+	}
+	msg := errAt("Volume.Unlock", "/dev/x", err).Error()
+	if n := strings.Count(msg, text); n != 1 {
+		t.Errorf("%q says its kind %d times, want once", msg, n)
+	}
+}
 
 // requireClassified fails unless err is an *errs.Error with a Kind and the Op
 // and Path the exported entry point stamps.
