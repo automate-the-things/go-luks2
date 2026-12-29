@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -16,9 +17,10 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/recoverykey"
 )
 
-// Whole-path keyslot helpers for this package's tests. The file has no build
+// Keyslot, recovery key and Open helpers for this package's tests. The file has no build
 // tag, so the integration tests reach them too.
 
 // keyslotLockWait is how long a keyslot operation waits for the device locks; a variable for tests.
@@ -248,4 +250,66 @@ func unlockKeyslot(ctx context.Context, device string, keyslotID string, passphr
 // verifyMasterKey verifies a key from keyslotID against the digests naming that keyslot, trying each and skipping errors like mismatches; no naming digest is ErrInvalidHeader, and every failure looks the same.
 func verifyMasterKey(ctx context.Context, masterKey enclave.ByteAccess, keyslotID string, digests map[string]*header.Digest) error {
 	return verifyMasterKeyWithFIPS(ctx, masterKey, keyslotID, digests, fips.Probe)
+}
+
+// withTestSys replaces the sys Open would otherwise default, for a test that
+// needs a seam Open's public options have no room for.
+func withTestSys(sys volumeSys) Option {
+	return func(o *options) { o.sys = &sys }
+}
+
+// isPowerOf2 checks if a number is a power of 2
+func isPowerOf2(n int) bool {
+	return header.IsPowerOf2(n)
+}
+
+// parseLegacyRecoveryKey decodes a formatted recovery key into its key material in protected memory, for volumes whose keyslot holds the decoded bytes; use ParseRecoveryKey otherwise.
+func parseLegacyRecoveryKey(formatted string) (enclave.ByteAccess, error) {
+	if len(formatted) == 0 {
+		return nil, &errs.Error{Kind: errs.ErrInvalidCredential, Detail: "recovery key is empty"}
+	}
+
+	// One copy, into locked memory. []byte(formatted) is the last ordinary
+	// allocation the key sees, and custody.Adopt's enclave takes ownership of it
+	// and wipes it.
+	held, err := custody.Adopt("recovery key", []byte(formatted))
+	if err != nil {
+		return nil, err
+	}
+	defer custody.Release(held)
+
+	return recoverykey.Decode(custody, held)
+}
+
+// keyslotDeclaredForAllSegments reports whether keyslot id's digests together name every data segment.
+func keyslotDeclaredForAllSegments(metadata *header.Metadata, id string) bool {
+	var bound []string
+	for _, digest := range metadata.Digests {
+		if digestCovers(digest, id) {
+			bound = append(bound, digest.Segments...)
+		}
+	}
+	for _, segment := range dataSegmentIDs(metadata) {
+		if !slices.Contains(bound, segment) {
+			return false
+		}
+	}
+	return true
+}
+
+// recoveredKeyBoundToSegment reports whether key matches a digest naming both keyslotID and segmentID.
+func recoveredKeyBoundToSegment(metadata *header.Metadata, keyslotID, segmentID string, key enclave.ByteAccess) bool {
+	if metadata == nil || key == nil || metadata.Segments[segmentID] == nil {
+		return false
+	}
+	for _, id := range sortedDigestIDs(metadata.Digests) {
+		digest := metadata.Digests[id]
+		if !digestCovers(digest, keyslotID) || !slices.Contains(digest.Segments, segmentID) {
+			continue
+		}
+		if _, matched := evaluateDigest(key, digest, fips.Probe); matched {
+			return true
+		}
+	}
+	return false
 }

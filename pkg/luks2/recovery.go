@@ -89,24 +89,6 @@ func recoveryToken() *LegacyToken {
 	return &LegacyToken{Type: recoveryTokenType}
 }
 
-// parseLegacyRecoveryKey decodes a formatted recovery key into its key material in protected memory, for volumes whose keyslot holds the decoded bytes; use ParseRecoveryKey otherwise.
-func parseLegacyRecoveryKey(formatted string) (enclave.ByteAccess, error) {
-	if len(formatted) == 0 {
-		return nil, &errs.Error{Kind: errs.ErrInvalidCredential, Detail: "recovery key is empty"}
-	}
-
-	// One copy, into locked memory. []byte(formatted) is the last ordinary
-	// allocation the key sees, and custody.Adopt's enclave takes ownership of it
-	// and wipes it.
-	held, err := custody.Adopt("recovery key", []byte(formatted))
-	if err != nil {
-		return nil, err
-	}
-	defer custody.Release(held)
-
-	return recoverykey.Decode(custody, held)
-}
-
 // RecoveryKey is a generated recovery credential, obtainable only from
 // NewRecoveryKey. That restriction is deliberate: AddRecoveryKey enrolls the
 // credential under the library-generated KDF exemption (a relaxed PBKDF2

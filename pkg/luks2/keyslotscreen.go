@@ -10,8 +10,6 @@ import (
 	"os"
 	"slices"
 
-	"github.com/jeremyhahn/go-enclave"
-
 	"github.com/jeremyhahn/go-luks2/internal/af"
 	"github.com/jeremyhahn/go-luks2/internal/areacipher"
 	"github.com/jeremyhahn/go-luks2/internal/device"
@@ -379,23 +377,6 @@ func keyslotBoundToDataSegments(metadata *header.Metadata, keyslotID string) boo
 		}
 	}
 	return true
-}
-
-// recoveredKeyBoundToSegment reports whether key matches a digest naming both keyslotID and segmentID.
-func recoveredKeyBoundToSegment(metadata *header.Metadata, keyslotID, segmentID string, key enclave.ByteAccess) bool {
-	if metadata == nil || key == nil || metadata.Segments[segmentID] == nil {
-		return false
-	}
-	for _, id := range sortedDigestIDs(metadata.Digests) {
-		digest := metadata.Digests[id]
-		if !digestCovers(digest, keyslotID) || !slices.Contains(digest.Segments, segmentID) {
-			continue
-		}
-		if _, matched := evaluateDigest(key, digest, fips.Probe); matched {
-			return true
-		}
-	}
-	return false
 }
 
 // keyslotCanOpenVolume reports whether a keyslot could yield the volume key: screened, at a canonical id, bound to every data segment, and confined to the keyslots area.

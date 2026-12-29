@@ -593,22 +593,6 @@ func dataSegmentIDs(metadata *header.Metadata) []string {
 	return header.DataSegmentIDs(metadata)
 }
 
-// keyslotDeclaredForAllSegments reports whether keyslot id's digests together name every data segment.
-func keyslotDeclaredForAllSegments(metadata *header.Metadata, id string) bool {
-	var bound []string
-	for _, digest := range metadata.Digests {
-		if digestCovers(digest, id) {
-			bound = append(bound, digest.Segments...)
-		}
-	}
-	for _, segment := range dataSegmentIDs(metadata) {
-		if !slices.Contains(bound, segment) {
-			return false
-		}
-	}
-	return true
-}
-
 // unboundSegments returns the data segments no digest binds to key through keyslot id; empty means key opens every segment.
 func unboundSegments(metadata *header.Metadata, digests map[string]*header.Digest, id string, key enclave.ByteAccess) []string {
 	var bound []string
