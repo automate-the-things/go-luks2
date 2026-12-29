@@ -279,7 +279,14 @@ func TestKeyProviderErrorVocabulary(t *testing.T) {
 			t.Error("an OrphanedKeyslotError does not match ErrKeyProvider")
 		}
 		if !errors.Is(err, cause) {
-			t.Error("the token-write failure is not reachable through Unwrap")
+			t.Error("the original failure is not reachable through Unwrap")
+		}
+		// The type covers a failed token write and a failed read-back, so the
+		// text must not say that either one is what happened.
+		if want := "luks2: orphaned keyslot: keyslot 3 was added, but its token could not be written " +
+			"or it did not open when it was read back (the underlying reason), " +
+			"and the keyslot could not be removed (read-only). Remove it with: luks2 killslot <device> 3"; err.Error() != want {
+			t.Errorf("Error() = %q, want %q", err.Error(), want)
 		}
 		// The remedy has to be in the message: this slot number is the only
 		// record of the credential that exists anywhere.

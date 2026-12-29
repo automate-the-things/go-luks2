@@ -247,7 +247,7 @@ Two details that would otherwise enroll a credential that never opens:
 | `ErrWrongKey` | `UnlockWithProvider`: the credential opens none of the keyslots the token names | `luks2` |
 | `ErrKeyslotNotFound` | `UnlockWithProvider`: the token names a keyslot that does not exist or is not bound to the data segment | `luks2` |
 | `ErrUnsupportedToken` | The token names a mechanism this provider cannot drive (`FromToken`) | `keyprovider` |
-| `ErrOrphanedKeyslot` | A keyslot is live with no token and could not be removed | `luks2` |
+| `ErrOrphanedKeyslot` | `Enroll`: the token write failed, or the new keyslot did not open when it was read back, and the keyslot could not be removed. `errors.As` finds an `*OrphanedKeyslotError` whose `Keyslot` is the slot to remove | `luks2` |
 | `ErrTokenNotFound` | `RemoveToken` found no token at that id (`SetToken` writes the id whether or not one is there) | `luks2` |
 | `ErrNoSpace` | All 32 token slots are in use (`AddToken`, `Enroll`), or the header's JSON area cannot hold the new token | `luks2` |
 | `ErrInvalidArgument` | A helper path that is not absolute or not configured, a negative line number, or a token with no type (`FromToken`) | `keyprovider` |

@@ -7,6 +7,7 @@ package luks2
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"strconv"
 
@@ -73,9 +74,10 @@ func keyslotInfoFor(metadata *header.Metadata, slot int, op, path string) (Keysl
 // pass outside MinPassphraseLength..MaxPassphraseLength is ErrInvalidCredential.
 //
 // The new keyslot is read back before this returns, and removed again if it does
-// not open. If that removal fails too, the error says so and the keyslot may
-// still be on the device. No exclusive open is taken, so a mapped or mounted
-// volume can be changed.
+// not open. If that removal fails too, the keyslot may still be on the device:
+// the error matches ErrOrphanedKeyslot, and errors.As finds an
+// *OrphanedKeyslotError in it that names the keyslot. No exclusive open is
+// taken, so a mapped or mounted volume can be changed.
 func (v *Volume) AddKeyslot(ctx context.Context, key *Key, pass enclave.ByteAccess, p KeyslotParams) (KeyslotInfo, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -122,6 +124,7 @@ func (v *Volume) AddKeyslot(ctx context.Context, key *Key, pass enclave.ByteAcce
 
 	priority := onDiskPriority(p.Priority)
 
+	before := maps.Clone(metadata.Keyslots)
 	var slot int
 	err = secret.Borrow(op, pass, func(b []byte) error {
 		if verr := validatePassphraseBytes(b); verr != nil {
@@ -132,7 +135,7 @@ func (v *Volume) AddKeyslot(ctx context.Context, key *Key, pass enclave.ByteAcce
 		return aerr
 	})
 	if err != nil {
-		return KeyslotInfo{}, errAt(op, v.path, err)
+		return KeyslotInfo{}, errAt(op, v.path, nameOrphanedKeyslot(err, before, metadata.Keyslots))
 	}
 
 	return keyslotInfoFor(metadata, slot, op, v.path)
