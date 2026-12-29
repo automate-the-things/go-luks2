@@ -604,7 +604,8 @@ func createArgon2KDF(kdfType string, opts formatOptionsForTest, saltB64 string) 
 
 	// Hold the KDF to header.ValidateKDFCost, so nothing written is refused on read.
 	if err := header.ValidateKDFCost(kdf); err != nil {
-		return nil, wrapSameKind(err, errs.ErrInvalidArgument, "refusing to write an Argon2 keyslot the read path would refuse")
+		return nil, &errs.Error{Kind: errs.KindOf(err, errs.ErrInvalidArgument),
+			Detail: "refusing to write an Argon2 keyslot the read path would refuse", Err: err}
 	}
 	return kdf, nil
 }
