@@ -1,6 +1,6 @@
 # Volumes — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
+> **Status: NORMATIVE** · Last verified: 2026-12-29 against 14e1cf3c
 > Conflicts with this document are defects. Fix them here first.
 
 `luks2` creates, opens, mounts and closes LUKS2 volumes. It is a thin layer
@@ -48,6 +48,10 @@ other is a defect in whichever is behind.
   verb use the shared option parser. `mount` and `wipe` refuse a surplus
   positional argument; every other verb ignores it, and the verbs that do no
   option parsing also ignore an option given after their required arguments.
+- `info`, `keyslots`, `header show`, `header secondary` and `token list`,
+  `show`, `remove`, `free`, `exists` and `count` refuse an option given in place
+  of `<device>` as a usage error (exit 1) that names the option. Give a device
+  whose name starts with a dash as `./-name`.
 - The exit status is 0 on success and, on failure, one of the codes in
   [Exit status](#exit-status).
 - The destructive commands, `wipe`, `header restore` and `create` on a block
@@ -168,10 +172,13 @@ is still the file this run created) and the command exits with the failure's
 status.
 
 If step 5 or 6 fails, the command prints the error on stderr, keeps the
-formatted container and exits with the failure's status. After a failed step 5
-it prints the `losetup -f --show` command that attaches the file by hand. After
-a failed step 6 it detaches the loop device from step 5, and prints a
-`losetup -d` command only when that detach fails. A failed step 6 normally
+formatted container and exits with the failure's status. After a failed
+step 6 it first detaches the loop device from step 5, and prints a `losetup -d`
+command only when that detach fails. After either failure it then prints, on
+stderr, the commands for every step that is left: `losetup -f --show` to attach
+the file, `luks2 open` (with the `--key-file` you gave), and the `mkfs` command
+with the label. Run them as root in one shell; if `luks-auto` is already in use,
+put another name in the last two. A failed step 6 normally
 leaves no mapping, but if the error says the mapping may still be live, close
 `luks-auto` yourself. The name is always `luks-auto`, so creating a second file
 volume while one is open stops here.
@@ -387,7 +394,8 @@ luks2 info <device>
 ```
 
 Prints a summary from the current header: of the two copies, the valid one with the higher sequence id, as cryptsetup chooses. Works on a block device, a loop
-device or a container file.
+device or a container file. An option given in place of `<device>` is a usage
+error (exit 1).
 
 ```
 $ luks2 info /srv/data.luks
