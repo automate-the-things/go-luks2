@@ -1128,7 +1128,7 @@ func firstKeyslotGap(used []keyslotExtent, start, end, size int64) (int64, bool)
 	return cursor, ok
 }
 
-// wipeKeyslotArea overwrites a keyslot area, screening the keyslot itself since KillKeyslot reaches it without a passphrase.
+// wipeKeyslotArea overwrites a keyslot area, screening the keyslot itself since RemoveKeyslot reaches it without a passphrase.
 func wipeKeyslotArea(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, id string, keyslot *header.Keyslot) error {
 	if err := header.ValidateKeyslot(id, keyslot); err != nil {
 		return err

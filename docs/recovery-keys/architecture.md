@@ -51,7 +51,7 @@ just bytes to cryptsetup and the printed text is exactly those bytes.
 
 Recovery-key rendering and parsing live in `internal/recoverykey`: `Format` (the enum), `Len`, `Render`, `Hash`, `Credential`,
 `FirstLine` and `Decode` (the tolerant decode for keyslots that hold the
-decoded bytes; reached only through the unexported `parseLegacyRecoveryKey`). `pkg/luks2` exports `RecoveryKeyFormat` (`uint8` enum,
+decoded bytes; no production code calls it, only tests do). `pkg/luks2` exports `RecoveryKeyFormat` (`uint8` enum,
 `RecoveryDashed`/`RecoveryHex`/`RecoveryBase64`) over it, used by
 `NewRecoveryKey`/`(*Volume).AddRecoveryKey`.
 

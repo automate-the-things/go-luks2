@@ -170,7 +170,7 @@ func trimmedField(b []byte) string {
 // sequence id, as cryptsetup chooses (readCurrentHeader) -- under the shared
 // lock. It does not require a valid header to have been written yet by
 // anything other than Format -- with no valid copy it fails with ErrNotLUKS2
-// or ErrInvalidHeader, same as the old ReadHeader.
+// or ErrInvalidHeader.
 func (v *Volume) Header(ctx context.Context) (*Header, error) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
