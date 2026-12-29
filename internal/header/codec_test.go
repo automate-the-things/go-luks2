@@ -6,6 +6,7 @@ package header
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -202,6 +203,55 @@ func writtenContainer(t *testing.T) (*os.File, *Metadata) {
 		t.Fatalf("WriteHeaderTo: %v", err)
 	}
 	return f, metadata
+}
+
+// TestSecondaryScanWrapsItsCause destroys the primary and damages the
+// secondary: the refusal says "invalid LUKS header" once, and errors.Is
+// reaches the cause, except an unsupported checksum algorithm, which a caller
+// would take for a header this package does not support.
+func TestSecondaryScanWrapsItsCause(t *testing.T) {
+	hdr := BinaryHeader{}
+	checksumOffset := int64(binary.Size(hdr.Magic) + binary.Size(hdr.Version) + binary.Size(hdr.HeaderSize) +
+		binary.Size(hdr.SequenceID) + binary.Size(hdr.Label))
+	tests := []struct {
+		name       string
+		offset     int64 // in the secondary copy
+		data       string
+		text       string
+		is, isNot  error
+		emptyMedia bool
+	}{
+		{name: "magic", data: "XXXXXX", text: "invalid LUKS magic at offset 16384", is: errs.ErrInvalidHeader, isNot: ErrUnsupportedLUKSVersion},
+		{name: "version", offset: int64(binary.Size(hdr.Magic)), data: "\x00\x07", text: "unsupported LUKS version: 7", is: ErrUnsupportedLUKSVersion, isNot: ErrUnsupportedHeaderChecksum},
+		{name: "checksum algorithm", offset: checksumOffset, data: "sha512", text: `checksum algorithm "sha512": header checksum algorithm is not sha256`, is: errs.ErrInvalidHeader, isNot: ErrUnsupportedHeaderChecksum},
+		{name: "no bytes", emptyMedia: true, text: "failed to read header", is: io.EOF, isNot: ErrUnsupportedLUKSVersion},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, _ := writtenContainer(t)
+			if _, err := f.WriteAt([]byte("XXXXXX"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteAt([]byte(tt.data), int64(HeaderMinSize)+tt.offset); err != nil {
+				t.Fatal(err)
+			}
+			if tt.emptyMedia {
+				if err := f.Truncate(0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, _, err := ReadSecondaryHeaderFrom(f)
+			if errs.KindOf(err, nil) != errs.ErrInvalidHeader || !errors.Is(err, tt.is) || errors.Is(err, tt.isNot) {
+				t.Fatalf("got %v, want kind ErrInvalidHeader, matching %v and not %v", err, tt.is, tt.isNot)
+			}
+			if n := strings.Count(err.Error(), "invalid LUKS header"); n != 1 {
+				t.Errorf("%q names its kind %d times, want once", err, n)
+			}
+			if !strings.HasPrefix(err.Error(), "luks2: ") || strings.Count(err.Error(), "luks2: ") != 1 || !strings.Contains(err.Error(), tt.text) {
+				t.Errorf("%q does not start with one package prefix and contain %q", err, tt.text)
+			}
+		})
+	}
 }
 
 func TestEncodeMetadataForHeaderRefusesMetadataThatDoesNotFit(t *testing.T) {
