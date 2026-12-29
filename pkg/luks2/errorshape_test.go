@@ -136,11 +136,6 @@ func TestVolumeMethodErrorsNameTheKindOnce(t *testing.T) {
 	defer func() { _ = v.Close() }()
 	calls := volumeErrorShapeCalls()
 	delete(calls, "Erase") // needs no header
-	// The scan for a secondary header puts the text of its cause in its
-	// Detail, where the kind is only words.
-	for _, name := range []string{"SecondaryHeader", "RestorePrimaryHeader", "ReplacePrimaryHeader"} {
-		delete(calls, name)
-	}
 	invalidHeader := 0
 	for name, c := range calls {
 		err := c.run(v, context.Background())
@@ -156,6 +151,13 @@ func TestVolumeMethodErrorsNameTheKindOnce(t *testing.T) {
 	if invalidHeader == 0 {
 		t.Error("no method reported the missing header")
 	}
+}
+
+// TestArgon2CostRefusalNamesTheKindOnce covers the refusal of a new keyslot's
+// Argon2 cost, which wraps a cause of the same kind.
+func TestArgon2CostRefusalNamesTheKindOnce(t *testing.T) {
+	_, err := createArgon2KDF(kdfTypeArgon2id, formatOptionsForTest{Argon2Memory: -1}, "c2FsdA==")
+	requireKindOnce(t, err, ErrInvalidArgument)
 }
 
 // TestVolumeMethodErrorsAreClassified checks every Volume method's refusal on a closed, read-only or canceled volume is one classified *errs.Error.
