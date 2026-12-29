@@ -138,25 +138,30 @@ func killKeyslotLocked(ctx context.Context, dev *keyslotDevice, keyslot int) err
 // an OrphanedKeyslotError matches ErrKeyProvider. None carries credential
 // material.
 
-// OrphanedKeyslotError reports a keyslot holding a live credential that no
-// token describes and that could not be removed.
+// OrphanedKeyslotError reports a keyslot that was added, that the operation
+// then gave up, and that could not be removed. Either the token that was to
+// describe it could not be written, and the keyslot holds a live credential, or
+// the keyslot did not open when it was read back.
 //
 // It names the slot because that number is the only way back: an operator
-// removes it with `luks2 killslot <device> <n>`, and no other record of it
-// exists anywhere.
+// removes it with `luks2 killslot <device> <n>`, and nothing else on the device
+// tells it apart from a keyslot in use.
 type OrphanedKeyslotError struct {
-	// Keyslot is the slot holding the credential.
+	// Keyslot is the slot left on the device.
 	Keyslot int
 
-	// Err is why the token could not be written -- the original failure.
+	// Err is why the keyslot was given up -- the original failure: the token
+	// write, or the read-back.
 	Err error
 
-	// Cause is why the keyslot could not then be removed.
+	// Cause is why the keyslot could not then be removed. After a failed
+	// read-back one error reports both failures, and Err and Cause are that
+	// error.
 	Cause error
 }
 
 func (e *OrphanedKeyslotError) Error() string {
-	return fmt.Sprintf("%s: keyslot %d holds a credential no token describes: the token write failed (%v) and the keyslot could not be removed (%v). Remove it with: luks2 killslot <device> %d",
+	return fmt.Sprintf("%s: keyslot %d was added, but its token could not be written or it did not open when it was read back (%v), and the keyslot could not be removed (%v). Remove it with: luks2 killslot <device> %d",
 		ErrOrphanedKeyslot.Error(), e.Keyslot, strings.TrimPrefix(fmt.Sprint(e.Err), "luks2: "),
 		strings.TrimPrefix(fmt.Sprint(e.Cause), "luks2: "), e.Keyslot)
 }

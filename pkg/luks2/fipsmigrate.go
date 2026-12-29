@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -276,9 +277,10 @@ func migrateToFIPS(ctx context.Context, device string, passphrase []byte, opts *
 	slot, reusable := header.CanonicalKeyslotID(openedID)
 	reusable = reusable && keyslotFIPSApproved(metadata.Keyslots[openedID])
 	if !reusable {
+		before := maps.Clone(metadata.Keyslots)
 		added, err := addKeyslotWithMasterKey(ctx, dev, hdr, metadata, masterKey, passphrase, addOpts, callerSuppliedCredential)
 		if err != nil {
-			return fail("add keyslot", fipsStateOriginals, err)
+			return fail("add keyslot", fipsStateOriginals, nameOrphanedKeyslot(err, before, metadata.Keyslots))
 		}
 		slot = added
 		result.KeyslotAdded = true
