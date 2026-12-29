@@ -30,7 +30,7 @@ an accident of a stricter parser.
   path and options and pins the descriptor; it reads no header.
 - **A force flag on the primary-header restore.** Rejected: the public API
   takes no boolean arguments, so the unconditional restore is its own method,
-  `ReplacePrimaryHeader` (`pkg/luks2/header_v2.go`). The `make api-diff`
+  `ReplacePrimaryHeader` (`pkg/luks2/headeraccess.go`). The `make api-diff`
   disposition baseline (`test/tools/apidump/baseline/disposition-luks2.tsv`)
   records the force-option form as deleted, so it cannot come back unnoticed.
 - **Indented JSON, and Go's default HTML escaping.** Rejected: the JSON area

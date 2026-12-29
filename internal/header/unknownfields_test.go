@@ -102,7 +102,7 @@ func TestTokenSurvivesAMetadataRewrite(t *testing.T) {
 	metadata.ensureRequiredObjects()
 
 	// The rewrite: marshal the whole blob, as WriteHeaderTo does, then read
-	// it back, as ReadHeader does.
+	// it back with json.Unmarshal, as ParseJSONMetadata does.
 	blob, err := json.Marshal(metadata)
 	if err != nil {
 		t.Fatalf("failed to marshal metadata: %v", err)

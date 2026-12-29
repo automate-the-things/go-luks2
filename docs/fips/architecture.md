@@ -32,7 +32,7 @@ could be chosen or run:
   before any derivation runs.
 
 The data cipher of a rotation has its own check, not a `RequireKDF` call:
-`reencryptFIPSCipher` (`pkg/luks2/reencrypt_v2.go`) accepts only
+`reencryptFIPSCipher` (`pkg/luks2/reencryptvolume.go`) accepts only
 `aes-xts-plain64` in FIPS mode. `Volume.Reencrypt` and `Volume.ResumeReencrypt`
 call it before they write anything, and the refusal matches both `ErrFIPSNotApproved` and
 `ErrUnsupported`.
