@@ -7,13 +7,19 @@
 package luks2
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"errors"
+	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
+
+	"github.com/jeremyhahn/go-luks2/internal/header"
 )
 
 // cheapKeyslotParams keeps Enroll's keyslot at the fixtures' cost, so these
@@ -221,6 +227,125 @@ func TestVolumeEnrollRollsBackTheKeyslotIfTheTokenWriteFails(t *testing.T) {
 	}
 	if len(after) != len(before) {
 		t.Errorf("keyslot count = %d, want %d: the rollback left a slot behind", len(after), len(before))
+	}
+}
+
+// orphanNextKeyslot makes the next keyslot v adds, slot 1 of a fixture with
+// one, fail its read-back, and makes the header write that would take it back
+// out fail with the returned error.
+func orphanNextKeyslot(t *testing.T, v *Volume, path string) error {
+	t.Helper()
+	_, metadata, err := readHeaderForTest(path)
+	if err != nil {
+		t.Fatalf("ReadHeader failed: %v", err)
+	}
+	area := metadata.Keyslots["0"].Area
+	offset, err := strconv.ParseInt(area.Offset, 10, 64)
+	if err != nil {
+		t.Fatalf("keyslot 0 area offset: %v", err)
+	}
+	size, err := strconv.ParseInt(area.Size, 10, 64)
+	if err != nil {
+		t.Fatalf("keyslot 0 area size: %v", err)
+	}
+
+	boom := errors.New("header write failed (simulated)")
+	headerWrites := 0
+	v.sys.keyslotWriteStep = func(_ context.Context, _ *keyslotDevice, op string) error {
+		if op != "write the LUKS2 header" {
+			return nil
+		}
+		if headerWrites++; headerWrites > 1 {
+			return boom
+		}
+		// The new area follows keyslot 0's; its material is on the device by now.
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_, err = f.WriteAt(bytes.Repeat([]byte{0xa5}, 4096), offset+size)
+		return errors.Join(err, f.Close())
+	}
+	return boom
+}
+
+// assertUnverifiedOrphan: err names slot 1 in an *OrphanedKeyslotError, says
+// what happened, and the header still holds the keyslot.
+func assertUnverifiedOrphan(t *testing.T, err, boom error, path string) {
+	t.Helper()
+	for _, want := range []error{ErrOrphanedKeyslot, ErrWrongKey, boom} {
+		if !errors.Is(err, want) {
+			t.Errorf("error = %v, want it to match %v", err, want)
+		}
+	}
+	var orphan *OrphanedKeyslotError
+	if !errors.As(err, &orphan) {
+		t.Fatalf("error = %v, want an *OrphanedKeyslotError", err)
+	}
+	if orphan.Keyslot != 1 {
+		t.Errorf("orphan keyslot = %d, want 1", orphan.Keyslot)
+	}
+	if text := err.Error(); !strings.Contains(text, "keyslot 1 was written and could not be verified") || strings.Contains(text, "token write failed") {
+		t.Errorf("Error() = %q, want the failed read-back and no token write", text)
+	}
+	_, metadata, err := readHeaderForTest(path)
+	if err != nil {
+		t.Fatalf("ReadHeader failed: %v", err)
+	}
+	if _, present := metadata.Keyslots["1"]; !present {
+		t.Error("keyslot 1 is not in the header, so it is not orphaned")
+	}
+}
+
+func TestVolumeEnrollNamesAnUnverifiedKeyslotItCannotRemove(t *testing.T) {
+	defer parallel(t)()
+	path := formattedVolumeImage(t, "enroll-unverified.img", "", "")
+	v := txnVolume(t, path)
+	key := txnKey(t, v)
+	boom := orphanNextKeyslot(t, v, path)
+
+	provider := &fakeKeyProvider{credential: []byte("a-credential-that-is-stranded"), token: Token{Type: "x-provider"}}
+	_, err := v.Enroll(context.Background(), key, provider, cheapKeyslotParams())
+	assertUnverifiedOrphan(t, err, boom, path)
+}
+
+// TestNameOrphanedKeyslot: only an untyped orphan whose slot is known is given
+// the type; every other error comes back as it was.
+func TestNameOrphanedKeyslot(t *testing.T) {
+	before := map[string]*header.Keyslot{"0": nil}
+	added := map[string]*header.Keyslot{"0": nil, "3": nil}
+	plain := errors.New("plain")
+	typed := &OrphanedKeyslotError{Keyslot: 7, Err: plain, Cause: plain}
+
+	for name, tc := range map[string]struct {
+		err   error
+		after map[string]*header.Keyslot
+		slot  int // -1: err is returned unchanged
+	}{
+		"not an orphan":  {plain, added, -1},
+		"already typed":  {typed, added, -1},
+		"no added slot":  {ErrOrphanedKeyslot, before, -1},
+		"malformed id":   {ErrOrphanedKeyslot, map[string]*header.Keyslot{"x": nil}, -1},
+		"bare sentinel":  {ErrOrphanedKeyslot, added, 3},
+		"module error":   {&Error{Kind: ErrIO, Detail: "rollback", Err: ErrOrphanedKeyslot}, added, 3},
+		"kind, no cause": {&Error{Kind: ErrOrphanedKeyslot}, added, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := nameOrphanedKeyslot(tc.err, before, tc.after)
+			if got.Error() != tc.err.Error() {
+				t.Errorf("text = %q, want %q", got, tc.err)
+			}
+			if tc.slot < 0 {
+				if got != tc.err {
+					t.Errorf("error = %#v, want it unchanged", got)
+				}
+				return
+			}
+			var orphan *OrphanedKeyslotError
+			if !errors.As(got, &orphan) || orphan.Keyslot != tc.slot {
+				t.Errorf("error = %#v, want an *OrphanedKeyslotError for keyslot %d", got, tc.slot)
+			}
+		})
 	}
 }
 

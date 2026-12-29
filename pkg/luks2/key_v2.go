@@ -87,12 +87,13 @@ func (v *Volume) unlockHeader(ctx context.Context, op string) (*device.Locked, s
 	if err := metadata.CheckRequirementsImplemented(); err != nil {
 		_ = locked.Unlock()
 		detail, _ := unsupportedRequirementDetail(err)
-		finish := "cryptsetup reencrypt --resume-only"
+		// cryptsetup resumes a run that stopped inside its hot zone only after a repair.
+		finish := "cryptsetup reencrypt --resume-only (first cryptsetup repair <device> if the run stopped inside its hot zone)"
 		if resumableReencryption(metadata, v.sys) {
-			finish = "this library's (*Volume).ResumeReencrypt, or " + finish
+			finish = "(*Volume).ResumeReencrypt, or " + finish
 		}
 		return nil, "", nil, errAt(op, v.path, &errs.Error{Kind: ErrUnsupportedRequirement, Err: err,
-			Detail: "activate the volume: " + detail + "; the container must be finished or recovered with the tool that set the requirement (for an interrupted reencryption: " + finish + ") before it can be activated"})
+			Detail: "activate the volume: " + detail + "; finish the operation with the tool that set the requirement; for an interrupted reencryption: " + finish})
 	}
 
 	segmentID, _, err := activationSegmentWithFIPS(metadata, v.sys.fipsMode)

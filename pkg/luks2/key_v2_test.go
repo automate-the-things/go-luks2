@@ -492,7 +492,8 @@ func TestVolumeUnlockRefusesAContainerMidReencryption(t *testing.T) {
 		t.Fatalf("Unlock = %v, want the requirement named", err)
 	}
 	// The header carries no reencrypt keyslot, so ResumeReencrypt refuses it.
-	if text := err.Error(); strings.Contains(text, "ResumeReencrypt") || !strings.Contains(text, "cryptsetup reencrypt --resume-only") {
+	if text := err.Error(); strings.Contains(text, "ResumeReencrypt") || !strings.Contains(text, "cryptsetup reencrypt --resume-only") ||
+		!strings.Contains(text, "cryptsetup repair <device>") {
 		t.Fatalf("Unlock = %v, want cryptsetup named alone", err)
 	}
 	if kdfCalls != 0 {
@@ -527,7 +528,7 @@ func TestVolumeUnlockNamesResumeReencryptForARunItFinishes(t *testing.T) {
 	if !errors.Is(err, ErrUnsupportedRequirement) {
 		t.Fatalf("Unlock = %v, want ErrUnsupportedRequirement", err)
 	}
-	for _, want := range []string{"(*Volume).ResumeReencrypt", "cryptsetup reencrypt --resume-only"} {
+	for _, want := range []string{"(*Volume).ResumeReencrypt", "cryptsetup reencrypt --resume-only", "cryptsetup repair <device>"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Unlock = %v, want it to name %s", err, want)
 		}
