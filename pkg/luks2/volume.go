@@ -114,13 +114,6 @@ func WithLockWait(d time.Duration) Option {
 	return func(o *options) { o.lockWait, o.lockWaitSet = d, true }
 }
 
-// withTestSys replaces the sys Open would otherwise default, for a test in
-// this package that needs a seam Open's public options have no room for.
-// Unexported: there is no route to it outside pkg/luks2.
-func withTestSys(sys volumeSys) Option {
-	return func(o *options) { o.sys = &sys }
-}
-
 // Volume is a pinned descriptor on one LUKS2 device or file, and nothing
 // else: Open does not require a valid header, because RestorePrimaryHeader
 // and Erase must work on a damaged one. Every method takes the lock it

@@ -697,7 +697,7 @@ func createDigest(masterKey enclave.ByteAccess, hashAlgo string, sys volumeSys) 
 		Iterations: &digestIterations,
 	}
 
-	// Derive to the digest hash's output length; verifyMasterKey derives to the stored length.
+	// Derive to the digest hash's output length; evaluateDigest derives to the stored length.
 	digestLen, err := hashOutputLen(hashAlgo)
 	if err != nil {
 		return nil, "", err

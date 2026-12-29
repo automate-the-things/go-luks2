@@ -89,24 +89,6 @@ func recoveryToken() *LegacyToken {
 	return &LegacyToken{Type: recoveryTokenType}
 }
 
-// parseLegacyRecoveryKey decodes a formatted recovery key into its key material in protected memory, for volumes whose keyslot holds the decoded bytes; use ParseRecoveryKey otherwise.
-func parseLegacyRecoveryKey(formatted string) (enclave.ByteAccess, error) {
-	if len(formatted) == 0 {
-		return nil, &errs.Error{Kind: errs.ErrInvalidCredential, Detail: "recovery key is empty"}
-	}
-
-	// One copy, into locked memory. []byte(formatted) is the last ordinary
-	// allocation the key sees, and custody.Adopt's enclave takes ownership of it
-	// and wipes it.
-	held, err := custody.Adopt("recovery key", []byte(formatted))
-	if err != nil {
-		return nil, err
-	}
-	defer custody.Release(held)
-
-	return recoverykey.Decode(custody, held)
-}
-
 // RecoveryKey is a generated recovery credential, obtainable only from
 // NewRecoveryKey. That restriction is deliberate: AddRecoveryKey enrolls the
 // credential under the library-generated KDF exemption (a relaxed PBKDF2
@@ -246,9 +228,8 @@ func (r *RecoveryKey) Destroy() {
 // ParseRecoveryKey normalizes a typed-or-pasted recovery key that the caller
 // has already placed in protected memory: trims surrounding whitespace and
 // refuses anything that cannot be a single-line credential. text stays the
-// caller's; the result is a new enclave, which the caller must Destroy. Unlike
-// the internal parseLegacyRecoveryKey, the input never passes through a Go
-// string at this boundary.
+// caller's; the result is a new enclave, which the caller must Destroy. The
+// input never passes through a Go string at this boundary.
 //
 // Case and dashes are kept: they are part of the passphrase. Text that is empty
 // or spans more than one line is ErrInvalidCredential. A nil or destroyed

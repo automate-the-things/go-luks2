@@ -72,10 +72,10 @@ in play, and they differ by what they judge:
   rotation, and the area cipher on that volume.
 - **Checks with no volume, and the checks that plan around what is already on
   disk**, use the process mode. The public `KDFParams.Validate()` and
-  `FormatParams.Validate()` read `fips.Probe` directly; they, and the
-  Argon2 cost check of `AddKeyslot`, `ChangeKeyslot` and `Enroll` when no KDF
-  type is named (`callerArgon2Options`), are the only checks of
-  caller-supplied KDF parameters that do. The unlock scan's cost budget, the
+  `FormatParams.Validate()` read `fips.Probe` directly, and are the only checks
+  of caller-supplied KDF parameters that do. `AddKeyslot`, `ChangeKeyslot` and
+  `Enroll` check the Argon2 cost in `KDFParams.validateWith`, under the
+  volume's own mode. The unlock scan's cost budget, the
   check that a removal leaves a usable keyslot, the choice of the digest a new
   keyslot joins, verification of a supplied volume key, `MigrateToFIPS`'s
   digest walk, and digest calibration also read `fips.Probe` directly

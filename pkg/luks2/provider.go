@@ -207,8 +207,9 @@ func nameOrphanedKeyslot(err error, before, after map[string]*header.Keyslot) er
 }
 
 // unverifiedKeyslotError carries the *OrphanedKeyslotError of a keyslot that
-// failed its read-back. It keeps the cause's message, because the text of
-// OrphanedKeyslotError reports a failed token write and none was attempted.
+// failed its read-back. It keeps the cause's message, which already says why
+// the keyslot was given up and why it could not be removed; the text of
+// OrphanedKeyslotError would repeat it for each of the two.
 type unverifiedKeyslotError struct {
 	cause  error
 	orphan *OrphanedKeyslotError

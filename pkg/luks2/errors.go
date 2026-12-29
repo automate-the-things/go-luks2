@@ -118,7 +118,7 @@ var (
 	// Every open of a device in this package goes through internal/device, which
 	// raises it: device.OpenPinned opens the path a Volume is pinned to, and
 	// Locked.Claim reopens the locked descriptor exclusively for a destructive
-	// write. The reads by path (openDevice, and the reads past the page cache)
+	// write. The reads by path, which are the reads past the page cache,
 	// share the same classification. It wraps the original *fs.PathError -- so
 	// errors.Is(err, os.ErrPermission) stays true of the same value and a caller
 	// that already branched on the standard library's sentinel does not have to
@@ -150,8 +150,7 @@ var (
 	// that is reported as ErrInvalidHeader instead: there is no comparison
 	// outcome to leak, and telling an operator their key failed verification
 	// when nothing verified it sends them to the credential rather than to the
-	// header. verifyMasterKey states the boundary and why it sits exactly
-	// there.
+	// header. verifyMasterKeyWithFIPS draws that boundary.
 	ErrWrongKey = errors.New("luks2: master key verification failed")
 
 	// ErrInvalidVolumeKey folded into ErrInvalidCredential:
@@ -233,7 +232,7 @@ var (
 
 	// ErrSHA1NotWritten folded into ErrInvalidArgument: a
 	// request to WRITE SHA-1 into a keyslot or digest -- a PBKDF2-SHA1 KDF
-	// (KDFTypePBKDF2SHA1, or a "sha1" hash for a new keyslot or a format) or
+	// ("pbkdf2-sha1", or a "sha1" hash for a new keyslot or a format) or
 	// a SHA-1 anti-forensic split. SHA-1 is deprecated for key derivation
 	// and not FIPS-approved for it, so this package reads it -- to open
 	// volumes cryptsetup and LUKS1 wrote -- and never writes it. Kind is ErrInvalidArgument and Err is ErrUnsupported, with
@@ -643,15 +642,15 @@ var (
 	// build one from.
 
 	// ErrOrphanedKeyslot indicates a credential was written to a new keyslot,
-	// the operation then failed, AND the keyslot could not be removed again.
+	// the operation then gave the keyslot up, AND the keyslot could not be removed again.
 	// The failure is either the token write that was to identify the keyslot,
 	// or the read-back that every added keyslot must pass.
 	//
 	// It needs a human. The header may still name the keyslot, and nothing
-	// else on the device tells it apart from one in use. The error of
-	// Volume.Enroll and Volume.AddRecoveryKey carries an *OrphanedKeyslotError
-	// with the slot number; an error of another call names the keyslot in its
-	// message.
+	// else on the device tells it apart from one in use. errors.As finds an
+	// *OrphanedKeyslotError with the slot number in the error of every call
+	// that adds a keyslot: Volume.AddKeyslot, Volume.Enroll,
+	// Volume.AddRecoveryKey and Volume.MigrateToFIPS.
 	ErrOrphanedKeyslot = errors.New("luks2: orphaned keyslot")
 )
 
