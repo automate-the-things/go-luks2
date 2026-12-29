@@ -113,8 +113,8 @@ type Metadata struct {
 	// structure, and that is a deliberate trade rather than an oversight.
 	// The alternatives were worse: a logger in a Layer-0 primitive
 	// imposes a logging decision on every embedding application, a variadic
-	// option on ReadHeader permanently widens the package's simplest entry
-	// point to serve a rare diagnostic, and a second sibling read invites
+	// option on the header reads permanently widens the package's simplest entry
+	// points to serve a rare diagnostic, and a second sibling read invites
 	// the two readers to drift -- which is the failure mode this package has
 	// hit repeatedly. A json:"-" field costs nothing at any call site and
 	// adds no second way to read a header.
@@ -123,7 +123,7 @@ type Metadata struct {
 	// cannot reach the disk; it is not maintained as a caller mutates the
 	// metadata; and it says nothing about what a subsequent write will
 	// contain. What it is for is the one thing a caller could not previously
-	// learn: that a ReadHeader -> mutate -> WriteHeader cycle is about to
+	// learn: that a read, mutate, write cycle is about to
 	// drop these entries from the on-disk header, which is a repair an
 	// operator should be able to find out about afterwards.
 	DroppedNullEntries []DroppedEntry `json:"-"`
@@ -161,7 +161,7 @@ func (m Metadata) MarshalJSON() ([]byte, error) {
 	return m.unknown.mergeInto(typed, metadataObjectHeader)
 }
 
-// DroppedEntry identifies one metadata entry removed by ReadHeader because the
+// DroppedEntry identifies one metadata entry removed by a header read because the
 // header spelled it as JSON null.
 //
 // Kind is what the id names -- "keyslot" or "token" -- and it is carried
@@ -499,7 +499,7 @@ type Digest struct {
 	// LOAD-BEARING, in this library and in cryptsetup, and it has two readers
 	// rather than one.
 	//
-	// The internal reader is verifyMasterKey, which consults it BEFORE any
+	// The internal reader is pkg/luks2's verifyMasterKeyWithFIPS, which consults it BEFORE any
 	// derivation and skips every digest that does not name the keyslot being
 	// opened. Trying every digest against a key recovered from ONE keyslot
 	// accepts that key on the strength of an attestation made about a
@@ -516,8 +516,8 @@ type Digest struct {
 	// a header's coverage means the same thing to this library and to
 	// cryptsetup, rather than being enforced by one and ignored by the other.
 	//
-	// AddKey appends to it, KillKeyslot and the null-normalization sweep strip
-	// from it. Those are maintenance, not consumption; the two readers above
+	// Adding a keyslot appends to it, removing one and the null-normalization
+	// sweep strip from it. Those are maintenance, not consumption; the two readers above
 	// are what the maintenance is for.
 	Keyslots []string `json:"keyslots"`
 
@@ -572,7 +572,7 @@ type Config struct {
 // that does not understand a feature to leave it alone.
 //
 // WHAT THIS PACKAGE DOES WITH IT. A mandatory requirement it does not implement
-// does NOT stop a read -- ReadHeader parses the container and exposes the
+// does NOT stop a read -- ReadHeaderCopyFrom parses the container and exposes the
 // requirement, because a flag whose purpose is to warn is useless if reading it
 // is what fails, and an operator diagnosing an interrupted reencryption needs to
 // see it. It stops every WRITE: EncodeMetadata refuses with an

@@ -44,7 +44,7 @@ type fipsMigrationOptionsForTest struct {
 	Hash string
 
 	// PBKDFIterTime and PBKDFIterations cost the new keyslot exactly as the
-	// AddKeyOptions fields of the same names do.
+	// addKeyOptionsForTest fields of the same names do.
 	PBKDFIterTime   int
 	PBKDFIterations int
 }
@@ -163,7 +163,7 @@ func migrateToFIPS(ctx context.Context, device string, passphrase []byte, opts *
 			Detail: "PBKDF2 hash " + strconv.Quote(o.Hash) + " is not one FIPS mode can run (sha256, sha384, sha512)",
 		})
 	}
-	// The new keyslot's cost is judged where AddKey judges it, in createKDF,
+	// The new keyslot's cost is judged where AddKeyslot judges it, in createKDF,
 	// which runs before anything is written.
 	addOpts := &addKeyOptionsForTest{
 		KDFType:         kdfTypePBKDF2,
@@ -273,7 +273,7 @@ func migrateToFIPS(ctx context.Context, device string, passphrase []byte, opts *
 
 	result := &fipsMigrationResultForTest{}
 
-	// 3. Add keyslot through AddKey's code, under the lock held here.
+	// 3. Add keyslot through AddKeyslot's code, under the lock held here.
 	slot, reusable := header.CanonicalKeyslotID(openedID)
 	reusable = reusable && keyslotFIPSApproved(metadata.Keyslots[openedID])
 	if !reusable {

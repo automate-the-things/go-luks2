@@ -49,7 +49,7 @@ type keyslotPlan struct {
 	area areacipher.Transform
 }
 
-// screenKeyslot makes every rejection unlockKeyslot can make without the passphrase, through the same validators, and returns the plan; failures keep their sentinels.
+// screenKeyslot makes every rejection unlockKeyslotFrom can make without the passphrase, through the same validators, and returns the plan; failures keep their sentinels.
 func screenKeyslot(id string, keyslot *header.Keyslot, digests map[string]*header.Digest, segments map[string]*header.Segment, fipsMode func() fips.Mode) (keyslotPlan, error) {
 	var plan keyslotPlan
 
@@ -79,7 +79,7 @@ func screenKeyslot(id string, keyslot *header.Keyslot, digests map[string]*heade
 		return plan, &errs.Error{Kind: ErrKeyslotNotFound, Detail: fmt.Sprintf("luks2 keyslot %q: declares KDF parameters the derivation refuses", id), Err: err}
 	}
 
-	// From here the order mirrors unlockKeyslot's, so the same cause is reported first.
+	// From here the order mirrors unlockKeyslotFrom's, so the same cause is reported first.
 	var err error
 	plan.areaOffset, err = parseSize(keyslot.Area.Offset)
 	if err != nil {
@@ -132,7 +132,7 @@ func screenKeyslot(id string, keyslot *header.Keyslot, digests map[string]*heade
 		return plan, &errs.Error{Kind: ErrKeyslotNotFound, Detail: fmt.Sprintf("luks2 keyslot %q: declares an anti-forensic hash the merge refuses", id), Err: err}
 	}
 
-	// A keyslot no digest attests is refused with verifyMasterKey's ErrInvalidHeader and wording (unverifiableKeyslotError).
+	// A keyslot no digest attests is refused with verifyMasterKeyWithFIPS's ErrInvalidHeader and wording (unverifiableKeyslotError).
 	applicable, usable := keyslotDigestCounts(id, digests, fipsMode)
 	if usable == 0 {
 		return plan, unverifiableKeyslotError(id, applicable)
@@ -246,7 +246,7 @@ func digestCovers(digest *header.Digest, keyslotID string) bool {
 	return header.DigestCovers(digest, keyslotID)
 }
 
-// screenDigest makes every check verifyMasterKey makes before deriving and returns what the derivation needs; the caller must clearBytes expected on every path.
+// screenDigest makes every check verifyMasterKeyWithFIPS makes before deriving and returns what the derivation needs; the caller must clearBytes expected on every path.
 func screenDigest(digest *header.Digest, fipsMode func() fips.Mode) ([]byte, *header.KDF, error) {
 	expected, kdf, err := screenDigestStructure(digest)
 	if err != nil {
@@ -328,7 +328,7 @@ func keyslotDigestCounts(keyslotID string, digests map[string]*header.Digest, fi
 	return applicable, usable
 }
 
-// unverifiableKeyslotError says why no digest can authenticate this keyslot, worded the same from the screen and verifyMasterKey.
+// unverifiableKeyslotError says why no digest can authenticate this keyslot, worded the same from the screen and verifyMasterKeyWithFIPS.
 func unverifiableKeyslotError(keyslotID string, applicable int) error {
 	if applicable == 0 {
 		return &errs.Error{

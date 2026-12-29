@@ -228,9 +228,8 @@ func (r *RecoveryKey) Destroy() {
 // ParseRecoveryKey normalizes a typed-or-pasted recovery key that the caller
 // has already placed in protected memory: trims surrounding whitespace and
 // refuses anything that cannot be a single-line credential. text stays the
-// caller's; the result is a new enclave, which the caller must Destroy. Unlike
-// the internal parseLegacyRecoveryKey, the input never passes through a Go
-// string at this boundary.
+// caller's; the result is a new enclave, which the caller must Destroy. The
+// input never passes through a Go string at this boundary.
 //
 // Case and dashes are kept: they are part of the passphrase. Text that is empty
 // or spans more than one line is ErrInvalidCredential. A nil or destroyed
