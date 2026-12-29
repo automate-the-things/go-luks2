@@ -164,15 +164,27 @@ func batchFlags(f *flags) func() bool {
 	return func() bool { return *batch || *yes }
 }
 
-// deviceArg returns the absolute path of the device a command that takes only
-// a device was given. An option in its place is a usage error, not a path; a
-// device whose name starts with a dash is given as ./-name.
+// refuseOption returns a usage error that names arg if arg is an option given
+// in place of an operand, for a command that does no option parsing. A bare
+// "-" is an operand, as in parse.
+func refuseOption(command, arg string) error {
+	if strings.HasPrefix(arg, "-") && arg != "-" {
+		return &UsageError{Command: command, Detail: fmt.Sprintf("unknown option %s", arg)}
+	}
+	return nil
+}
+
+// deviceArg returns the absolute path of the device given as the first operand
+// of a command that does no option parsing; any later operand, such as a token
+// id, is the caller's to read. An option in place of the device is a usage
+// error, not a path; a device whose name starts with a dash is given as
+// ./-name.
 func deviceArg(command string, args []string) (string, error) {
 	if len(args) < 1 {
 		return "", &UsageError{Command: command, Detail: "want <device>"}
 	}
-	if strings.HasPrefix(args[0], "-") && args[0] != "-" {
-		return "", &UsageError{Command: command, Detail: fmt.Sprintf("unknown option %s", args[0])}
+	if err := refuseOption(command, args[0]); err != nil {
+		return "", err
 	}
 	return absPath(command, args[0])
 }

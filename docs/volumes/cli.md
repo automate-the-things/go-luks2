@@ -51,7 +51,10 @@ other is a defect in whichever is behind.
 - `info`, `keyslots`, `header show`, `header secondary` and `token list`,
   `show`, `remove`, `free`, `exists` and `count` refuse an option given in place
   of `<device>` as a usage error (exit 1) that names the option. Give a device
-  whose name starts with a dash as `./-name`.
+  whose name starts with a dash as `./-name`. `close` refuses an option in place
+  of `<name>`, and `unmount` one in place of `<mountpoint>`, in the same way. A
+  mountpoint that starts with a dash is also given as `./-name`; a mapping name
+  cannot start with one.
 - The exit status is 0 on success and, on failure, one of the codes in
   [Exit status](#exit-status).
 - The destructive commands, `wipe`, `header restore` and `create` on a block
@@ -338,6 +341,7 @@ If `close` fails because the dm-integrity device `<name>_dif` could not be
 removed, `/dev/mapper/<name>` is already gone; run `dmsetup remove <name>_dif`.
 
 A name with no mapping fails with `mapping is not active` (`dmcrypt.ErrNotActive`).
+An option given in place of `<name>` is a usage error (exit 1).
 
 ## mount
 
@@ -380,7 +384,8 @@ Unmounts `<mountpoint>` with no flags. The path is resolved as for
 does not list the resolved path as a mount point, the command prints
 `Not mounted: <resolved path>` and exits 1. If the
 kernel says the mount is busy, the command fails with `unmount syscall
-failed`; find the holder with `fuser -mv <mountpoint>`.
+failed`; find the holder with `fuser -mv <mountpoint>`. An option given in place
+of `<mountpoint>` is a usage error (exit 1).
 
 ```bash
 sudo luks2 unmount /mnt/backup

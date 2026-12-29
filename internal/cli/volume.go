@@ -92,6 +92,10 @@ func runClose(ctx context.Context, e *env, args []string) error {
 		return &UsageError{Command: "close", Detail: "want <name>"}
 	}
 	name := args[0]
+	// No mapping name is lost here: dmcrypt.ValidateName refuses a leading dash.
+	if err := refuseOption("close", name); err != nil {
+		return err
+	}
 
 	// Mount state is checked by the mapping's device, trusted only once Lookup confirms the mapping exists.
 	m, err := e.host.activator.lookup(ctx, name)

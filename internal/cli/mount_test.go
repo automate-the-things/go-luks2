@@ -190,6 +190,52 @@ func TestRunUnmountRefusesAnEmptyPath(t *testing.T) {
 	}
 }
 
+// An option given where unmount expects its mountpoint is a usage error,
+// reported before the mounts are read, even if a file has that name.
+func TestRunUnmountRefusesAnOptionAsTheMountpoint(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, option := range []string{"--x", "-x", "--x=y"} {
+		if err := os.Mkdir(option, 0o700); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+		for _, args := range [][]string{{option, "/mnt/x"}, {option}} {
+			e, _, mnt, stdout, stderr := newTestEnv(&bytes.Buffer{})
+			mnt.mounted = true
+			line := append([]string{"luks2", "unmount"}, args...)
+			if code := dispatch(context.Background(), e, line); code != 1 {
+				t.Errorf("%q: exit status = %d, want 1", line, code)
+			}
+			if want := "usage: unmount: unknown option " + option + "\n"; stderr.String() != want {
+				t.Errorf("%q: stderr = %q, want %q", line, stderr.String(), want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("%q: stdout = %q, want none", line, stdout.String())
+			}
+			if len(mnt.unmountCalls) != 0 {
+				t.Errorf("%q: unmountCalls = %v, want none", line, mnt.unmountCalls)
+			}
+		}
+	}
+}
+
+// A mountpoint whose name starts with a dash is given as ./-name, and an
+// option after the mountpoint is ignored.
+func TestRunUnmountTakesADashNameWithADirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	e, _, mnt, _, _ := newTestEnv(&bytes.Buffer{})
+	mnt.mounted = true
+	if err := runUnmount(context.Background(), e, []string{"./-mnt", "--x"}); err != nil {
+		t.Fatalf("runUnmount: %v", err)
+	}
+	if want := filepath.Join(wd, "-mnt"); len(mnt.unmountCalls) != 1 || mnt.unmountCalls[0] != want {
+		t.Errorf("unmountCalls = %v, want [%s]", mnt.unmountCalls, want)
+	}
+}
+
 // TestRunUnmountRefusesWhenNotMounted also locks docs/volumes/cli.md's
 // "Not mounted" text, which the pre-rewrite CLI printed on stderr for this
 // refusal.

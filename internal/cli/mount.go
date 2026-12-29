@@ -151,6 +151,10 @@ func runUnmount(ctx context.Context, e *env, args []string) error {
 		_, _ = fmt.Fprint(e.stdout, unmountUsage)
 		return &UsageError{Command: "unmount", Detail: "want <mountpoint>"}
 	}
+	// A mountpoint whose name starts with a dash is given as ./-name.
+	if err := refuseOption("unmount", args[0]); err != nil {
+		return err
+	}
 	target, err := mountpointPath("unmount", args[0])
 	if err != nil {
 		return err
