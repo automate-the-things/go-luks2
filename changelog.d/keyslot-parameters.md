@@ -6,3 +6,4 @@
 ### Fixed
 
 - **keyslot-parameters**: The refusal of an unknown KDF type names it as a KDF type, quotes the value and lists the supported types. The refusals of an unknown keyslot cipher, an Argon2 cost and an unsupported integrity segment no longer say the same thing twice. ([#652](../../issues/652))
+- **keyslot-parameters**: An error text names its kind once: a wrapper no longer repeats the kind that its cause prints, and the FIPS mode refusals of a keyslot cipher or key size and the refusals of an unsupported reencryption no longer repeat it in words. `errors.Is` and `errors.As` match as before. ([#652](../../issues/652))

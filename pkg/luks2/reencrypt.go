@@ -84,17 +84,17 @@ func reencryptChecksumHash(name string) (func() hash.Hash, error) {
 	case "sha512":
 		return sha512.New, nil
 	}
-	return nil, reencryptUnsupported("checksum resilience hash %q is not supported for reencryption", name)
+	return nil, reencryptUnsupported("checksum resilience hash %q; the supported hashes are sha256, sha384 and sha512", name)
 }
 
 // checkReencryptSupported refuses every reencryption this slice does not
 // implement, before anything is written.
 func checkReencryptSupported(k header.ReencryptKeyslot, newEncryption string) error {
 	if k.Mode != header.ReencryptModeReencrypt {
-		return reencryptUnsupported("%s mode reencryption is not supported; only reencrypt (key rotation) is", k.Mode)
+		return reencryptUnsupported("%s mode reencryption; the one supported mode is reencrypt (key rotation)", k.Mode)
 	}
 	if k.Direction != header.ReencryptDirectionForward {
-		return reencryptUnsupported("%s reencryption is not supported; only forward is", k.Direction)
+		return reencryptUnsupported("%s reencryption; the one supported direction is forward", k.Direction)
 	}
 	switch k.Resilience {
 	case header.ReencryptResilienceChecksum:
@@ -102,14 +102,14 @@ func checkReencryptSupported(k header.ReencryptKeyslot, newEncryption string) er
 			return err
 		}
 		if k.SectorSize < reencryptIVUnit || k.SectorSize&(k.SectorSize-1) != 0 {
-			return reencryptUnsupported("checksum sector size %d is not supported", k.SectorSize)
+			return reencryptUnsupported("checksum sector size %d; it must be a power of two of at least %d", k.SectorSize, reencryptIVUnit)
 		}
 	case header.ReencryptResilienceJournal, header.ReencryptResilienceNone:
 	default:
-		return reencryptUnsupported("%s resilience is not supported; only checksum, journal and none are", k.Resilience)
+		return reencryptUnsupported("%s resilience; the supported ones are checksum, journal and none", k.Resilience)
 	}
 	if _, ok := formatCiphers[newEncryption]; !ok {
-		return reencryptUnsupported("data cipher %q is not supported for reencryption; only aes-xts-plain64 and aes-cbc-essiv:sha256 are", newEncryption)
+		return reencryptUnsupported("data cipher %q for reencryption; the supported ciphers are aes-xts-plain64 and aes-cbc-essiv:sha256", newEncryption)
 	}
 	return nil
 }
@@ -140,7 +140,7 @@ func reencryptSideOf(m *header.Metadata, id string, sys volumeSys) (reencryptSid
 	}
 	transform, ok := areacipher.Parse(seg.Encryption)
 	if !ok {
-		return reencryptSide{}, reencryptUnsupported("data cipher %q is not supported", seg.Encryption)
+		return reencryptSide{}, reencryptUnsupported("data cipher %q", seg.Encryption)
 	}
 	offset, err := strconv.ParseUint(seg.Offset, 10, 64)
 	if err == nil && offset > math.MaxInt64 {
@@ -266,7 +266,7 @@ func reencryptVerificationMetadata(m *header.Metadata, s *header.ReencryptState)
 	switch s.Keyslot.Resilience {
 	case header.ReencryptResilienceChecksum, header.ReencryptResilienceJournal, header.ReencryptResilienceNone:
 	default:
-		return nil, reencryptUnsupported("%s resilience is not supported; only checksum, journal and none are", s.Keyslot.Resilience)
+		return nil, reencryptUnsupported("%s resilience; the supported ones are checksum, journal and none", s.Keyslot.Resilience)
 	}
 	if ks.Area.Type != s.Keyslot.Resilience {
 		return nil, bad("reencrypt keyslot area type %q for %s resilience", ks.Area.Type, s.Keyslot.Resilience)
@@ -1580,7 +1580,7 @@ func (r *reencryptRunner) checkZoneBounds(zone header.ReencryptRange) error {
 	case zone.Length == 0 || zone.Length%r.block != 0:
 		return bad("the hot zone is not a whole number of checksum blocks")
 	case zone.Length > reencryptMaxHotzoneLength:
-		return bad("the hot zone exceeds the maximum hot zone length")
+		return bad("the hot zone exceeds the maximum length")
 	case zone.Offset > r.dataSize || zone.Length > r.dataSize-zone.Offset:
 		return bad("the hot zone lies outside the data area")
 	}
@@ -1590,7 +1590,7 @@ func (r *reencryptRunner) checkZoneBounds(zone header.ReencryptRange) error {
 		return bad("a hot zone under none resilience cannot be recovered")
 	case header.ReencryptResilienceJournal:
 		if zone.Length > r.areaSize {
-			return bad("the journal hot zone is larger than the journal")
+			return bad("the hot zone is larger than the journal")
 		}
 	default:
 		if zone.Length/r.block*r.hashSize > r.areaSize {

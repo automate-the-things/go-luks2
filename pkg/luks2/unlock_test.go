@@ -9,7 +9,6 @@ package luks2
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-luks2/internal/fips"
@@ -32,25 +31,6 @@ func integrityMetadata(t *testing.T, encryption, integrity string, keyBytes int)
 		Keyslots: map[string]*header.Keyslot{"0": {Type: "luks2", KeySize: keyBytes}},
 		Segments: map[string]*header.Segment{"0": &seg},
 		Digests:  map[string]*header.Digest{"0": {Type: "pbkdf2", Keyslots: []string{"0"}, Segments: []string{"0"}}},
-	}
-}
-
-// requireKindOnce checks that err is an *Error of the given kind whose text
-// says the kind once, both bare and with the operation and path of a Volume
-// method in front.
-func requireKindOnce(t *testing.T, err, kind error) {
-	t.Helper()
-	var e *Error
-	if !errors.As(err, &e) || e.Kind != kind {
-		t.Fatalf("%v is not an *Error of kind %v", err, kind)
-	}
-	text := strings.TrimPrefix(kind.Error(), "luks2: ")
-	if n := strings.Count(err.Error(), text); n != 1 {
-		t.Errorf("%q says its kind %d times, want once", err, n)
-	}
-	msg := errAt("Volume.Unlock", "/dev/x", err).Error()
-	if n := strings.Count(msg, text); n != 1 {
-		t.Errorf("%q says its kind %d times, want once", msg, n)
 	}
 }
 
