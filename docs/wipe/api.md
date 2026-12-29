@@ -10,7 +10,7 @@ library; it has no REST, gRPC, QUIC, MCP or Unix-socket transport.
 |---|---|
 | Header-only crypto-erase | `(*luks2.Volume).Erase(ctx) error` (`pkg/luks2/erase.go`) |
 | Full-device sanitize | `wipe.Sanitize(ctx, path, wipe.Params) error` (`pkg/wipe/sanitize.go`) |
-| Overwrite one keyslot area with random data | `(*luks2.Volume).RemoveKeyslot(ctx, slot) error` (`pkg/luks2/keyslot_v2.go`) |
+| Overwrite one keyslot area with random data | `(*luks2.Volume).RemoveKeyslot(ctx, slot) error` (`pkg/luks2/keyslotwrite.go`) |
 
 Crypto-erase and full-device sanitization are two separate calls; neither
 takes a mode flag that selects the other. `Erase` on a volume opened with

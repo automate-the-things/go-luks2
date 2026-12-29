@@ -140,7 +140,7 @@ does it, and `(*Volume).Enroll` writes the keyslot and the token together
 To check for a token, look up the id in `(*Header).Tokens()` or take its
 `len`. A token key that no LUKS2 implementation can address, such as `"01"` or
 `"40"`, is not listed or counted, nor is a token that does not decode
-(`(*Header).Tokens`, `pkg/luks2/header_v2.go`).
+(`(*Header).Tokens`, `pkg/luks2/headeraccess.go`).
 
 ## `pkg/keyprovider.Command`
 

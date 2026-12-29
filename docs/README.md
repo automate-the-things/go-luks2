@@ -126,12 +126,16 @@ in the heading. This rule expires at the `1.1.0` release.
   cryptsetup and the reverse; breaking that is a defect, not a breaking
   change — see [cryptsetup-interop](cryptsetup-interop/architecture.md).
 
-**Deprecation.** Until the platform's version 1 release-candidate freeze
-there is no deprecation period: an API, verb or flag is removed in the
-release that announces it, with no shim or alias. From the freeze, nothing is
+**Deprecation.** Until the platform's production release of version 1, the
+release candidates included, there is no deprecation period: an API, verb or
+flag is removed in the
+release that announces it, with no shim or alias. From that release, nothing is
 removed within a major version: a removal is first announced as deprecated,
 with its deprecation period stated in the release notes, and is taken only in
 a new major version; an upgrade from the previous release is tested in CI.
+A security fix may break a public surface only when no compatible fix exists:
+the project owner approves each case, and the release notes name the break,
+the reason and what to use instead.
 The rule, the surfaces it covers and the guards that enforce it are in
 [public-surface-stability](public-surface-stability/architecture.md). The
 interop contract is in

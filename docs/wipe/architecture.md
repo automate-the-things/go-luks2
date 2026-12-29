@@ -32,7 +32,7 @@ callers could set by habit.
   three-valued `VerifyMode` (`VerifyDefault`, `VerifyAlways`, `VerifyNever`;
   `pkg/wipe`).
 - **A separate keyslot wipe.** Rejected: it is the same operation as
-  `(*Volume).RemoveKeyslot` (`pkg/luks2/keyslot_v2.go`), which always
+  `(*Volume).RemoveKeyslot` (`pkg/luks2/keyslotwrite.go`), which always
   destroys the area.
 - **Whole-device destruction inside a single `host` package.** Rejected: it
   would mix the exec trust boundary with ioctl code and drag `exec` into every
