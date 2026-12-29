@@ -167,17 +167,15 @@ func ReadSecondaryHeaderFrom(device io.ReaderAt) (*BinaryHeader, *Metadata, erro
 		return hdr, metadata, nil
 	}
 
+	detail := fmt.Sprintf("no valid secondary header at any legal offset (%d..%d)", HeaderMinSize, HeaderMaxSize)
 	// A caller reads ErrUnsupportedHeaderChecksum as "this header is not
 	// supported". Here it only says why one probed offset holds no usable
 	// copy, so it stays in the text and out of errors.Is.
 	if errors.Is(firstErr, ErrUnsupportedHeaderChecksum) {
-		firstErr = &errs.Error{Detail: strings.TrimPrefix(firstErr.Error(), errs.ErrInvalidHeader.Error()+": ")}
+		detail += ": " + strings.TrimPrefix(firstErr.Error(), errs.ErrInvalidHeader.Error()+": ")
+		firstErr = nil
 	}
-	return nil, nil, &errs.Error{
-		Kind:   errs.ErrInvalidHeader,
-		Detail: fmt.Sprintf("no valid secondary header at any legal offset (%d..%d)", HeaderMinSize, HeaderMaxSize),
-		Err:    firstErr,
-	}
+	return nil, nil, &errs.Error{Kind: errs.ErrInvalidHeader, Detail: detail, Err: firstErr}
 }
 
 // ExpectedMagic returns the magic a header copy at the given offset must
