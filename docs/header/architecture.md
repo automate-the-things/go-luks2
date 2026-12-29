@@ -296,11 +296,12 @@ at eleven keyslots this library writes `0,1,10,2,…`. Both parse the same.
 `TestCanonicalJSONReencodesCryptsetupsHeaderByteForByte` and
 `TestFormattedBinaryHeaderMatchesCryptsetup` check this against cryptsetup.
 
-Members a struct does not model are kept through a rewrite in every nested
-object: keyslots and their `area`, `kdf` and `af`, tokens, segments, digests,
-`config` and `requirements`. Their values are kept exactly (large integers and
-number spellings such as `1e3` included); whitespace inside them is compacted.
-Unknown members at the top level of the metadata are dropped.
+Members a struct does not model are kept through a rewrite, at the top level of
+the metadata and in every nested object: keyslots and their `area`, `kdf` and
+`af`, tokens, segments, digests, `config` and `requirements`. Their values are
+kept exactly (large integers, number spellings such as `1e3`, and `<`, `>` and
+`&` included); whitespace inside them is compacted. The copy of the metadata a
+reencryption checkpoint is built from keeps them the same way.
 
 ## Untrusted headers
 

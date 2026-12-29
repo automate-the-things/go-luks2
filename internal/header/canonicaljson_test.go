@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -102,38 +104,43 @@ func TestCanonicalJSONDoesNotEscapeHTML(t *testing.T) {
 	}
 }
 
+// htmlCharacters carries all three characters encoding/json escapes by default.
+const htmlCharacters = `a<b>c&d`
+
+// customMarshalerCases has one case for every type implementing MarshalJSON.
+// htmlCharacters goes in a modeled field; each case also carries an unmodeled
+// member to exercise the merge path. TestEveryMarshalerIsCovered checks that no
+// type is missing.
+var customMarshalerCases = []struct {
+	name string
+	in   string
+	into func() any
+}{
+	{"keyslot", `{"type":"` + htmlCharacters + `","key_size":64,"vendor":"v"}`,
+		func() any { return new(Keyslot) }},
+	{"keyslot area", `{"type":"raw","offset":"0","size":"1","encryption":"` + htmlCharacters + `","vendor":"v"}`,
+		func() any { return new(KeyslotArea) }},
+	{"kdf", `{"type":"pbkdf2","hash":"` + htmlCharacters + `","salt":"AAAA","vendor":"v"}`,
+		func() any { return new(KDF) }},
+	{"af", `{"type":"luks1","stripes":4000,"hash":"` + htmlCharacters + `","vendor":"v"}`,
+		func() any { return new(AntiForensic) }},
+	{"token", `{"type":"fido2","fido2-rp":"` + htmlCharacters + `","vendor":"v"}`,
+		func() any { return new(Token) }},
+	{"segment", `{"type":"crypt","offset":"0","size":"1","encryption":"` + htmlCharacters + `","vendor":"v"}`,
+		func() any { return new(Segment) }},
+	{"digest", `{"type":"pbkdf2","hash":"` + htmlCharacters + `","salt":"AAAA","vendor":"v"}`,
+		func() any { return new(Digest) }},
+	{"config", `{"json_size":"12288","keyslots_size":"1","flags":["` + htmlCharacters + `"],"vendor":"v"}`,
+		func() any { return new(Config) }},
+	{"requirements", `{"mandatory":["` + htmlCharacters + `"],"vendor":"v"}`,
+		func() any { return new(Requirements) }},
+	{"metadata", `{"keyslots":{},"tokens":{"0":{"type":"` + htmlCharacters + `","keyslots":[]}},"segments":{},"digests":{},"config":null,"vendor":"v"}`,
+		func() any { return new(Metadata) }},
+}
+
 // TestNoObjectWithACustomMarshalerEscapesHTML covers every type implementing MarshalJSON, since a Marshaler's own bytes are kept as returned.
 func TestNoObjectWithACustomMarshalerEscapesHTML(t *testing.T) {
-	// The value carries all three characters encoding/json escapes by default.
-	const hostile = `a<b>c&d`
-
-	// The hostile string goes in a modeled field; each case also carries an unmodeled member to exercise the merge path.
-	tests := []struct {
-		name string
-		in   string
-		into func() any
-	}{
-		{"keyslot", `{"type":"` + hostile + `","key_size":64,"vendor":"v"}`,
-			func() any { return new(Keyslot) }},
-		{"keyslot area", `{"type":"raw","offset":"0","size":"1","encryption":"` + hostile + `","vendor":"v"}`,
-			func() any { return new(KeyslotArea) }},
-		{"kdf", `{"type":"pbkdf2","hash":"` + hostile + `","salt":"AAAA","vendor":"v"}`,
-			func() any { return new(KDF) }},
-		{"af", `{"type":"luks1","stripes":4000,"hash":"` + hostile + `","vendor":"v"}`,
-			func() any { return new(AntiForensic) }},
-		{"token", `{"type":"fido2","fido2-rp":"` + hostile + `","vendor":"v"}`,
-			func() any { return new(Token) }},
-		{"segment", `{"type":"crypt","offset":"0","size":"1","encryption":"` + hostile + `","vendor":"v"}`,
-			func() any { return new(Segment) }},
-		{"digest", `{"type":"pbkdf2","hash":"` + hostile + `","salt":"AAAA","vendor":"v"}`,
-			func() any { return new(Digest) }},
-		{"config", `{"json_size":"12288","keyslots_size":"1","flags":["` + hostile + `"],"vendor":"v"}`,
-			func() any { return new(Config) }},
-		{"requirements", `{"mandatory":["` + hostile + `"],"vendor":"v"}`,
-			func() any { return new(Requirements) }},
-	}
-
-	for _, tt := range tests {
+	for _, tt := range customMarshalerCases {
 		t.Run(tt.name, func(t *testing.T) {
 			object := tt.into()
 			if err := json.Unmarshal([]byte(tt.in), object); err != nil {
@@ -152,44 +159,47 @@ func TestNoObjectWithACustomMarshalerEscapesHTML(t *testing.T) {
 						tt.name, escape, encoded)
 				}
 			}
-			if !bytes.Contains(encoded, []byte(hostile)) {
+			if !bytes.Contains(encoded, []byte(htmlCharacters)) {
 				t.Errorf("%s: the literal string did not survive the encoding\n%s", tt.name, encoded)
 			}
 		})
 	}
 }
 
-// TestEveryMarshalerIsCovered keeps the table above honest: a new object
-// with a custom MarshalJSON must be added to it rather than silently not
-// being tested.
+// TestEveryMarshalerIsCovered keeps customMarshalerCases complete: every type
+// of the package with a MarshalJSON method, in whatever file, must be in it.
 func TestEveryMarshalerIsCovered(t *testing.T) {
-	// Derived from the source rather than from memory, for the same reason
-	// the table exists.
-	raw, err := os.ReadFile("unknownfields.go")
+	covered := map[string]bool{}
+	for _, tt := range customMarshalerCases {
+		covered[reflect.TypeOf(tt.into()).Elem().Name()] = true
+	}
+
+	files, err := filepath.Glob("*.go")
 	if err != nil {
-		t.Fatalf("reading unknownfields.go: %v", err)
+		t.Fatal(err)
 	}
-
-	found := regexp.MustCompile(`func \((?:[a-z] )?([A-Za-z]+)\) MarshalJSON\(`).FindAllSubmatch(raw, -1)
-	if len(found) == 0 {
-		t.Fatal("no MarshalJSON methods found; this test is not reading what it thinks it is")
-	}
-
-	covered := map[string]bool{
-		"Keyslot": true, "KeyslotArea": true, "KDF": true, "AntiForensic": true,
-		"Token": true, "Segment": true, "Digest": true, "Config": true,
-		"Requirements": true,
-	}
-	for _, m := range found {
-		object := string(m[1])
-		if !covered[object] {
-			t.Errorf("%s implements MarshalJSON but is not in TestNoObjectWithACustomMarshalerEscapesHTML; "+
-				"add it there, because an object that is not enumerated is an object that can ship escaping HTML", object)
+	method := regexp.MustCompile(`(?m)^func \((?:\w+ )?\*?(\w+)\) MarshalJSON\(`)
+	found := map[string]bool{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range method.FindAllSubmatch(raw, -1) {
+			object := string(m[1])
+			found[object] = true
+			if !covered[object] {
+				t.Errorf("%s: %s implements MarshalJSON but is not in customMarshalerCases; add it there", name, object)
+			}
 		}
 	}
-	if len(found) != len(covered) {
-		t.Errorf("found %d MarshalJSON methods but the covered set names %d; they must match exactly",
-			len(found), len(covered))
+	for object := range covered {
+		if !found[object] {
+			t.Errorf("customMarshalerCases names %s, but no MarshalJSON method was found for it", object)
+		}
 	}
 }
 

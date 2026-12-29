@@ -163,16 +163,15 @@ func engInject(t *testing.T, doc []byte, path []string, name, value string) []by
 
 // engineering.md, Invariants: unknown JSON members round-trip exactly
 // (byte-identical values, including non-canonical number spellings) through
-// every nested object in every rewrite.
+// the top level and every nested object in every rewrite.
 func TestEngUnknownMembersRoundTripThroughEveryNestedObject(t *testing.T) {
 	metadata := metadataWithOneKeyslot()
 	base, err := MarshalCanonicalJSON(metadata)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The top level itself is not a nested object: its unknown members are
-	// dropped (architecture.md, Encoding).
 	paths := map[string][]string{
+		"x-eng-top":     nil,
 		"x-eng-config":  {"config"},
 		"x-eng-keyslot": {"keyslots", "0"},
 		"x-eng-area":    {"keyslots", "0", "area"},
