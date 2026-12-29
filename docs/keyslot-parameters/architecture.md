@@ -26,8 +26,8 @@ PBKDF2-SHA-256 for a migrated digest.
 | Accepted area ciphers and key sizes | `internal/areacipher/areacipher.go` (`Parse`, `Specs`, `WriteSpec`, `Transform.ValidateKeySize`) |
 | Resolving a spec and size to an area, FIPS checks | `pkg/luks2/keyslotparams.go` (`resolveKeyslotArea`) |
 | Format: keyslot 0's area | `pkg/luks2/format.go` (`FormatParams`, `areaKeyBytes`) |
-| New keyslots: `AddKeyslot`, `AddRecoveryKey`, `Enroll` | `pkg/luks2/keyslot.go` (`KeyslotParams`), `pkg/luks2/keyslot_v2.go`, `pkg/luks2/recovery.go`, `pkg/luks2/provider.go` |
-| Rewritten keyslots: `ChangeKeyslot` | `pkg/luks2/keyslot_v2.go`, `pkg/luks2/keyslot.go` |
+| New keyslots: `AddKeyslot`, `AddRecoveryKey`, `Enroll` | `pkg/luks2/keyslot.go` (`KeyslotParams`), `pkg/luks2/keyslotwrite.go`, `pkg/luks2/recovery.go`, `pkg/luks2/provider.go` |
+| Rewritten keyslots: `ChangeKeyslot` | `pkg/luks2/keyslotwrite.go`, `pkg/luks2/keyslot.go` |
 | Migration digest | `pkg/luks2/fips.go` (`MigrateParams`), `pkg/luks2/fipsmigrate.go` |
 | CLI flags | `internal/cli/keyslotcipherflags.go` |
 | Interop tests | `test/integration/interop/keyslotparams_test.go` |

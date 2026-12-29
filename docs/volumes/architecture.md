@@ -189,7 +189,7 @@ the rollback cannot complete, the error matches `dmcrypt.ErrStillLive`.
 ### Key rotation
 
 `(*Volume).Reencrypt(ctx, key, ReencryptParams)` rotates the volume key of an
-inactive volume in place (`pkg/luks2/reencrypt_v2.go`). It takes the exclusive
+inactive volume in place (`pkg/luks2/reencryptvolume.go`). It takes the exclusive
 lock and claims the device with O_EXCL, so a mapped or mounted volume is
 refused with `ErrDeviceInUse`. Checked before anything is
 written: the volume has exactly one segment and is not already in

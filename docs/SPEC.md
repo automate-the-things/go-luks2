@@ -48,7 +48,7 @@ go-luks2 never:
   `Volume.UnlockWithVolumeKey` or a `KeyProvider`.
 - Opens or converts LUKS1, or activates a detached header.
 - Replaces the volume key of an open volume before the `online-key-rotation`
-  row ships: until then `Volume.Reencrypt` (`pkg/luks2/reencrypt_v2.go`)
+  row ships: until then `Volume.Reencrypt` (`pkg/luks2/reencryptvolume.go`)
   refuses an active volume and rotates the key of an inactive one only.
 - Resizes or suspends a live mapping, benchmarks KDFs, rewrites a volume's
   UUID or label, or backs a header up to a file. A volume's owner runs those

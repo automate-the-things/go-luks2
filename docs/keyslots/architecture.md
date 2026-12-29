@@ -49,7 +49,7 @@ chosen when a caller does not set one (see
   guarded (`ErrLastKeyslot`, `ErrKeyslotAreaOverlap`, `ErrDeviceInUse`), not
   authenticated;
   authorization belongs to the caller, such as the CLI's prompt or a
-  platform's IAM. `RemoveKeyslot(ctx, slot)` (`pkg/luks2/keyslot_v2.go`)
+  platform's IAM. `RemoveKeyslot(ctx, slot)` (`pkg/luks2/keyslotwrite.go`)
   takes no credential.
 - **`ChangeKeyslot` ignoring `KeyslotParams.KDF`.** Rejected: cryptsetup's
   luksChangeKey honors `--pbkdf`, `--iter-time` and
@@ -73,7 +73,7 @@ chosen when a caller does not set one (see
 
 ## Component boundaries
 
-Keyslot logic lives inside `pkg/luks2` (`keyslot.go`, `keyslot_v2.go`,
+Keyslot logic lives inside `pkg/luks2` (`keyslot.go`, `keyslotwrite.go`,
 `keyslotparams.go`, `keyslotscreen.go`, `keyslotdevice.go`, `kdf.go`,
 `kdfbudget.go`, `unlock.go`). The KDF
 derivation itself (PBKDF2/Argon2, calibration, cost floors) is

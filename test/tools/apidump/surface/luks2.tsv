@@ -1,14 +1,14 @@
 alias	DroppedEntry	types.go
 alias	Error	errors.go
 alias	KDFCalibrationError	errors.go
-alias	Key	key_v2.go
+alias	Key	key.go
 alias	LegacyToken	types.go
 alias	LockTimeoutError	errors.go
 alias	NotLockedMemoryError	errors.go
 aliasof	DroppedEntry = github.com/jeremyhahn/go-luks2/internal/header.DroppedEntry	types.go
 aliasof	Error = github.com/jeremyhahn/go-luks2/internal/errs.Error	errors.go
 aliasof	KDFCalibrationError = github.com/jeremyhahn/go-luks2/internal/kdf.CalibrationError	errors.go
-aliasof	Key = github.com/jeremyhahn/go-luks2/internal/volkey.Key	key_v2.go
+aliasof	Key = github.com/jeremyhahn/go-luks2/internal/volkey.Key	key.go
 aliasof	LegacyToken = github.com/jeremyhahn/go-luks2/internal/header.Token	types.go
 aliasof	LockTimeoutError = github.com/jeremyhahn/go-luks2/internal/device.LockTimeoutError	errors.go
 aliasof	NotLockedMemoryError = github.com/jeremyhahn/go-luks2/internal/secret.NotLockedMemoryError	errors.go
@@ -32,10 +32,10 @@ const	PriorityPrefer	keyslot.go
 const	RecoveryBase64	recovery.go
 const	RecoveryDashed	recovery.go
 const	RecoveryHex	recovery.go
-const	ReencryptResilienceChecksum	reencrypt_v2.go
-const	ReencryptResilienceJournal	reencrypt_v2.go
-const	ReencryptResilienceNone	reencrypt_v2.go
-const	SizeDynamic	header_v2.go
+const	ReencryptResilienceChecksum	reencryptvolume.go
+const	ReencryptResilienceJournal	reencryptvolume.go
+const	ReencryptResilienceNone	reencryptvolume.go
+const	SizeDynamic	headeraccess.go
 const	StagePreflight	fips.go
 const	StageRemove	fips.go
 const	StageVerify	fips.go
@@ -62,10 +62,10 @@ constval	PriorityPrefer Priority = 3	keyslot.go
 constval	RecoveryBase64 RecoveryKeyFormat = 2	recovery.go
 constval	RecoveryDashed RecoveryKeyFormat = 0	recovery.go
 constval	RecoveryHex RecoveryKeyFormat = 1	recovery.go
-constval	ReencryptResilienceChecksum untyped string = "checksum"	reencrypt_v2.go
-constval	ReencryptResilienceJournal untyped string = "journal"	reencrypt_v2.go
-constval	ReencryptResilienceNone untyped string = "none"	reencrypt_v2.go
-constval	SizeDynamic int64 = -1	header_v2.go
+constval	ReencryptResilienceChecksum untyped string = "checksum"	reencryptvolume.go
+constval	ReencryptResilienceJournal untyped string = "journal"	reencryptvolume.go
+constval	ReencryptResilienceNone untyped string = "none"	reencryptvolume.go
+constval	SizeDynamic int64 = -1	headeraccess.go
 constval	StagePreflight FIPSMigrationStage = 0	fips.go
 constval	StageRemove FIPSMigrationStage = 3	fips.go
 constval	StageVerify FIPSMigrationStage = 1	fips.go
@@ -154,35 +154,35 @@ field	NotLockedMemoryError.Backend string	errors.go
 field	OrphanedKeyslotError.Cause error	keyprovider.go
 field	OrphanedKeyslotError.Err error	keyprovider.go
 field	OrphanedKeyslotError.Keyslot int	keyprovider.go
-field	ReencryptKeyslot.Pass github.com/jeremyhahn/go-enclave.ByteAccess	reencrypt_v2.go
-field	ReencryptKeyslot.Slot int	reencrypt_v2.go
-field	ReencryptParams.Cipher string	reencrypt_v2.go
-field	ReencryptParams.KeySize int	reencrypt_v2.go
-field	ReencryptParams.Keyslots []ReencryptKeyslot	reencrypt_v2.go
-field	ReencryptParams.Progress func(ReencryptProgress)	reencrypt_v2.go
-field	ReencryptParams.Resilience string	reencrypt_v2.go
-field	ReencryptProgress.Done uint64	reencrypt_v2.go
-field	ReencryptProgress.Total uint64	reencrypt_v2.go
-field	Segment.Encryption string	header_v2.go
-field	Segment.ID int	header_v2.go
-field	Segment.IVTweak uint64	header_v2.go
-field	Segment.Offset int64	header_v2.go
-field	Segment.SectorSize int	header_v2.go
-field	Segment.Size int64	header_v2.go
-field	Segment.Type string	header_v2.go
-field	Target.Cipher string	key_v2.go
-field	Target.Flags []string	key_v2.go
-field	Target.IVOffset uint64	key_v2.go
-field	Target.Integrity *TargetIntegrity	key_v2.go
-field	Target.KeySize int	key_v2.go
-field	Target.Length uint64	key_v2.go
-field	Target.Major uint32	key_v2.go
-field	Target.Minor uint32	key_v2.go
-field	Target.Offset uint64	key_v2.go
-field	Target.SectorSize int	key_v2.go
-field	TargetIntegrity.Arg string	key_v2.go
-field	TargetIntegrity.Cipher string	key_v2.go
-field	TargetIntegrity.TagBytes int	key_v2.go
+field	ReencryptKeyslot.Pass github.com/jeremyhahn/go-enclave.ByteAccess	reencryptvolume.go
+field	ReencryptKeyslot.Slot int	reencryptvolume.go
+field	ReencryptParams.Cipher string	reencryptvolume.go
+field	ReencryptParams.KeySize int	reencryptvolume.go
+field	ReencryptParams.Keyslots []ReencryptKeyslot	reencryptvolume.go
+field	ReencryptParams.Progress func(ReencryptProgress)	reencryptvolume.go
+field	ReencryptParams.Resilience string	reencryptvolume.go
+field	ReencryptProgress.Done uint64	reencryptvolume.go
+field	ReencryptProgress.Total uint64	reencryptvolume.go
+field	Segment.Encryption string	headeraccess.go
+field	Segment.ID int	headeraccess.go
+field	Segment.IVTweak uint64	headeraccess.go
+field	Segment.Offset int64	headeraccess.go
+field	Segment.SectorSize int	headeraccess.go
+field	Segment.Size int64	headeraccess.go
+field	Segment.Type string	headeraccess.go
+field	Target.Cipher string	key.go
+field	Target.Flags []string	key.go
+field	Target.IVOffset uint64	key.go
+field	Target.Integrity *TargetIntegrity	key.go
+field	Target.KeySize int	key.go
+field	Target.Length uint64	key.go
+field	Target.Major uint32	key.go
+field	Target.Minor uint32	key.go
+field	Target.Offset uint64	key.go
+field	Target.SectorSize int	key.go
+field	TargetIntegrity.Arg string	key.go
+field	TargetIntegrity.Cipher string	key.go
+field	TargetIntegrity.TagBytes int	key.go
 field	Token.Keyslots []int	token.go
 field	Token.Members map[string]encoding/json.RawMessage	token.go
 field	Token.Type string	token.go
@@ -198,12 +198,12 @@ fields	MigrateParams{KeepNonApproved,KDF}	fips.go
 fields	Migration{Keyslot,KeyslotAdded,MigratedDigests,RemovedKeyslots,RetainedNonApproved,Complete}	fips.go
 fields	NonApprovedKDF{ID,Type,Hash,Reason}	errors.go
 fields	OrphanedKeyslotError{Keyslot,Err,Cause}	keyprovider.go
-fields	ReencryptKeyslot{Slot,Pass}	reencrypt_v2.go
-fields	ReencryptParams{Cipher,KeySize,Resilience,Keyslots,Progress}	reencrypt_v2.go
-fields	ReencryptProgress{Done,Total}	reencrypt_v2.go
-fields	Segment{ID,Type,Offset,Size,Encryption,SectorSize,IVTweak}	header_v2.go
-fields	TargetIntegrity{TagBytes,Cipher,Arg}	key_v2.go
-fields	Target{Major,Minor,Offset,Length,Cipher,KeySize,IVOffset,SectorSize,Flags,Integrity}	key_v2.go
+fields	ReencryptKeyslot{Slot,Pass}	reencryptvolume.go
+fields	ReencryptParams{Cipher,KeySize,Resilience,Keyslots,Progress}	reencryptvolume.go
+fields	ReencryptProgress{Done,Total}	reencryptvolume.go
+fields	Segment{ID,Type,Offset,Size,Encryption,SectorSize,IVTweak}	headeraccess.go
+fields	TargetIntegrity{TagBytes,Cipher,Arg}	key.go
+fields	Target{Major,Minor,Offset,Length,Cipher,KeySize,IVOffset,SectorSize,Flags,Integrity}	key.go
 fields	Token{Type,Keyslots,Members}	token.go
 func	DefaultKDFSpec	kdf.go
 func	DefaultKDFType	kdf.go
@@ -226,18 +226,18 @@ method	FIPSMigrationError.Error	errors.go
 method	FIPSMigrationError.MigrationStage	errors.go
 method	FIPSMigrationError.Unwrap	errors.go
 method	FormatParams.Validate	format.go
-method	Header.Dropped	header_v2.go
-method	Header.Keyslots	header_v2.go
-method	Header.Label	header_v2.go
-method	Header.MarshalJSON	header_v2.go
-method	Header.Offset	header_v2.go
-method	Header.Requirements	header_v2.go
-method	Header.Segments	header_v2.go
-method	Header.SequenceID	header_v2.go
-method	Header.Size	header_v2.go
-method	Header.Subsystem	header_v2.go
-method	Header.Tokens	header_v2.go
-method	Header.UUID	header_v2.go
+method	Header.Dropped	headeraccess.go
+method	Header.Keyslots	headeraccess.go
+method	Header.Label	headeraccess.go
+method	Header.MarshalJSON	headeraccess.go
+method	Header.Offset	headeraccess.go
+method	Header.Requirements	headeraccess.go
+method	Header.Segments	headeraccess.go
+method	Header.SequenceID	headeraccess.go
+method	Header.Size	headeraccess.go
+method	Header.Subsystem	headeraccess.go
+method	Header.Tokens	headeraccess.go
+method	Header.UUID	headeraccess.go
 method	KDFCostError.Error	errors.go
 method	KDFCostError.Is	errors.go
 method	KDFParams.Validate	kdf.go
@@ -251,33 +251,33 @@ method	RecoveryKey.WriteTo	recovery.go
 method	RecoveryKeyFormat.String	recovery.go
 method	Token.MarshalJSON	token.go
 method	Token.UnmarshalJSON	token.go
-method	Volume.AddKeyslot	keyslot_v2.go
+method	Volume.AddKeyslot	keyslotwrite.go
 method	Volume.AddRecoveryKey	recovery.go
 method	Volume.AddToken	token.go
-method	Volume.ChangeKeyslot	keyslot_v2.go
+method	Volume.ChangeKeyslot	keyslotwrite.go
 method	Volume.Close	volume.go
 method	Volume.Enroll	provider.go
 method	Volume.Erase	erase.go
 method	Volume.Format	format.go
-method	Volume.Header	header_v2.go
+method	Volume.Header	headeraccess.go
 method	Volume.MigrateToFIPS	fips.go
 method	Volume.Path	volume.go
-method	Volume.Reencrypt	reencrypt_v2.go
-method	Volume.RemoveKeyslot	keyslot_v2.go
+method	Volume.Reencrypt	reencryptvolume.go
+method	Volume.RemoveKeyslot	keyslotwrite.go
 method	Volume.RemoveToken	token.go
-method	Volume.ReplacePrimaryHeader	header_v2.go
-method	Volume.RestorePrimaryHeader	header_v2.go
-method	Volume.ResumeReencrypt	reencrypt_v2.go
-method	Volume.SecondaryHeader	header_v2.go
+method	Volume.ReplacePrimaryHeader	headeraccess.go
+method	Volume.RestorePrimaryHeader	headeraccess.go
+method	Volume.ResumeReencrypt	reencryptvolume.go
+method	Volume.SecondaryHeader	headeraccess.go
 method	Volume.SetToken	token.go
-method	Volume.Target	key_v2.go
-method	Volume.Unlock	key_v2.go
-method	Volume.UnlockKeyslot	key_v2.go
+method	Volume.Target	key.go
+method	Volume.Unlock	key.go
+method	Volume.UnlockKeyslot	key.go
 method	Volume.UnlockWithProvider	provider.go
-method	Volume.UnlockWithVolumeKey	key_v2.go
+method	Volume.UnlockWithVolumeKey	key.go
 opaque	Error	errors.go
-opaque	Header	header_v2.go
-opaque	Key	key_v2.go
+opaque	Header	headeraccess.go
+opaque	Key	key.go
 opaque	LegacyToken	types.go
 opaque	RecoveryKey	recovery.go
 opaque	Volume	volume.go
@@ -288,25 +288,25 @@ sig	(*FIPSImportRequiredError).Unwrap func() []error	errors.go
 sig	(*FIPSMigrationError).Error func() string	errors.go
 sig	(*FIPSMigrationError).MigrationStage func() FIPSMigrationStage	errors.go
 sig	(*FIPSMigrationError).Unwrap func() []error	errors.go
-sig	(*Header).Dropped func() []DroppedEntry	header_v2.go
-sig	(*Header).Keyslots func() []KeyslotInfo	header_v2.go
-sig	(*Header).Label func() string	header_v2.go
-sig	(*Header).MarshalJSON func() ([]byte, error)	header_v2.go
-sig	(*Header).Offset func() int64	header_v2.go
-sig	(*Header).Requirements func() []string	header_v2.go
-sig	(*Header).Segments func() []Segment	header_v2.go
-sig	(*Header).SequenceID func() uint64	header_v2.go
-sig	(*Header).Size func() int64	header_v2.go
-sig	(*Header).Subsystem func() string	header_v2.go
-sig	(*Header).Tokens func() map[int]Token	header_v2.go
-sig	(*Header).UUID func() string	header_v2.go
+sig	(*Header).Dropped func() []DroppedEntry	headeraccess.go
+sig	(*Header).Keyslots func() []KeyslotInfo	headeraccess.go
+sig	(*Header).Label func() string	headeraccess.go
+sig	(*Header).MarshalJSON func() ([]byte, error)	headeraccess.go
+sig	(*Header).Offset func() int64	headeraccess.go
+sig	(*Header).Requirements func() []string	headeraccess.go
+sig	(*Header).Segments func() []Segment	headeraccess.go
+sig	(*Header).SequenceID func() uint64	headeraccess.go
+sig	(*Header).Size func() int64	headeraccess.go
+sig	(*Header).Subsystem func() string	headeraccess.go
+sig	(*Header).Tokens func() map[int]Token	headeraccess.go
+sig	(*Header).UUID func() string	headeraccess.go
 sig	(*KDFCalibrationError).Error func() string	errors.go
 sig	(*KDFCalibrationError).Unwrap func() []error	errors.go
 sig	(*KDFCostError).Error func() string	errors.go
 sig	(*KDFCostError).Is func(error) bool	errors.go
-sig	(*Key).Destroy func()	key_v2.go
-sig	(*Key).Keyslot func() int	key_v2.go
-sig	(*Key).Size func() int	key_v2.go
+sig	(*Key).Destroy func()	key.go
+sig	(*Key).Keyslot func() int	key.go
+sig	(*Key).Size func() int	key.go
 sig	(*LegacyToken).UnmarshalJSON func([]byte) error	types.go
 sig	(*LockTimeoutError).Error func() string	errors.go
 sig	(*LockTimeoutError).Unwrap func() []error	errors.go
@@ -319,30 +319,30 @@ sig	(*RecoveryKey).Format func() RecoveryKeyFormat	recovery.go
 sig	(*RecoveryKey).Hash func() string	recovery.go
 sig	(*RecoveryKey).WriteTo func(io.Writer) (int64, error)	recovery.go
 sig	(*Token).UnmarshalJSON func([]byte) error	token.go
-sig	(*Volume).AddKeyslot func(context.Context, *Key, github.com/jeremyhahn/go-enclave.ByteAccess, KeyslotParams) (KeyslotInfo, error)	keyslot_v2.go
+sig	(*Volume).AddKeyslot func(context.Context, *Key, github.com/jeremyhahn/go-enclave.ByteAccess, KeyslotParams) (KeyslotInfo, error)	keyslotwrite.go
 sig	(*Volume).AddRecoveryKey func(context.Context, *Key, *RecoveryKey, KeyslotParams) (Enrollment, error)	recovery.go
 sig	(*Volume).AddToken func(context.Context, Token) (int, error)	token.go
-sig	(*Volume).ChangeKeyslot func(context.Context, *Key, github.com/jeremyhahn/go-enclave.ByteAccess, KeyslotParams) (KeyslotInfo, error)	keyslot_v2.go
+sig	(*Volume).ChangeKeyslot func(context.Context, *Key, github.com/jeremyhahn/go-enclave.ByteAccess, KeyslotParams) (KeyslotInfo, error)	keyslotwrite.go
 sig	(*Volume).Close func() error	volume.go
 sig	(*Volume).Enroll func(context.Context, *Key, KeyProvider, KeyslotParams) (Enrollment, error)	provider.go
 sig	(*Volume).Erase func(context.Context) error	erase.go
 sig	(*Volume).Format func(context.Context, github.com/jeremyhahn/go-enclave.ByteAccess, FormatParams) error	format.go
-sig	(*Volume).Header func(context.Context) (*Header, error)	header_v2.go
+sig	(*Volume).Header func(context.Context) (*Header, error)	headeraccess.go
 sig	(*Volume).MigrateToFIPS func(context.Context, github.com/jeremyhahn/go-enclave.ByteAccess, MigrateParams) (*Migration, error)	fips.go
 sig	(*Volume).Path func() string	volume.go
-sig	(*Volume).Reencrypt func(context.Context, *Key, ReencryptParams) (*Key, error)	reencrypt_v2.go
-sig	(*Volume).RemoveKeyslot func(context.Context, int) error	keyslot_v2.go
+sig	(*Volume).Reencrypt func(context.Context, *Key, ReencryptParams) (*Key, error)	reencryptvolume.go
+sig	(*Volume).RemoveKeyslot func(context.Context, int) error	keyslotwrite.go
 sig	(*Volume).RemoveToken func(context.Context, int) error	token.go
-sig	(*Volume).ReplacePrimaryHeader func(context.Context) error	header_v2.go
-sig	(*Volume).RestorePrimaryHeader func(context.Context) error	header_v2.go
-sig	(*Volume).ResumeReencrypt func(context.Context, github.com/jeremyhahn/go-enclave.ByteAccess, ReencryptParams) (*Key, error)	reencrypt_v2.go
-sig	(*Volume).SecondaryHeader func(context.Context) (*Header, error)	header_v2.go
+sig	(*Volume).ReplacePrimaryHeader func(context.Context) error	headeraccess.go
+sig	(*Volume).RestorePrimaryHeader func(context.Context) error	headeraccess.go
+sig	(*Volume).ResumeReencrypt func(context.Context, github.com/jeremyhahn/go-enclave.ByteAccess, ReencryptParams) (*Key, error)	reencryptvolume.go
+sig	(*Volume).SecondaryHeader func(context.Context) (*Header, error)	headeraccess.go
 sig	(*Volume).SetToken func(context.Context, int, Token) error	token.go
-sig	(*Volume).Target func(context.Context, *Key) (*Target, error)	key_v2.go
-sig	(*Volume).Unlock func(context.Context, github.com/jeremyhahn/go-enclave.ByteAccess) (*Key, error)	key_v2.go
-sig	(*Volume).UnlockKeyslot func(context.Context, int, github.com/jeremyhahn/go-enclave.ByteAccess) (*Key, error)	key_v2.go
+sig	(*Volume).Target func(context.Context, *Key) (*Target, error)	key.go
+sig	(*Volume).Unlock func(context.Context, github.com/jeremyhahn/go-enclave.ByteAccess) (*Key, error)	key.go
+sig	(*Volume).UnlockKeyslot func(context.Context, int, github.com/jeremyhahn/go-enclave.ByteAccess) (*Key, error)	key.go
 sig	(*Volume).UnlockWithProvider func(context.Context, KeyProvider) (*Key, error)	provider.go
-sig	(*Volume).UnlockWithVolumeKey func(context.Context, github.com/jeremyhahn/go-enclave.ByteAccess) (*Key, error)	key_v2.go
+sig	(*Volume).UnlockWithVolumeKey func(context.Context, github.com/jeremyhahn/go-enclave.ByteAccess) (*Key, error)	key.go
 sig	DefaultKDFSpec func() string	kdf.go
 sig	DefaultKDFType func() KDFType	kdf.go
 sig	DroppedEntry.String func() string	types.go
@@ -368,12 +368,12 @@ type	FIPSImportRequiredError	errors.go
 type	FIPSMigrationError	errors.go
 type	FIPSMigrationStage	fips.go
 type	FormatParams	format.go
-type	Header	header_v2.go
+type	Header	headeraccess.go
 type	KDFCalibrationError	errors.go
 type	KDFCostError	errors.go
 type	KDFParams	kdf.go
 type	KDFType	kdf.go
-type	Key	key_v2.go
+type	Key	key.go
 type	KeyslotInfo	keyslot.go
 type	KeyslotParams	keyslot.go
 type	LegacyToken	types.go
@@ -388,12 +388,12 @@ type	Priority	keyslot.go
 type	RecoveryKey	recovery.go
 type	RecoveryKeyFormat	recovery.go
 type	RecoveryKeyOption	recovery.go
-type	ReencryptKeyslot	reencrypt_v2.go
-type	ReencryptParams	reencrypt_v2.go
-type	ReencryptProgress	reencrypt_v2.go
-type	Segment	header_v2.go
-type	Target	key_v2.go
-type	TargetIntegrity	key_v2.go
+type	ReencryptKeyslot	reencryptvolume.go
+type	ReencryptParams	reencryptvolume.go
+type	ReencryptProgress	reencryptvolume.go
+type	Segment	headeraccess.go
+type	Target	key.go
+type	TargetIntegrity	key.go
 type	Token	token.go
 type	Volume	volume.go
 underlying	FIPSMigrationStage uint8	fips.go
