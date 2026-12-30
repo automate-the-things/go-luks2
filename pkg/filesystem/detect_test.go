@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -57,6 +58,41 @@ func TestProbeFilesystemReportsWhatBlkidFound(t *testing.T) {
 		}
 		if err != nil || got != tt.want {
 			t.Errorf("%s: probeFilesystem = %q, %v; want %q", tt.name, got, err, tt.want)
+		}
+	}
+}
+
+// TestProbeFilesystemNeverCallsAnAmbiguousDeviceEmpty: blkid can exit 2 with
+// no output for a device with several signatures as well as for an empty one,
+// so the refusal allows for both and never advises making a filesystem.
+func TestProbeFilesystemNeverCallsAnAmbiguousDeviceEmpty(t *testing.T) {
+	const dev = "/dev/mapper/vol"
+	tests := []struct {
+		name string
+		code int
+		want []string
+	}{
+		{name: "exit 2, no output", code: blkidNothingFound,
+			want: []string{dev, "may be empty", "more than one signature", "wipefs --no-act", "name the type"}},
+		{name: "exit 8", code: blkidAmbivalent,
+			want: []string{dev, "carries more than one filesystem signature", "name the type"}},
+	}
+	for _, tt := range tests {
+		run := func(context.Context, string, ...string) ([]byte, error) { return nil, exitCode(tt.code) }
+		_, err := probeFilesystem(t.Context(), run, dev)
+		if !errors.Is(err, ErrNotDetected) {
+			t.Errorf("%s: probeFilesystem = %v, want ErrNotDetected", tt.name, err)
+			continue
+		}
+		for _, want := range tt.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %q does not say %q", tt.name, err, want)
+			}
+		}
+		for _, bad := range []string{"no signature", "make a filesystem", "mkfs"} {
+			if strings.Contains(err.Error(), bad) {
+				t.Errorf("%s: error %q says %q of a device that may hold data", tt.name, err, bad)
+			}
 		}
 	}
 }

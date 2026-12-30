@@ -53,7 +53,7 @@ block device it formats LUKS2 only; open it and run `mkfs.<type>` on
 
 | You see | Cause | Do |
 |---|---|---|
-| `carries no signature blkid recognizes` | No filesystem on the mapping, or more than one signature: some `blkid` versions (util-linux 2.41.5, for one) report both the same way | Run `wipefs -n /dev/mapper/<name>`, which only lists signatures. If it lists none, make a filesystem with `mkfs.<type>`; if it lists any, do not run `mkfs`: pass `-t <type>` |
+| `may be empty or may carry more than one signature` | No filesystem on the mapping, or more than one signature: some `blkid` versions (util-linux 2.41.5, for one) report both the same way | Run `wipefs -n /dev/mapper/<name>`, which only lists signatures. If it lists none, make a filesystem with `mkfs.<type>`; if it lists any, do not run `mkfs`: pass `-t <type>` |
 | `carries more than one filesystem signature` | Old signatures remain from an earlier format | Pass `-t <type>` |
 | `which is not a mountable filesystem`, naming LUKS, swap, RAID or LVM | The mapping holds something else | Check you opened the right device |
 | `was not found in any of ...`, or `... so it could have been replaced` (owned by another user, or writable by group or others) | A tool is missing, or in a place or with permissions the library does not trust | Install the package; fix ownership and mode so only root can write the tool and its directories |
