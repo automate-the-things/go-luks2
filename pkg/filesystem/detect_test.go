@@ -62,8 +62,6 @@ func TestProbeFilesystemReportsWhatBlkidFound(t *testing.T) {
 	}
 }
 
-// TestProbeFilesystemKeepsAFailedProbeDistinct: blkid failing for any other
-// reason is a command failure carrying its output, not "no filesystem".
 // TestProbeFilesystemNeverCallsAnAmbiguousDeviceEmpty: blkid can exit 2 with
 // no output for a device with several signatures as well as for an empty one,
 // so the refusal allows for both and never advises making a filesystem.
@@ -99,6 +97,8 @@ func TestProbeFilesystemNeverCallsAnAmbiguousDeviceEmpty(t *testing.T) {
 	}
 }
 
+// TestProbeFilesystemKeepsAFailedProbeDistinct: blkid failing for any other
+// reason is a command failure carrying its output, not "no filesystem".
 func TestProbeFilesystemKeepsAFailedProbeDistinct(t *testing.T) {
 	run := func(context.Context, string, ...string) ([]byte, error) {
 		return []byte("blkid: permission denied"), exitCode(4)

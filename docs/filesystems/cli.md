@@ -29,8 +29,9 @@ signature, `blkid` could not tell which. The volume may hold data: run
 nothing, or name the type with `-t`.
 
 `mount` and `unmount` resolve a relative mountpoint against the working
-directory. They do not follow symlinks when they look it up in `/proc/mounts`,
-which lists the real path: give the real path, not a symlink to it.
+directory and follow its symlinks, because `/proc/mounts` lists the real path. A
+path that cannot be resolved, such as a mountpoint that does not exist yet, is
+only made absolute.
 
 ```bash
 sudo luks2 create /srv/data.luks 1G xfs
