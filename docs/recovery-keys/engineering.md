@@ -92,16 +92,19 @@ raised before the passphrase is read.
 | `ErrKeyslotNotFound` | `KeyslotParams.Slot` is outside 0–31 |
 | `ErrWrongKey` | `key` matches no digest in the volume's header |
 | `ErrFIPSNotApproved` | A KDF, hash or keyslot cipher that FIPS 140-3 mode refuses |
+| `ErrUnsupported` | `AddRecoveryKey` was given a KDF, hash or keyslot cipher this package does not implement |
 | `ErrInvalidCredential` | `ParseRecoveryKey` got empty input or more than one line |
 | `ErrReadOnly` | `AddRecoveryKey` on a volume opened `WithReadOnly()`; nothing is written |
+| `ErrClosed` | `AddRecoveryKey` on a closed volume |
 | `ErrNoSpace` | No free token slot, no free keyslot or no room in the keyslots area; checked before the keyslot is written |
 | `ErrIO` | `WriteTo`'s writer failed (wrapped); also the default kind of a failed token write whose keyslot was removed again |
-| `ErrProtectedMemory` | `WriteTo` could not reach the locked memory holding the credential |
-| `*OrphanedKeyslotError` (`ErrOrphanedKeyslot`) | The keyslot was added but the token write failed and the keyslot could not be removed again; names the slot to kill by hand. `OrphanedKeyslotError.Unwrap` reports `ErrOrphanedKeyslot`, `ErrKeyProvider` and the original failure |
+| `ErrProtectedMemory` | `WriteTo` could not reach the locked memory holding the credential, or `AddRecoveryKey`'s `key` was destroyed |
+| `*OrphanedKeyslotError` (`ErrOrphanedKeyslot`) | The keyslot was added, but the token write failed or the keyslot did not open when it was read back, and it could not be removed again; `Keyslot` is the slot to kill by hand. `OrphanedKeyslotError.Unwrap` reports `ErrOrphanedKeyslot`, `ErrKeyProvider` and the original failure |
 
-Fail closed: a failed token write removes the keyslot before the error
-returns, under a context that ignores cancellation, so no keyslot is left that
-no token describes unless the removal itself fails (`*OrphanedKeyslotError`).
+Fail closed: a failed token write, or a new keyslot that does not open when it
+is read back, removes the keyslot before the error returns, under a context
+that ignores cancellation, so no keyslot is left that no token describes unless
+the removal itself fails (`*OrphanedKeyslotError`).
 
 A keyslot or token written as JSON `null` (from any source, not specific to
 recovery keys) is dropped on read; see

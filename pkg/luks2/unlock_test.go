@@ -74,6 +74,7 @@ func TestActivationSegmentAdmitsSupportedIntegrity(t *testing.T) {
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("activationSegment = %v, want %v", err, tt.want)
 			}
+			requireKindOnce(t, err, tt.want)
 		})
 	}
 }
@@ -95,9 +96,11 @@ func TestSegmentTargetIntegrity(t *testing.T) {
 	if *got != want {
 		t.Fatalf("segmentTargetIntegrity = %+v, want %+v", *got, want)
 	}
-	if _, err := segmentTargetIntegrity(seg, 48, fips.Mode(false)); !errors.Is(err, ErrUnsupported) {
+	_, err = segmentTargetIntegrity(seg, 48, fips.Mode(false))
+	if !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("a 48-byte key = %v, want ErrUnsupported", err)
 	}
+	requireKindOnce(t, err, ErrUnsupported)
 }
 
 func TestSafeInt64ToUint64(t *testing.T) {

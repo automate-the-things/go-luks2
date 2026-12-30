@@ -30,13 +30,16 @@ func tokenCommand() *command {
 			"list <device>            Show every token on the volume\n" +
 			"show <device> <id>       Show one token\n" +
 			"export <device> <id>     Write one token as JSON\n" +
-			"import <device> <id>     Read a token as JSON and store it\n" +
+			"import <device> <id>     Read a token as JSON and store it, replacing any\n" +
+			"                         token with that id\n" +
 			"remove <device> <id>     Delete a token (the keyslot is NOT touched)\n" +
 			"free <device>            Report the first free token slot\n" +
 			"exists <device> <id>     Exit 0 if the token is there, 1 if not\n" +
 			"count <device>           Report how many tokens there are\n\n" +
 			"Options:\n" +
-			"  --file <path>          Read (import) or write (export) JSON here; \"-\" is stdin/stdout\n",
+			"  --file <path>          Read (import) or write (export) JSON here; \"-\" is stdin/stdout.\n" +
+			"                         import requires it; export defaults to stdout and overwrites\n" +
+			"                         an existing file\n",
 		sub: map[string]*command{
 			"list":   {name: "token list", synopsis: "Show every token on the volume", usage: "Usage: luks2 token list <device>\n", run: runTokenList},
 			"show":   {name: "token show", synopsis: "Show one token", usage: "Usage: luks2 token show <device> <id>\n", run: runTokenShow},
@@ -51,10 +54,7 @@ func tokenCommand() *command {
 }
 
 func runTokenList(ctx context.Context, e *env, args []string) error {
-	if len(args) < 1 {
-		return &UsageError{Command: "token list", Detail: "want <device>"}
-	}
-	device, err := absPath("token list", args[0])
+	device, err := deviceArg("token list", args)
 	if err != nil {
 		return err
 	}
@@ -237,10 +237,7 @@ func runTokenRemove(ctx context.Context, e *env, args []string) error {
 }
 
 func runTokenFree(ctx context.Context, e *env, args []string) error {
-	if len(args) < 1 {
-		return &UsageError{Command: "token free", Detail: "want <device>"}
-	}
-	device, err := absPath("token free", args[0])
+	device, err := deviceArg("token free", args)
 	if err != nil {
 		return err
 	}
@@ -299,10 +296,7 @@ func runTokenExists(ctx context.Context, e *env, args []string) error {
 }
 
 func runTokenCount(ctx context.Context, e *env, args []string) error {
-	if len(args) < 1 {
-		return &UsageError{Command: "token count", Detail: "want <device>"}
-	}
-	device, err := absPath("token count", args[0])
+	device, err := deviceArg("token count", args)
 	if err != nil {
 		return err
 	}
@@ -325,12 +319,16 @@ func runTokenCount(ctx context.Context, e *env, args []string) error {
 // tokenDeviceAndID parses the <device> <id> pair every single-token
 // subcommand takes.
 func tokenDeviceAndID(command string, args []string) (string, int, error) {
-	if len(args) < 2 {
-		return "", 0, &UsageError{Command: command, Detail: "want <device> <id>"}
+	const want = "want <device> <id>"
+	if len(args) < 1 {
+		return "", 0, &UsageError{Command: command, Detail: want}
 	}
-	device, err := absPath(command, args[0])
+	device, err := deviceArg(command, args)
 	if err != nil {
 		return "", 0, err
+	}
+	if len(args) < 2 {
+		return "", 0, &UsageError{Command: command, Detail: want}
 	}
 	id, err := parseTokenID(command, args[1])
 	if err != nil {

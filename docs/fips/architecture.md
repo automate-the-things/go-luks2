@@ -32,16 +32,15 @@ could be chosen or run:
   before any derivation runs.
 
 The data cipher of a rotation has its own check, not a `RequireKDF` call:
-`reencryptFIPSCipher` (`pkg/luks2/reencrypt_v2.go`) accepts only
-`aes-xts-plain64` in FIPS mode. `Volume.Reencrypt` calls it before it writes
-anything, and the refusal matches both `ErrFIPSNotApproved` and
+`reencryptFIPSCipher` (`pkg/luks2/reencryptvolume.go`) accepts only
+`aes-xts-plain64` in FIPS mode. `Volume.Reencrypt` and `Volume.ResumeReencrypt`
+call it before they write anything, and the refusal matches both `ErrFIPSNotApproved` and
 `ErrUnsupported`.
 
 `RequireKDF` refuses the names `argon2i` and `argon2id`, compared without case
 or surrounding space, and passes every other name. `internal/kdf` also exports
-`DeriveArgon2i` and `DeriveArgon2id`, which run with no FIPS check. In
-`pkg/luks2` only the `deriveArgon2i` and `deriveArgon2id` wrappers in
-`kdf.go` call them, and only tests call those wrappers.
+`DeriveArgon2i` and `DeriveArgon2id`, which run with no FIPS check. Outside
+tests only `DerivePlain` calls them, after its own `RequireKDF` check.
 
 So a FIPS process can neither create nor open an Argon2 keyslot regardless of
 how the header got there. `MigrateToFIPS` decides what it must replace with a
@@ -73,10 +72,10 @@ in play, and they differ by what they judge:
   rotation, and the area cipher on that volume.
 - **Checks with no volume, and the checks that plan around what is already on
   disk**, use the process mode. The public `KDFParams.Validate()` and
-  `FormatParams.Validate()` read `fips.Probe` directly; they, and the
-  Argon2 cost check of `AddKeyslot`, `ChangeKeyslot` and `Enroll` when no KDF
-  type is named (`callerArgon2Options`), are the only checks of
-  caller-supplied KDF parameters that do. The unlock scan's cost budget, the
+  `FormatParams.Validate()` read `fips.Probe` directly, and are the only checks
+  of caller-supplied KDF parameters that do. `AddKeyslot`, `ChangeKeyslot` and
+  `Enroll` check the Argon2 cost in `KDFParams.validateWith`, under the
+  volume's own mode. The unlock scan's cost budget, the
   check that a removal leaves a usable keyslot, the choice of the digest a new
   keyslot joins, verification of a supplied volume key, `MigrateToFIPS`'s
   digest walk, and digest calibration also read `fips.Probe` directly

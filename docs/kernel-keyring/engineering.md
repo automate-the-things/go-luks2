@@ -142,8 +142,8 @@ loaded and the target resumed. Nothing is written to the volume or to disk.
 - **Fault injection:** `internal/keyring.Syscalls` is a value of five function
   fields (`SessionRing`, `Add`, `Search`, `Revoke`, `Unlink`) that tests
   substitute. A seccomp block, a release that does not take and a pre-existing
-  entry cannot be produced for real, so they are injected here; `Live()` is the
-  real implementation.
+  entry cannot all be produced for real in a unit test, so they are injected
+  here; `Live()` is the real implementation.
 - **Integration:** the keyring suite under
   `test/integration/keyring` (`TestCheckKeyringPassesOnARealKernel` among them) and the activation tests under
   `test/integration/dmcrypt` (among them

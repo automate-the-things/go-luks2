@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 )
@@ -17,11 +18,42 @@ import (
 // Whole-path header helpers for this package's tests. The file has no build
 // tag, so the integration tests reach them too.
 
+// openDevice opens a device through sys.openFile (internal/device.Open), classifying failures such as ErrPermissionDenied.
+func openDevice(op, path string, flag int, sys volumeSys) (*os.File, error) {
+	return device.Open(context.Background(), op, path, flag, sys.openFile)
+}
+
+// readHeaderForTest reads and validates the primary header; JSON-null keyslots and tokens are removed and reported in DroppedNullEntries.
+func readHeaderForTest(device string) (*header.BinaryHeader, *header.Metadata, error) {
+	return readHeaderCopyWithSys(device, header.PrimaryHeaderOffset, defaultVolumeSys())
+}
+
+// readHeaderCopyWithSys reads and validates one header copy at a known offset,
+// opening the device through sys.
+func readHeaderCopyWithSys(device string, offset int64, sys volumeSys) (*header.BinaryHeader, *header.Metadata, error) {
+	if err := validateDevicePath(device); err != nil {
+		return nil, nil, err
+	}
+
+	f, err := openDevice("read the LUKS2 header", device, os.O_RDONLY, sys)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	return readHeaderCopyFrom(f, offset)
+}
+
 // readHeaderForTestWithSys is readHeaderForTest, parameterized by sys so
 // this package's tests can inject a seam the unparameterized helper has no
 // room for.
 func readHeaderForTestWithSys(device string, sys volumeSys) (*header.BinaryHeader, *header.Metadata, error) {
 	return readHeaderCopyWithSys(device, header.PrimaryHeaderOffset, sys)
+}
+
+// readHeaderCopy reads and validates one header copy at a known offset.
+func readHeaderCopy(device string, offset int64) (*header.BinaryHeader, *header.Metadata, error) {
+	return readHeaderCopyWithSys(device, offset, defaultVolumeSys())
 }
 
 // readSecondaryHeaderForTest reads and validates the second header copy, which carries the SKUL magic.

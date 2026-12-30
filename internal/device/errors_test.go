@@ -39,3 +39,11 @@ func TestLockTimeoutErrorFormatting(t *testing.T) {
 		t.Fatal("LockTimeoutError does not match ErrLockContended")
 	}
 }
+
+// TestErrUnsupportedTextIsNeutral: the sentinel classifies refusals that have
+// nothing to do with reading a device, so its text gives no cause.
+func TestErrUnsupportedTextIsNeutral(t *testing.T) {
+	if got, want := ErrUnsupported.Error(), "luks2: not supported"; got != want {
+		t.Fatalf("ErrUnsupported = %q, want %q", got, want)
+	}
+}

@@ -19,13 +19,18 @@
 // archive of it by .gitattributes -- 1 it is not (the report says why; a
 // strip-at-publish file .gitattributes does not export-ignore is a finding),
 // 2 the gate could not run -- a missing or extra argument, a root that is not
-// a git checkout, an export-ignore attribute git could not report, an
+// a git checkout, an index that lists no file, a report that could not be
+// written, an export-ignore attribute git could not report, an
 // unusable releasability-exempt.txt, or an index entry it
 // could not read in full (a blob over the scan limit that the exemption list
 // does not name, one missing from the object store, or an I/O failure). A
 // tree the gate could not list is never reported clean, and the only entry it
 // passes without reading -- an oversize file the staged exemption list names
 // with a reason -- is printed as NOT READ on every run.
+//
+// A tree published from an archive has no strip-at-publish file, and so no
+// fleet pattern set. There the gate checks the file rules only, says that the
+// content was not scanned, and exits 0 when they hold.
 package main
 
 import (
@@ -48,7 +53,7 @@ const (
 // decisions are exercised without a git checkout.
 type indexReader func(root string) ([]labstrings.Entry, error)
 
-// policy is what the gate enforces: the lab-value allow-list, the
+// policy is what the gate enforces: the lab-value patterns, their allow-list, the
 // unpublishable-file rules and the strip-at-publish rules. main passes this
 // repository's; tests pass broken ones to see the gate refuse to run on them.
 type policy struct {

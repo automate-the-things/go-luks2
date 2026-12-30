@@ -13,6 +13,7 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
@@ -66,11 +67,16 @@ func readRecoveryKeyFile(custody secret.Custody, r io.Reader, source string, lim
 }
 
 // trimEnclave returns a new enclave with e's content trimmed of whitespace, never copied outside protected memory.
+// Content that is only whitespace is ErrInvalidCredential.
 func trimEnclave(custody secret.Custody, op string, e enclave.ByteAccess) (enclave.ByteAccess, error) {
 	var out enclave.ByteAccess
 	err := secret.Borrow(op, e, func(b []byte) error {
+		trimmed := bytes.TrimSpace(b)
+		if len(trimmed) == 0 {
+			return &errs.Error{Kind: luks2.ErrInvalidCredential, Detail: op + " is empty"}
+		}
 		var cerr error
-		out, cerr = custody.Clone(op, bytes.TrimSpace(b))
+		out, cerr = custody.Clone(op, trimmed)
 		return cerr
 	})
 	if err != nil {
@@ -104,7 +110,7 @@ func showRecoveryKey(e *env, rk *luks2.RecoveryKey) error {
 }
 
 // recoveryFileMeta is the context recorded in a --output file's comment
-// lines, alongside the key itself.
+// lines, alongside the key itself. With an empty UUID none of it is written.
 type recoveryFileMeta struct {
 	UUID    string
 	Keyslot int

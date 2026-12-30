@@ -14,8 +14,9 @@
 // module in dir, and the components are the other modules `go list -m all`
 // prints.
 //
-// FAIL-CLOSED: without a version, for a file with no build information and
-// for a binary of another module it writes nothing and fails.
+// FAIL-CLOSED: without a version, for a file with no build information, for a
+// binary of another module and when two binaries in SBOM_BINARIES have one name
+// it writes nothing and fails.
 //
 // The output holds no timestamp, and its serial number is derived from the
 // content: the same input gives the same bytes.
@@ -46,6 +47,10 @@ const stdName = "std"
 // develVersion is the version the go command records for a main module it
 // knows no version of.
 const develVersion = "(devel)"
+
+// binariesEnv is the variable `make sbom` lists its binaries in. The command
+// runs once per binary, and only this list tells it of the others.
+const binariesEnv = "SBOM_BINARIES"
 
 // module is what the SBOM takes from a module `go list -m -json` prints.
 type module struct {
@@ -96,6 +101,9 @@ func run(args []string, stdout io.Writer, goCmd goCommand) error {
 	var doc bom
 	var err error
 	if *binary != "" {
+		if err := checkNames(os.Getenv(binariesEnv)); err != nil {
+			return err
+		}
 		doc, err = binaryBOM(*binary, *version)
 	} else {
 		doc, err = moduleBOM(*dir, *version, goCmd)
@@ -114,6 +122,28 @@ func run(args []string, stdout io.Writer, goCmd goCommand) error {
 	}
 	if err != nil {
 		return fmt.Errorf("writing the SBOM: %w", err)
+	}
+	return nil
+}
+
+// checkNames refuses a list of binaries in which two files have one base name:
+// their SBOMs would have one file name too. The list is split and its patterns
+// are matched as the shell does for `make sbom`.
+func checkNames(list string) error {
+	seen := map[string]string{}
+	for _, word := range strings.Fields(list) {
+		paths, err := filepath.Glob(word)
+		if err != nil || len(paths) == 0 {
+			paths = []string{word}
+		}
+		for _, path := range paths {
+			path = filepath.Clean(path)
+			name := filepath.Base(path)
+			if first, ok := seen[name]; ok && first != path {
+				return fmt.Errorf("%w: %s and %s", ErrSameName, first, path)
+			}
+			seen[name] = path
+		}
 	}
 	return nil
 }

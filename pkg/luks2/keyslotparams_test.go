@@ -1,3 +1,7 @@
+// Copyright (c) 2025 Jeremy Hahn
+//
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build !integration
 
 package luks2
@@ -10,6 +14,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -389,5 +394,44 @@ func TestResolveKeyslotAreaDefaults(t *testing.T) {
 			t.Errorf("resolveKeyslotArea(%q, %d, %d) = %s/%d, want %s/%d",
 				tc.spec, tc.bits, tc.volBytes, got.spec, got.keySize, tc.wantSpec, tc.wantBytes)
 		}
+	}
+}
+
+// TestResolveKeyslotAreaRefusalText checks that an unknown keyslot cipher is
+// quoted, the supported ones are listed, and the detail leaves "not supported"
+// to the kind.
+func TestResolveKeyslotAreaRefusalText(t *testing.T) {
+	_, err := resolveKeyslotArea(unknownAreaSpec, 0, 64, fips.Mode(false))
+	requireKindOnce(t, err, ErrUnsupported)
+	for _, part := range []string{"keyslot cipher " + strconv.Quote(unknownAreaSpec), "supported keyslot ciphers are", DefaultCipher} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("resolveKeyslotArea = %q, want it to contain %q", err, part)
+		}
+	}
+	var e *Error
+	if errors.As(err, &e) && strings.Contains(e.Detail, "not supported") {
+		t.Errorf("Detail = %q repeats what the kind says", e.Detail)
+	}
+}
+
+// TestResolveKeyslotAreaFIPSRefusalText: the cause says that the algorithm is
+// not approved, so the detail says only what was refused and what to use.
+func TestResolveKeyslotAreaFIPSRefusalText(t *testing.T) {
+	for _, tc := range []struct {
+		spec string
+		bits int
+		want string
+	}{
+		{"aes-cbc-essiv:sha256", 256, `keyslot cipher "aes-cbc-essiv:sha256"; use an aes-xts keyslot cipher`},
+		{"aes-xts-plain64", 384, "keyslot key size of 384 bits for aes-xts-plain64; use 256 or 512 bits"},
+	} {
+		_, err := resolveKeyslotArea(tc.spec, tc.bits, 64, true)
+		if want := "luks2: not supported: " + tc.want + ": algorithm not approved in FIPS 140-3 mode"; err == nil || err.Error() != want {
+			t.Errorf("got %v, want %q", err, want)
+		}
+		if !errors.Is(err, fips.ErrNotApproved) {
+			t.Errorf("%v is not fips.ErrNotApproved", err)
+		}
+		requireKindOnce(t, err, ErrUnsupported)
 	}
 }

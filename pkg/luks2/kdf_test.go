@@ -8,6 +8,7 @@ package luks2
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/fips140"
 	"errors"
 	"strings"
@@ -571,8 +572,15 @@ func TestKDFTypeConstants(t *testing.T) {
 }
 
 func TestKDFParamsValidateRejectsAnUnknownType(t *testing.T) {
-	if err := (KDFParams{Type: "scrypt"}).Validate(); !errors.Is(err, ErrUnsupported) {
-		t.Errorf("Validate() for an unknown type = %v, want ErrUnsupported", err)
+	err := (KDFParams{Type: "scrypt"}).Validate()
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Validate() for an unknown type = %v, want ErrUnsupported", err)
+	}
+	requireKindOnce(t, err, ErrUnsupported)
+	for _, part := range []string{`KDF type "scrypt"`, "argon2id, argon2i and pbkdf2"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("Validate() = %q, want it to contain %q", err, part)
+		}
 	}
 }
 
@@ -754,6 +762,30 @@ func TestGetHashAlgoForKDFType(t *testing.T) {
 					tt.kdfType, tt.hashOverride, result, tt.expected)
 			}
 		})
+	}
+}
+
+// TestHashNamesMapBothWays: every hash cryptoHashNames lists survives a round
+// trip, zero is the empty name, and a hash it does not list is its own name in
+// lowercase, which reads back as unset.
+func TestHashNamesMapBothWays(t *testing.T) {
+	defer parallel(t)()
+
+	for _, e := range cryptoHashNames {
+		if got := hashAlgoName(e.hash); got != e.name {
+			t.Errorf("hashAlgoName(%v) = %q, want %q", e.hash, got, e.name)
+		}
+		if got := cryptoHashFromName(e.name); got != e.hash {
+			t.Errorf("cryptoHashFromName(%q) = %v, want %v", e.name, got, e.hash)
+		}
+	}
+	for h, want := range map[crypto.Hash]string{0: "", crypto.SHA224: "sha-224", crypto.SHA3_256: "sha3-256"} {
+		if got := hashAlgoName(h); got != want {
+			t.Errorf("hashAlgoName(%d) = %q, want %q", h, got, want)
+		}
+		if got := cryptoHashFromName(want); got != 0 {
+			t.Errorf("cryptoHashFromName(%q) = %v, want the zero hash", want, got)
+		}
 	}
 }
 
@@ -1172,4 +1204,19 @@ func TestCreateKDFReportsAnUnsupportedKDFType(t *testing.T) {
 	if !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("CreateKDF = %v, want an error wrapping ErrUnsupported", err)
 	}
+	requireKindOnce(t, err, ErrUnsupported)
+	if want := `KDF type "bcrypt" (supported: pbkdf2,`; !strings.Contains(err.Error(), want) {
+		t.Errorf("CreateKDF = %q, want it to contain %q", err, want)
+	}
+}
+
+// TestCreateArgon2KDFRefusalSaysItsKindOnce checks the refusal of a cost the
+// read path would refuse, which wraps an error of the same kind.
+func TestCreateArgon2KDFRefusalSaysItsKindOnce(t *testing.T) {
+	_, err := createArgon2KDF(kdfTypeArgon2id, formatOptionsForTest{Argon2Memory: -1}, "c2FsdA==")
+	var e *Error
+	if !errors.As(err, &e) {
+		t.Fatalf("createArgon2KDF = %v, want an *Error", err)
+	}
+	requireKindOnce(t, err, e.Kind)
 }

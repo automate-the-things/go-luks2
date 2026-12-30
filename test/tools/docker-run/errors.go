@@ -21,7 +21,8 @@ func (e *UsageError) Error() string {
 
 // NoDeviceMapperError reports a host with no device-mapper major. dm is then not
 // available and the suite cannot create a mapping, so it is refused here rather
-// than started into a failure that looks like a library defect.
+// than started into a failure that looks like a library defect. It is also the
+// error when /proc/devices cannot be read; the cause is not kept.
 type NoDeviceMapperError struct{}
 
 func (e *NoDeviceMapperError) Error() string {
@@ -30,7 +31,8 @@ func (e *NoDeviceMapperError) Error() string {
 		"module (modprobe dm_mod) and try again"
 }
 
-// ProfileError reports that the seccomp profile could not be located. Without it
+// ProfileError reports that the seccomp profile could not be located, or that the
+// working directory the search starts in could not be read. Without the profile
 // the container either fails at docker's JSON parse, or -- worse -- runs under a
 // profile without the keyring syscalls the suite exercises.
 type ProfileError struct {
@@ -46,7 +48,9 @@ func (e *ProfileError) Error() string {
 
 func (e *ProfileError) Unwrap() error { return e.Err }
 
-// DockerError reports that docker itself could not be started.
+// DockerError reports that docker itself could not be started: it is not on PATH,
+// or the exec failed. A container that fails is not reported here, because docker
+// has replaced this process by then.
 type DockerError struct {
 	Err error
 }

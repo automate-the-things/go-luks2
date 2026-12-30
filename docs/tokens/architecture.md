@@ -98,10 +98,11 @@ not link a cgo binding, keeping the package pure Go.
 
 **Enroll** (`(*Volume).Enroll`): choose a free token slot, write the keyslot, then a
 token naming the slot it was given, all under one device lock, so two
-enrollments at once cannot pick the same token slot. If the token write fails
-the keyslot is removed, because a keyslot that nothing describes cannot be
-told apart from a forgotten credential. If that removal also fails, the
-error is an `OrphanedKeyslotError` naming the slot. A provider whose token
+enrollments at once cannot pick the same token slot. If the new keyslot does
+not open when it is read back, or the token write fails, the keyslot is
+removed, because a keyslot that nothing describes cannot be told apart from a
+forgotten credential. If that removal also fails, `errors.As` finds an
+`*OrphanedKeyslotError` naming the slot. A provider whose token
 has no type is anonymous: Enroll writes the keyslot only and reports token
 `-1`.
 

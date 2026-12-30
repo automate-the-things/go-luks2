@@ -20,8 +20,12 @@
 //
 // FAIL-CLOSED: a module with no license file, a file with less than
 // minCoverage percent recognized text, and source that is neither in the
-// module cache nor fetchable each fail the check. With the modules cached it
-// needs no network.
+// module cache nor fetchable each fail the check. So do a malformed allowlist
+// line and an exception that matches no checked module and license. With the
+// modules cached it needs no network.
+//
+// Every module is checked before the command exits 1. An allowlist, go.sum or
+// module list it cannot read ends it at once.
 package main
 
 import (
@@ -189,7 +193,9 @@ func listModules(dir string, goCmd goCommand) ([]module, error) {
 }
 
 // checkModule classifies the license files of m. It returns the ids found and
-// one error for each reason m fails.
+// one error for each reason m fails. Errors and the exception lookup use m's
+// own path, not that of a replacement: it is the name `go list -m all` and the
+// import statements give the module, and a replacement may be only a directory.
 func checkModule(dir string, m module, list *allowlist, goCmd goCommand) (ids []string, errs []error) {
 	fail := func(id, detail string, err error) {
 		errs = append(errs, &ModuleError{Module: m.Path, Version: m.Version, ID: id, Detail: detail, Err: err})
@@ -230,13 +236,23 @@ func checkModule(dir string, m module, list *allowlist, goCmd goCommand) (ids []
 	return ids, errs
 }
 
-// sourceDir returns the directory of m's source, fetching it when the module
-// cache does not hold it.
+// sourceDir returns the directory of the source m is built from, fetching it
+// when the module cache does not hold it. For a replaced module that is the
+// replacement: `go mod download` does not apply a replacement to the
+// path@version it is given, so the replacement's own is passed. A replacement
+// without a version is a directory, relative to dir unless it is absolute.
 func sourceDir(dir string, m module, goCmd goCommand) (string, error) {
 	if m.Dir != "" {
 		return m.Dir, nil
 	}
-	out, err := goCmd(dir, "mod", "download", "-json", m.Path+"@"+m.Version)
+	src := m.source()
+	if m.Replace != nil && src.Version == "" {
+		if filepath.IsAbs(src.Path) {
+			return src.Path, nil
+		}
+		return filepath.Join(dir, src.Path), nil
+	}
+	out, err := goCmd(dir, "mod", "download", "-json", src.Path+"@"+src.Version)
 	if err != nil {
 		return "", err
 	}

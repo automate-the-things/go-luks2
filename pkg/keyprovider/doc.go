@@ -22,6 +22,9 @@
 // TPM helper, a network agent or a smartcard script needs no new code in this
 // package.
 //
+// The package builds on other Unix systems, but a helper runs only on Linux:
+// elsewhere every run fails with ErrHelperFailed.
+//
 // # Core dumps
 //
 // A helper's output line is read into locked memory, but the KDF and cipher

@@ -4,9 +4,11 @@
 
 // Package errs is the one error shape of this module.
 //
-// Every package in the module reports a failure as an *Error: the sentinel
-// that classifies it (Kind), the object and the reason in words (Detail), and
-// the typed cause (Err). errors.Is and errors.As reach both Kind and Err, so a
+// Packages in the module report a failure they classify as an *Error: the
+// sentinel that classifies it (Kind), the object and the reason in words
+// (Detail), and the typed cause (Err). Some errors are not an *Error: a plain
+// context error, and the few error types an internal package declares for
+// itself. errors.Is and errors.As reach both Kind and Err, so a
 // caller can branch on the classification and still reach the cause, such as
 // a *fs.PathError or a unix.Errno.
 package errs
@@ -14,6 +16,7 @@ package errs
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 )
 
@@ -43,11 +46,12 @@ type Error struct {
 	pkg string
 }
 
-// At fills Op and Path on err if it is an *Error with them unset, and
-// returns err unchanged otherwise. Every exported entry point calls it
-// exactly once, on the way out, with its own pkg prefix: this never stacks
-// a second wrapper, because an err whose Op is already set (from a lower
-// boundary that called At first) is left alone.
+// At fills each of the package prefix, Op and Path that is still unset on err,
+// in place, if err itself is an *Error, and returns err unchanged otherwise:
+// an *Error wrapped inside another error is not looked for. Every exported
+// entry point calls it exactly once, on the way out, with its own pkg prefix:
+// this never stacks a second wrapper, and what a lower boundary that called At
+// first has already set is kept.
 func At(pkg, op, path string, err error) error {
 	if err == nil {
 		return nil
@@ -69,10 +73,10 @@ func At(pkg, op, path string, err error) error {
 }
 
 // KindOf reports the classification a new wrapper around err should carry:
-// ctx's own error if err is a context cancellation or deadline (rule 5), the
-// already-set Kind of err if it is an *Error (rule 4: a context wrapper
-// around an already-classified error takes that error's kind), or fallback
-// if err is not classified at all.
+// context.Canceled or context.DeadlineExceeded if err matches one of them, the
+// already-set Kind of the first *Error in err's chain (a wrapper around an
+// already-classified error takes that error's kind), or fallback if err is not
+// classified at all.
 func KindOf(err error, fallback error) error {
 	if errors.Is(err, context.Canceled) {
 		return context.Canceled
@@ -88,7 +92,8 @@ func KindOf(err error, fallback error) error {
 }
 
 // Error renders "<pkg>: <op> <path>: <kind>: <detail>: <cause>", leaving out
-// every part that is empty. pkg, Op and Path are empty until At has run, so
+// every part that is empty, and the kind when the cause's text already has the
+// same kind: a text names a kind once. pkg, Op and Path are empty until At has run, so
 // an *Error built and never passed through At -- an internal error before it
 // reaches an exported entry point -- renders as "<kind>: <detail>: <cause>".
 func (e *Error) Error() string {
@@ -101,6 +106,8 @@ func (e *Error) Error() string {
 	}
 
 	var tail strings.Builder
+	named := head != "" // whether the text names the package already
+	prefix := ""        // the prefix of a kind that is left to the cause
 	part := func(s string) {
 		if s == "" {
 			return
@@ -119,17 +126,25 @@ func (e *Error) Error() string {
 			kind = strings.TrimPrefix(kind, e.pkg+": ")
 			kind = strings.TrimPrefix(kind, "luks2: ")
 		}
-		part(kind)
+		named = named || strings.HasPrefix(kind, "luks2: ")
+		// A wrapper usually carries the kind of its cause. The cause then
+		// says it, next to the reason, and only the prefix stays in front.
+		switch {
+		case !printsKind(e.Err, e.Kind):
+			part(kind)
+		case head == "" && named:
+			prefix = "luks2: "
+		}
 	}
 	part(e.Detail)
 	if e.Err != nil {
 		// A cause is usually classified too. Its prefix is dropped once this
-		// message has named the package, in the head or in the kind.
+		// message has named the package, in the head or for the kind.
 		cause := e.Err.Error()
 		if head != "" {
 			cause = strings.TrimPrefix(cause, e.pkg+": ")
 		}
-		if head != "" || strings.HasPrefix(tail.String(), "luks2: ") {
+		if named {
 			cause = strings.TrimPrefix(cause, "luks2: ")
 		}
 		part(cause)
@@ -137,12 +152,39 @@ func (e *Error) Error() string {
 
 	switch {
 	case head == "":
-		return tail.String()
+		return prefix + tail.String()
 	case tail.Len() == 0:
 		return head
 	default:
 		return head + ": " + tail.String()
 	}
+}
+
+// printsKind reports whether the text of err has the kind itself in it: err is
+// kind, is an *Error of that kind, or wraps one that is and prints it. Equal
+// words from another error do not count, and neither does a kind that err
+// unwraps to but leaves out of its text.
+func printsKind(err, kind error) bool {
+	if err == nil || !reflect.ValueOf(kind).Comparable() {
+		return false
+	}
+	if err == kind {
+		return true
+	}
+	switch e := err.(type) {
+	case *Error:
+		return e.Kind == kind || printsKind(e.Err, kind)
+	case interface{ Unwrap() error }:
+		inner := e.Unwrap()
+		return printsKind(inner, kind) && strings.Contains(err.Error(), inner.Error())
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			if printsKind(inner, kind) && strings.Contains(err.Error(), inner.Error()) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Unwrap returns the classifying sentinel and the cause, so errors.Is and

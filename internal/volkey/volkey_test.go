@@ -111,6 +111,20 @@ func TestDestroyOnANilKeyDoesNotPanic(t *testing.T) {
 	k.Destroy()
 }
 
+func TestDestroyOnAKeyWithNoEnclaveDoesNotPanic(t *testing.T) {
+	(&Key{}).Destroy()
+	New(nil, 0).Destroy()
+}
+
+func TestSizeIsZeroWithoutAnEnclave(t *testing.T) {
+	var none *Key
+	for name, k := range map[string]*Key{"nil key": none, "no enclave": {}} {
+		if got := k.Size(); got != 0 {
+			t.Errorf("%s: Size() = %d, want 0", name, got)
+		}
+	}
+}
+
 func TestDestroyIsIdempotent(t *testing.T) {
 	e := newTestEnclave(t, []byte("0123456789abcdef"))
 	k := New(e, 0)

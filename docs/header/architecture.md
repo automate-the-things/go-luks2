@@ -30,7 +30,7 @@ an accident of a stricter parser.
   path and options and pins the descriptor; it reads no header.
 - **A force flag on the primary-header restore.** Rejected: the public API
   takes no boolean arguments, so the unconditional restore is its own method,
-  `ReplacePrimaryHeader` (`pkg/luks2/header_v2.go`). The `make api-diff`
+  `ReplacePrimaryHeader` (`pkg/luks2/headeraccess.go`). The `make api-diff`
   disposition baseline (`test/tools/apidump/baseline/disposition-luks2.tsv`)
   records the force-option form as deleted, so it cannot come back unnoticed.
 - **Indented JSON, and Go's default HTML escaping.** Rejected: the JSON area
@@ -49,9 +49,8 @@ an accident of a stricter parser.
   fills it with random bytes (`TestFormatFillsTheWholeKeyslotsAreaWithRandom`).
 - **Exporting internals across the `internal/header` boundary for small
   helpers.** Rejected: duplicating a helper of a few lines is cheaper and less
-  coupled than exporting `pkg/luks2` internals or threading parameters
-  through the call chain (`parseSize` exists in both `internal/header/keyslot.go`
-  and `pkg/luks2/util.go`).
+  coupled than exporting it (`segmentLabel` in `internal/header/segment.go`
+  and in `pkg/luks2/segmentvalidation.go`).
 
 ## Component boundaries
 
@@ -63,11 +62,11 @@ and `KeyslotInfo` are its own types built from it, and `DroppedEntry` and
 sits above `internal/kdf` and `internal/fips` in the import DAG (it may import
 them) and must not import `pkg/luks2`; the `internal-header` depguard rule in
 `.golangci.yml` allows only `internal/kdf`, `internal/fips` and
-`internal/errs` from this module, so `make lint` fails on any other edge. A handful of small pure helpers
-(`parseSize`, the overflow conversions, the segment/digest/keyslot-coverage
-helpers) are duplicated rather than threaded across that boundary — each is a
-few lines, and duplicating them is cheaper than exporting `pkg/luks2`
-internals or exporting `internal/header` internals the other way.
+`internal/errs` from this module, so `make lint` fails on any other edge. A few small pure helpers
+(`segmentLabel`, `keyslotDeclaredForAllSegments`, the overflow and KDF
+parameter conversions) are written once in each package. Others, such as
+`ParseSize`, `DigestCovers` and `DataSegmentIDs`, exist only in
+`internal/header`, and `pkg/luks2` calls them.
 
 `pkg/luks2`'s public read model is a `*Header` type returned from
 `(*Volume).Header(ctx)`/`SecondaryHeader(ctx)`, backed by the same
@@ -297,11 +296,12 @@ at eleven keyslots this library writes `0,1,10,2,…`. Both parse the same.
 `TestCanonicalJSONReencodesCryptsetupsHeaderByteForByte` and
 `TestFormattedBinaryHeaderMatchesCryptsetup` check this against cryptsetup.
 
-Members a struct does not model are kept through a rewrite in every nested
-object: keyslots and their `area`, `kdf` and `af`, tokens, segments, digests,
-`config` and `requirements`. Their values are kept exactly (large integers and
-number spellings such as `1e3` included); whitespace inside them is compacted.
-Unknown members at the top level of the metadata are dropped.
+Members a struct does not model are kept through a rewrite, at the top level of
+the metadata and in every nested object: keyslots and their `area`, `kdf` and
+`af`, tokens, segments, digests, `config` and `requirements`. Their values are
+kept exactly (large integers, number spellings such as `1e3`, and `<`, `>` and
+`&` included); whitespace inside them is compacted. The copy of the metadata a
+reencryption checkpoint is built from keeps them the same way.
 
 ## Untrusted headers
 

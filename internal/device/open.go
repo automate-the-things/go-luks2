@@ -48,8 +48,9 @@ func Open(ctx context.Context, op, path string, flag int, openFile OpenFunc) (*o
 //
 // The permission case keeps the cause reachable through the chain, so
 // errors.Is(err, os.ErrPermission) and errors.Is(err, ErrPermissionDenied)
-// are both true of the same value. A missing path is ErrNotFound; anything
-// else is ErrIO.
+// are both true of the same value. EBUSY is ErrInUse, a missing path is
+// ErrNotFound, and a context error keeps its own kind; anything else is
+// ErrIO.
 func ClassifyOpen(op string, err error) error {
 	if err == nil {
 		return nil

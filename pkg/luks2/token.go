@@ -87,6 +87,10 @@ func (t *Token) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return &errs.Error{Kind: errs.ErrInvalidHeader, Detail: "token is not a JSON object", Err: err}
 	}
+	// null decodes into a nil map without an error, but it is not an object.
+	if raw == nil {
+		return &errs.Error{Kind: errs.ErrInvalidHeader, Detail: "token is not a JSON object"}
+	}
 
 	// JSON null decodes into a string or a slice without complaint, but it is
 	// neither: cryptsetup's token validation requires type to be a string and

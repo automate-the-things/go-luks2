@@ -38,7 +38,7 @@ documented in
   verification is requested.
 - Cancellation is observed every 1 MiB. Each write pass (`writePass`,
   `pkg/wipe/sanitize.go`) and the verification read (`verifyWrite`,
-  `pkg/wipe/verify.go`) check `ctx` before every 1 MiB chunk. A cancelled
+  `pkg/wipe/verify.go`) check `ctx` before every 1 MiB chunk. A canceled
   `Sanitize` returns an error whose kind is the context's error, so
   `errors.Is(err, context.Canceled)` holds, and whose detail states how many
   bytes were written or verified. Bytes already written stay written.
@@ -83,9 +83,12 @@ refuses, or a regular file, is ignored silently.
 |---|---|
 | `ErrDeviceInUse` | The device is mounted, mapped, or otherwise held; refused before any write |
 | `ErrPermissionDenied` | The process may not open the device |
+| `luks2.ErrDeviceNotFound` | Nothing exists at the path |
+| `luks2.ErrClosed` | `Erase` on a volume already closed; nothing is written |
 | `luks2.ErrReadOnly` | `Erase` on a volume opened with `luks2.WithReadOnly()`; nothing is written |
 | `ErrDeviceChanged` | Declared by `pkg/wipe` for consistency with `luks2` and `dmcrypt`; never returned by a wipe, whose claim reopens the locked inode rather than the path |
 | `ErrLockContended` | Another holder kept the device's lock for the whole wait budget (`LockTimeoutError`) |
+| `luks2.ErrMetadataLockUnavailable` | cryptsetup's lock directory or lock file for a block device cannot be used; refused before any write |
 | `wipe.ErrVerification` | A verification pass found a byte that did not match, or the read-back ended early; the detail names the offset |
 | `luks2.ErrInvalidArgument` | An unknown `Standard` or `Pattern`, or a device that reports a size of zero or less; refused before any write |
 | `luks2.ErrUnsupported` | Verification cannot read past the page cache: the device refuses `O_DIRECT`, or sits on a loop device without direct I/O. The passes are already written |

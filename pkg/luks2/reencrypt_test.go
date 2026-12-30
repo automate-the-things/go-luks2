@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -60,6 +61,9 @@ func reencTestSys() volumeSys {
 		}
 		return enclave.NewMemoryCopy(out[:size])
 	}
+	// A 4Kn test device: checksum runs over every sector size the tests
+	// format. Tests of a device that writes less atomically set their own.
+	sys.atomicWriteUnit = func(*os.File) (uint64, error) { return 4096, nil }
 	return sys
 }
 
@@ -103,13 +107,21 @@ func newReencFixture(t *testing.T, sectorSize int) *reencFixture {
 	if sectorSize <= 0 || sectorSize > 4096 {
 		t.Fatalf("sector size %d", sectorSize)
 	}
+	zone := 2 * uint64(sectorSize)
+	return newReencFixtureSized(t, sectorSize, uint32(sectorSize), zone, int(zone)*reencTestZones+sectorSize)
+}
+
+// newReencFixtureSized formats a fixture of dataLen data bytes whose
+// checksum block is block bytes and whose hot zone is zone bytes.
+func newReencFixtureSized(t *testing.T, sectorSize int, block uint32, zone uint64, dataLen int) *reencFixture {
+	t.Helper()
+
 	f := &reencFixture{
 		path:        filepath.Join(t.TempDir(), "volume.img"),
 		sectorSize:  sectorSize,
-		sectorBytes: uint32(sectorSize),
-		zone:        2 * uint64(sectorSize),
+		sectorBytes: block,
+		zone:        zone,
 	}
-	dataLen := int(f.zone)*reencTestZones + sectorSize
 	img, err := os.Create(f.path)
 	if err != nil {
 		t.Fatal(err)
@@ -240,6 +252,45 @@ func (f *reencFixture) run(t *testing.T, ctx context.Context, sys volumeSys, old
 	})
 }
 
+// TestReencryptRefusesDataShorterThanASector: a data area that holds no whole
+// encryption sector is refused before a keyslot or a header copy changes, and
+// a header already in such a run is refused as it is.
+func TestReencryptRefusesDataShorterThanASector(t *testing.T) {
+	for _, rest := range []int64{0, 512, 3584} {
+		t.Run(strconv.FormatInt(rest, 10), func(t *testing.T) {
+			f := newReencFixture(t, 4096)
+			size := reencTestPos(t, f.side(t, "0").offset) + rest
+			if err := os.Truncate(f.path, size); err != nil {
+				t.Fatal(err)
+			}
+			pristine := f.raw(t, 0, int(size))
+			if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); !errors.Is(err, ErrInvalidHeader) {
+				t.Errorf("start: %v, want ErrInvalidHeader", err)
+			}
+			if !bytes.Equal(f.raw(t, 0, int(size)), pristine) {
+				t.Error("a refused start wrote the image")
+			}
+		})
+	}
+	t.Run("resume", func(t *testing.T) {
+		f := newReencFixture(t, 4096)
+		if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
+			t.Fatal(err)
+		}
+		size := reencTestPos(t, f.side(t, "0").offset) + 512
+		if err := os.Truncate(f.path, size); err != nil {
+			t.Fatal(err)
+		}
+		before := f.raw(t, 0, int(size))
+		if err := f.run(t, context.Background(), reencTestSys(), f.oldKey, f.newKey); !errors.Is(err, ErrInvalidHeader) {
+			t.Errorf("run: %v, want ErrInvalidHeader", err)
+		}
+		if !bytes.Equal(f.raw(t, 0, int(size)), before) {
+			t.Error("a refused run wrote the image")
+		}
+	})
+}
+
 // checkDone checks the final header and the data under the new key.
 func (f *reencFixture) checkDone(t *testing.T) {
 	t.Helper()
@@ -335,6 +386,7 @@ func TestReencryptCrashResume(t *testing.T) {
 		for name, zone := range zones {
 			for _, op := range ops {
 				t.Run(name+"/"+op, func(t *testing.T) {
+					t.Parallel()
 					f := newReencFixture(t, ss)
 					if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
 						t.Fatalf("start: %v", err)
@@ -500,13 +552,17 @@ func TestReencryptRecoverZoneBoundsTheHotzone(t *testing.T) {
 			header.ReencryptRange{Offset: 1<<20 - block, Length: 2 * block}},
 		{"journal end past the data area", header.ReencryptResilienceJournal, 1 << 20,
 			header.ReencryptRange{Offset: 1<<20 - block, Length: 2 * block}},
+		{"past the journal", header.ReencryptResilienceJournal, 1 << 20,
+			header.ReencryptRange{Offset: 0, Length: areaSize + block}},
+		{"not whole checksum blocks", header.ReencryptResilienceChecksum, 1 << 20,
+			header.ReencryptRange{Offset: 0, Length: block + block/2}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			// No device: a zone that passes the bounds would panic on r.dev.
 			r := &reencryptRunner{block: block, hashSize: hashSize, areaSize: areaSize,
 				dataSize: tc.dataSize, resilience: tc.resilience}
-			if err := r.recoverZone(context.Background(), tc.zone); !errors.Is(err, ErrInvalidHeader) {
+			if err := r.recoverZone(context.Background(), tc.zone, false); !errors.Is(err, ErrInvalidHeader) {
 				t.Fatalf("recoverZone: %v, want ErrInvalidHeader", err)
 			}
 		})
@@ -634,6 +690,42 @@ func TestReencryptRefusals(t *testing.T) {
 	})
 }
 
+// TestReencryptUnsupportedTextsNameTheKindOnce: the texts do not repeat the
+// "not supported" that the kind puts in front of them.
+func TestReencryptUnsupportedTextsNameTheKindOnce(t *testing.T) {
+	const xts = "aes-xts-plain64"
+	base := header.ReencryptKeyslot{
+		Mode: header.ReencryptModeReencrypt, Direction: header.ReencryptDirectionForward,
+		Resilience: header.ReencryptResilienceChecksum, Hash: "sha256", SectorSize: 512,
+	}
+	if err := checkReencryptSupported(base, xts); err != nil {
+		t.Fatalf("the supported base is refused: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		edit   func(*header.ReencryptKeyslot)
+		cipher string
+		want   string
+	}{
+		{"mode", func(k *header.ReencryptKeyslot) { k.Mode = "encrypt" }, xts, "encrypt mode"},
+		{"direction", func(k *header.ReencryptKeyslot) { k.Direction = "backward" }, xts, "backward reencryption"},
+		{"hash", func(k *header.ReencryptKeyslot) { k.Hash = "md5" }, xts, `hash "md5"`},
+		{"sector size", func(k *header.ReencryptKeyslot) { k.SectorSize = 768 }, xts, "sector size 768"},
+		{"resilience", func(k *header.ReencryptKeyslot) { k.Resilience = header.ReencryptResilienceDatashift }, xts, "datashift resilience"},
+		{"cipher", func(*header.ReencryptKeyslot) {}, "serpent-xts-plain64", `cipher "serpent-xts-plain64"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := base
+			tc.edit(&k)
+			err := checkReencryptSupported(k, tc.cipher)
+			requireKindOnce(t, err, ErrUnsupported)
+			if err != nil && !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%q does not name %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestReencryptStartRefusesShortDevice: a device too short for its data
 // segment is refused before the init header, so the image is unchanged and
 // stays out of reencryption.
@@ -753,5 +845,97 @@ func TestReencryptHeaderWriteValidates(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("the refused header changed the device")
+	}
+}
+
+// reencMetadataJSON returns the JSON m encodes to.
+func reencMetadataJSON(t *testing.T, m *header.Metadata) []byte {
+	t.Helper()
+	data, err := header.MarshalCanonicalJSON(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// TestReencryptHeaderWriteFailureKeepsHeader: a header write of a rotation
+// that is refused or fails before its first byte, in any step, leaves the
+// in-memory header and metadata and the device as they were.
+func TestReencryptHeaderWriteFailureKeepsHeader(t *testing.T) {
+	refused := errors.New("refused step")
+	writers := map[string]func(*reencryptRunner) error{
+		"checkpoint": func(r *reencryptRunner) error {
+			return writeReencryptHeader(context.Background(), r.dev, r.hdr, r.m, "write the post-zone header")
+		},
+		"finish": func(r *reencryptRunner) error { return r.finish(context.Background()) },
+	}
+	failures := map[string]struct {
+		arrange func(*testing.T, *reencryptRunner)
+		want    error
+	}{
+		"encoding": {func(_ *testing.T, r *reencryptRunner) {
+			// More JSON than any header area of the format holds.
+			r.m.Tokens["0"] = &header.Token{Type: "x", Keyslots: []string{}, FIDO2Credential: strings.Repeat("A", 5<<20)}
+		}, ErrNoSpace},
+		"header structure": {func(t *testing.T, r *reencryptRunner) {
+			// Every keyslot still fits, but the size is no multiple of 4096.
+			size, err := strconv.ParseUint(r.m.Config.KeyslotsSize, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.m.Config.KeyslotsSize = strconv.FormatUint(size+1, 10)
+		}, ErrInvalidHeader},
+		"requirement": {func(_ *testing.T, r *reencryptRunner) {
+			// Loading refuses such a header, so it is added to the loaded one.
+			r.m.Config.Requirements.Mandatory = append(r.m.Config.Requirements.Mandatory, "future-feature")
+		}, ErrUnsupportedRequirement},
+		"write step": {func(_ *testing.T, r *reencryptRunner) {
+			r.dev.sys.keyslotWriteStep = func(context.Context, *keyslotDevice, string) error { return refused }
+		}, refused},
+		"seek": {func(t *testing.T, r *reencryptRunner) {
+			closed, err := os.Open(os.DevNull)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := closed.Close(); err != nil {
+				t.Fatal(err)
+			}
+			r.dev.file = closed
+		}, os.ErrClosed},
+	}
+	for writer, write := range writers {
+		for name, failure := range failures {
+			t.Run(writer+"/"+name, func(t *testing.T) {
+				f := newReencFixture(t, 512)
+				if err := f.start(t, reencTestSys(), f.oldKey, f.newKey, f.params()); err != nil {
+					t.Fatalf("start: %v", err)
+				}
+				pristine := f.raw(t, 0, 16<<20+len(f.plain))
+				err := f.withDevice(t, reencTestSys(), func(dev *keyslotDevice) error {
+					r, err := loadReencryptRunner(dev, enclaveFrom(t, f.oldKey), enclaveFrom(t, f.newKey), reencryptRunOptions{maxHotzone: f.zone})
+					if err != nil {
+						t.Fatal(err)
+					}
+					file, before := dev.file, *r.hdr
+					defer func() { dev.file = file }()
+					failure.arrange(t, r)
+					m, metadata := r.m, reencMetadataJSON(t, r.m)
+					err = write(r)
+					if r.m != m || !bytes.Equal(reencMetadataJSON(t, r.m), metadata) {
+						t.Error("the failed write changed the in-memory metadata")
+					}
+					if *r.hdr != before {
+						t.Errorf("the failed write changed the in-memory header: sequence id %d, was %d", r.hdr.SequenceID, before.SequenceID)
+					}
+					return err
+				})
+				if !errors.Is(err, failure.want) {
+					t.Fatalf("got %v, want %v", err, failure.want)
+				}
+				if !bytes.Equal(f.raw(t, 0, len(pristine)), pristine) {
+					t.Fatal("the failed write changed the device")
+				}
+			})
+		}
 	}
 }

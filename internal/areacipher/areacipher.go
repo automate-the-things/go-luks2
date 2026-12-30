@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package areacipher is the cipher over a LUKS2 keyslot area: AES in XTS or
-// CBC mode, sector by sector, with the IV generators cryptsetup writes.
+// CBC mode, sector by sector, with the IV generators cryptsetup writes. Online
+// reencryption runs the sectors of a data segment through it too
+// (EncryptSectors, DecryptSectors).
 //
 // The plaintext of a keyslot area is the AF stripes, which are the master key
 // spread wide, so the decrypting direction writes straight into an enclave the
@@ -67,7 +69,7 @@ const (
 )
 
 // Transform is the cipher a keyslot's area.encryption names. The algorithm is
-// always AES; Parse is the only way to obtain one.
+// always AES; Parse and Default return one.
 type Transform struct {
 	mode mode
 	iv   ivGen
@@ -82,8 +84,8 @@ type Transform struct {
 // about how keyslots are wrapped.
 const WriteSpec = "aes-xts-plain64"
 
-// Default is the transform WriteSpec names: the one every keyslot this module
-// writes is encrypted with.
+// Default is the transform WriteSpec names: the one a keyslot is encrypted with
+// when the caller names no other.
 func Default() Transform { return transforms[WriteSpec] }
 
 // The area.encryption spellings Parse accepts.
@@ -196,7 +198,7 @@ func (t Transform) runFrom(c secret.Custody, dst, src, key []byte, sectorSize in
 }
 
 // EncryptSectors encrypts src into dst sector by sector, as dm-crypt does for
-// a data segment as dm-crypt does for LUKS2: firstIV is the IV of the first
+// a LUKS2 data segment: firstIV is the IV of the first
 // sector, counted in 512-byte units from the segment's iv_tweak, and each
 // following sector takes the IV sectorSize/512 further on. A LUKS2 segment
 // never carries iv_large_sectors (cryptsetup sets it only for plain and
@@ -382,7 +384,7 @@ func xtsSectors(c secret.Custody, dst, src, key []byte, sectorSize int, dir dire
 }
 
 // xtsSectorsFrom is xtsSectors with the first sector tweaked by firstIV and
-// each following sector by the next index.
+// each following sector by an index step further on.
 func xtsSectorsFrom(c secret.Custody, dst, src, key []byte, sectorSize int, firstIV, step uint64, dir direction) error {
 	// A callable validator so the keyslot screen can ask the same question from metadata alone.
 	if err := ValidateXTSKeySize(len(key)); err != nil {
@@ -453,7 +455,7 @@ func cbcSectors(iv ivGen, dst, src, key []byte, sectorSize int, dir direction) e
 }
 
 // cbcSectorsFrom is cbcSectors with the first sector's IV derived from
-// firstIV and each following sector's from the next index.
+// firstIV and each following sector's from an index step further on.
 func cbcSectorsFrom(iv ivGen, dst, src, key []byte, sectorSize int, firstIV, step uint64, dir direction) error {
 	if err := (Transform{mode: modeCBC}).ValidateKeySize(len(key)); err != nil {
 		return err

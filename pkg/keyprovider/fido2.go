@@ -86,12 +86,15 @@ type FIDO2Params struct {
 	// CredentialID identifies the credential on the authenticator.
 	CredentialID []byte
 
-	// Salt is the hmac-secret salt. The same salt against the same
-	// credential yields the same secret; a different salt yields a
-	// different one.
+	// Salt is the hmac-secret salt, SaltLength bytes as NewFIDO2Salt draws
+	// it. The same salt against the same credential yields the same secret;
+	// a different salt yields a different one. NewFIDO2 refuses an empty
+	// salt and does not check the length of any other.
 	Salt []byte
 
-	// UserPresence requires a touch (`-t up=true`).
+	// UserPresence requires a touch (`-t up=true`). False passes no option,
+	// which leaves the choice to the helper and the authenticator: a touch
+	// may still be needed.
 	UserPresence bool
 
 	// UserVerification requires the authenticator to verify the user, by
@@ -147,15 +150,18 @@ type fido2Options struct {
 // FIDO2Option configures NewFIDO2, NewFIDO2Credential and FromToken.
 type FIDO2Option func(*fido2Options)
 
-// WithFIDO2Tools names the fido2-cred and fido2-assert binaries. Empty
-// strings keep the default for that one.
+// WithFIDO2Tools names the fido2-cred and fido2-assert binaries, by absolute
+// path. An empty string means the default for that one: /usr/bin/fido2-cred,
+// /usr/bin/fido2-assert. A path that is not absolute is refused with
+// ErrInvalidArgument by the function that would use it.
 func WithFIDO2Tools(credPath, assertPath string) FIDO2Option {
 	return func(o *fido2Options) { o.credPath, o.assertPath = credPath, assertPath }
 }
 
 // WithDevice names the authenticator, as libfido2 names it (a hidraw path on
 // Linux). It is required: the helpers take the device as a mandatory
-// argument and have no default.
+// argument and have no default. Without it NewFIDO2, NewFIDO2Credential and
+// FromToken return ErrNoDevice.
 func WithDevice(path string) FIDO2Option {
 	return func(o *fido2Options) { o.device = path }
 }
@@ -187,7 +193,8 @@ func (o fido2Options) resolvedDevice() (string, error) {
 //
 // It WRAPS Command rather than reimplementing it. There is one exec path in
 // this package and this is not a second one -- what is added here is the
-// base64 round trip and the check that the secret is SecretLength bytes long.
+// base64 round trip and the check that the text is as long as the base64 of
+// SecretLength bytes.
 type FIDO2 struct {
 	cmd      *Command
 	encoding *base64.Encoding
@@ -195,12 +202,19 @@ type FIDO2 struct {
 
 var _ luks2.KeyProvider = (*FIDO2)(nil)
 
-// Token returns the metadata for this binding, per luks2.KeyProvider.
+// Token returns the metadata for this binding, per luks2.KeyProvider. It names
+// keyslots only when the provider came from FromToken.
 func (f *FIDO2) Token() luks2.Token { return f.cmd.Token() }
 
 // Passphrase runs the assertion and returns the base64 text of the
 // authenticator's hmac-secret -- what is actually enrolled, per
-// fido2SecretEncoding.
+// fido2SecretEncoding. The credential is the caller's to Destroy. Each call
+// runs the helper again.
+//
+// There is no timeout but ctx: a helper waiting for a touch blocks until the
+// user acts or ctx ends, and the error then matches that of ctx. A helper that
+// could not be run or refused is ErrHelperFailed, and output that is not the
+// expected secret is ErrHelperOutput.
 func (f *FIDO2) Passphrase(ctx context.Context) (enclave.ByteAccess, error) {
 	const op = "FIDO2.Passphrase"
 
@@ -232,8 +246,17 @@ func (f *FIDO2) Passphrase(ctx context.Context) (enclave.ByteAccess, error) {
 	return credential, nil
 }
 
-// NewFIDO2 builds the provider that unlocks a volume with a FIDO2
-// authenticator, and the token that records the binding.
+// NewFIDO2 builds the provider that enrolls a FIDO2 authenticator on a volume,
+// and the token that records the binding. It does not run the helper or touch
+// the authenticator; Passphrase does.
+//
+// The token names no keyslot, and enrolling does not add one to it, so
+// (*luks2.Volume).UnlockWithProvider refuses this provider. To unlock, build
+// one with FromToken from the token on the volume.
+//
+// A binding with no credential id or no salt is refused with
+// ErrInvalidBinding, a missing WithDevice with ErrNoDevice, and a helper path
+// that is not absolute with ErrInvalidArgument.
 func NewFIDO2(p FIDO2Params, opts ...FIDO2Option) (*FIDO2, error) {
 	const op = "NewFIDO2"
 
@@ -295,17 +318,18 @@ func NewFIDO2(p FIDO2Params, opts ...FIDO2Option) (*FIDO2, error) {
 // afterwards.
 type FIDO2CredentialParams struct {
 	// RelyingParty is the rp id to create the credential under. Empty
-	// means DefaultRelyingParty.
+	// means DefaultRelyingParty. FIDO2Params must name the same one.
 	RelyingParty string
 
 	// UserName and UserID identify the credential to the authenticator.
-	// They are only meaningful for a resident credential.
+	// They are only meaningful for a resident credential. An empty UserName
+	// is sent as "luks2", and an empty UserID as 32 random bytes.
 	UserName string
 	UserID   []byte
 
 	// Resident asks for a discoverable (resident) credential, which the
-	// authenticator stores itself so that unlocking needs no credential id
-	// from the header (`-r`).
+	// authenticator stores itself (`-r`). This package still unlocks with the
+	// credential id from the header: FIDO2Params requires one.
 	Resident bool
 
 	// UserVerification requires the authenticator to verify the user at
@@ -313,8 +337,13 @@ type FIDO2CredentialParams struct {
 	UserVerification bool
 }
 
-// NewFIDO2Credential creates a credential on an authenticator and returns
-// its id.
+// NewFIDO2Credential creates an ES256 credential on an authenticator and
+// returns its id. Every call creates another one.
+//
+// It needs WithDevice (ErrNoDevice) and an absolute helper path
+// (ErrInvalidArgument). A helper that could not be run or refused is
+// ErrHelperFailed, output with no usable id is ErrHelperOutput, and when ctx
+// ends first the error matches that of ctx.
 //
 // The `-h` flag is not optional and is not a preference: it is what enables
 // the hmac-secret extension ON THE CREDENTIAL, at creation. A credential
@@ -403,8 +432,13 @@ func NewFIDO2Credential(ctx context.Context, p FIDO2CredentialParams, opts ...FI
 // from what is recorded on the device rather than from options supplied
 // again at unlock time.
 //
-// A token type this package cannot drive is refused rather than
-// approximated.
+// The options are those of NewFIDO2, and WithDevice is required: a token does
+// not record the device. The provider's token names the keyslots t names.
+//
+// A token type this package cannot drive is refused with ErrUnsupportedToken
+// rather than approximated, and an empty one with ErrInvalidArgument. A
+// credential id or salt that is missing, or a credential id, salt or relying
+// party that does not decode, is ErrInvalidBinding.
 func FromToken(t luks2.Token, opts ...FIDO2Option) (luks2.KeyProvider, error) {
 	const op = "FromToken"
 
@@ -485,7 +519,7 @@ func fido2RequirementMember(members map[string]json.RawMessage, key string) bool
 	return b
 }
 
-// fido2ParamsFromToken reads a binding from a token, refusing any field that does not decode.
+// fido2ParamsFromToken reads a binding from a token, refusing a credential id, salt or relying party that does not decode.
 func fido2ParamsFromToken(t luks2.Token) (FIDO2Params, error) {
 	credentialB64, err := fido2Member(t.Members, "fido2-credential")
 	if err != nil {

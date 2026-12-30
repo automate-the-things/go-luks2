@@ -20,7 +20,8 @@ func (e *UsageError) Error() string {
 	return "usage: require-tool <binary> <pin> <module-path> [go-install args...]: " + e.Problem
 }
 
-// MissingToolError reports a tool absent from a self-hosted runner. That is an
+// MissingToolError reports a tool that is absent where GITHUB_SERVER_URL is not
+// https://github.com. That is an
 // IMAGE defect, and it is not papered over with a network install: doing so
 // would restore precisely the intermittent failure baking the tools in removed,
 // while reporting success.
@@ -85,7 +86,7 @@ func (e *NotOnPathError) Error() string {
 }
 
 // VersionUnreadableError reports a tool that answered neither --version nor
-// -version with anything. An unreadable self-report is not evidence of a
+// -version: each printed nothing or exited with an error. An unreadable self-report is not evidence of a
 // matching version.
 type VersionUnreadableError struct {
 	Bin string

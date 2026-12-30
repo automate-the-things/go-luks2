@@ -13,9 +13,11 @@ import (
 )
 
 // slotKDFHelp is the KDF help for addkey and changekey. Unlike create, giving
-// no KDF option leaves the cost to the library: the volume's own Argon2 cost
-// when it has one, the default otherwise.
-const slotKDFHelp = "\nKDF options (none given: the volume's existing cost, else the default):\n" + kdfFlagsHelp
+// no KDF option leaves the choice to the library: addkey writes the default
+// KDF, an Argon2 one at the cost of the volume's lowest-numbered Argon2
+// keyslot when it has one, and changekey keeps the keyslot's own KDF and cost.
+const slotKDFHelp = "\nKDF options (none given: addkey uses the default KDF, at the cost of the\n" +
+	"volume's first Argon2 keyslot if it has one; changekey keeps the keyslot's own):\n" + kdfFlagsHelp
 
 func addkeyCommand() *command {
 	return &command{
@@ -25,7 +27,7 @@ func addkeyCommand() *command {
 			"Add another passphrase to a volume. The existing passphrase is needed\n" +
 			"to unwrap the volume key; the new one goes into a free keyslot.\n\n" +
 			"Options:\n" + keyFileHelp +
-			"  --new-key-file <path>   Read the NEW passphrase from a file\n" +
+			"  --new-key-file <path|->  Read the NEW passphrase from a file, or standard input (-)\n" +
 			"  --slot <n>              Use this keyslot instead of the first free one\n" +
 			keyslotCipherFlagsHelp +
 			slotKDFHelp,
@@ -103,9 +105,8 @@ func runAddKey(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 
-	// The slot number is not reported: a correct one needs AddKeyslot's
-	// return value is already read for other things here, but printing it
-	// is not part of this change's scope; the listing is what says.
+	// The slot number AddKeyslot returns is not printed; the message names
+	// the listing that shows it.
 	_, _ = fmt.Fprintln(e.stdout, "Passphrase added.")
 	_, _ = fmt.Fprintf(e.stdout, "Run 'luks2 keyslots %s' to see which keyslot it went to.\n", device)
 	return nil
@@ -119,7 +120,7 @@ func changekeyCommand() *command {
 			"Replace the passphrase in a keyslot, in place. The old passphrase must be\n" +
 			"the one in that slot.\n\n" +
 			"Options:\n" + keyFileHelp +
-			"  --new-key-file <path>   Read the NEW passphrase from a file\n" +
+			"  --new-key-file <path|->  Read the NEW passphrase from a file, or standard input (-)\n" +
 			slotKDFHelp,
 		run: runChangeKey,
 	}
@@ -194,7 +195,8 @@ func removekeyCommand() *command {
 		synopsis: "Remove a keyslot, authenticating with its own passphrase",
 		usage: "Usage: luks2 removekey [options] <device> <slot>\n\n" +
 			"Remove a keyslot. The passphrase given must be THE ONE IN THAT SLOT;\n" +
-			"use killslot to remove a slot with a different credential.\n\n" +
+			"use killslot to remove a slot with a different credential. The last\n" +
+			"keyslot that can open the volume is not removed.\n\n" +
 			"Options:\n" + keyFileHelp,
 		run: runRemoveKey,
 	}
@@ -252,7 +254,8 @@ func killslotCommand() *command {
 		usage: "Usage: luks2 killslot [options] <device> <slot>\n\n" +
 			"Remove a keyslot, authenticating with ANY valid passphrase. This is how\n" +
 			"a lost or compromised credential is revoked by someone who still has\n" +
-			"a working one.\n\n" +
+			"a working one. The last keyslot that can open the volume is not\n" +
+			"removed.\n\n" +
 			"Options:\n" + keyFileHelp,
 		run: runKillSlot,
 	}

@@ -20,7 +20,7 @@ library; it has no REST, gRPC, QUIC, MCP or Unix-socket transport.
 | Set a keyslot's KDF cost | `KeyslotParams.KDF`, a `KDFParams` (`KDFParams.Validate`); `KDFType` is `KDFPBKDF2`, `KDFArgon2id` or `KDFArgon2i`; for `AddKeyslot` the zero value is `DefaultKDFType()` (named by `DefaultKDFSpec()`), an Argon2 keyslot taking the volume's own Argon2 cost; for `ChangeKeyslot` it keeps the slot's KDF, except that PBKDF2-SHA1 becomes PBKDF2-SHA256 |
 
 The keyslot limit is `MaxKeyslots` (32, ids 0–31). `Key` is the volume key
-(`pkg/luks2/key_v2.go`); destroy it with `(*Key).Destroy()` when done.
+(`pkg/luks2/key.go`); destroy it with `(*Key).Destroy()` when done.
 
 | Error | Returned when |
 |---|---|
@@ -29,6 +29,7 @@ The keyslot limit is `MaxKeyslots` (32, ids 0–31). `Key` is the volume key
 | `ErrNoKeyslots` | No bound keyslot the scan may try (every one is `ignore`, or none exists) |
 | `ErrLastKeyslot` | `RemoveKeyslot` would leave no keyslot that can open the volume |
 | `ErrKeyslotAreaOverlap` | `RemoveKeyslot` or `ChangeKeyslot` refused: the slot's area overlaps another keyslot that still holds a key, or a data segment, or lies outside the keyslots area |
+| `ErrOrphanedKeyslot` | `AddKeyslot`, `Enroll`, `AddRecoveryKey` or `MigrateToFIPS` wrote a keyslot that did not open when it was read back, or `Enroll` or `AddRecoveryKey` could not write its token, and the keyslot could not be removed. `errors.As` finds an `*OrphanedKeyslotError`, whose `Keyslot` is the slot number |
 | `ErrNoSpace` | No free keyslot number, or no room in the keyslots area for another keyslot or for the copy `ChangeKeyslot` writes before it wipes the old one |
 | `ErrUnsupported` | An area cipher or KDF this package does not implement; in FIPS mode also a non-XTS area cipher or an area key that is not 256 or 512 bits (then also `Is ErrFIPSNotApproved`) |
 | `ErrInvalidArgument` | The key is nil, `Priority` is not one of the four values, `Slot` is already in use, the KDF hash is SHA-1 (`ErrFIPSNotApproved` in FIPS mode), or `KeyslotKeySize` is not a whole number of bytes or cannot key the area cipher (`pkg/luks2/keyslotparams.go`) |

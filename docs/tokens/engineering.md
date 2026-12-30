@@ -1,6 +1,6 @@
 # Tokens — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against c1077f34
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -140,7 +140,7 @@ does it, and `(*Volume).Enroll` writes the keyslot and the token together
 To check for a token, look up the id in `(*Header).Tokens()` or take its
 `len`. A token key that no LUKS2 implementation can address, such as `"01"` or
 `"40"`, is not listed or counted, nor is a token that does not decode
-(`(*Header).Tokens`, `pkg/luks2/header_v2.go`).
+(`(*Header).Tokens`, `pkg/luks2/headeraccess.go`).
 
 ## `pkg/keyprovider.Command`
 
@@ -179,9 +179,9 @@ ExitCode, Stderr, Kind, Err}` carries up to 4 KiB of the helper's stderr.
 `Command` has no timeout of its own: `ctx` bounds the run. When `ctx` ends,
 the read stops and the error matches `ctx.Err()`; so does the error of a helper
 that failed by the time `ctx` had ended, which matches `ErrHelperFailed` too. A
-helper that succeeded keeps its output. When the helper exits but a
-process it started still holds stdout open, the read is cut off after 2
-seconds with `ErrHelperOutput`.
+helper that succeeded keeps its output. When the helper exits 0 but a
+process it started still holds stdout open, the read is cut off 2 seconds
+after that exit with `ErrHelperOutput`.
 `HelperError.Unwrap` returns `Kind` and `Err`, so `errors.Is` matches the
 classifying sentinel and the underlying cause alike.
 
@@ -247,7 +247,7 @@ Two details that would otherwise enroll a credential that never opens:
 | `ErrWrongKey` | `UnlockWithProvider`: the credential opens none of the keyslots the token names | `luks2` |
 | `ErrKeyslotNotFound` | `UnlockWithProvider`: the token names a keyslot that does not exist or is not bound to the data segment | `luks2` |
 | `ErrUnsupportedToken` | The token names a mechanism this provider cannot drive (`FromToken`) | `keyprovider` |
-| `ErrOrphanedKeyslot` | A keyslot is live with no token and could not be removed | `luks2` |
+| `ErrOrphanedKeyslot` | `Enroll`: the token write failed, or the new keyslot did not open when it was read back, and the keyslot could not be removed. `errors.As` finds an `*OrphanedKeyslotError` whose `Keyslot` is the slot to remove | `luks2` |
 | `ErrTokenNotFound` | `RemoveToken` found no token at that id (`SetToken` writes the id whether or not one is there) | `luks2` |
 | `ErrNoSpace` | All 32 token slots are in use (`AddToken`, `Enroll`), or the header's JSON area cannot hold the new token | `luks2` |
 | `ErrInvalidArgument` | A helper path that is not absolute or not configured, a negative line number, or a token with no type (`FromToken`) | `keyprovider` |

@@ -109,8 +109,8 @@ func (f *flags) parse(args []string) ([]string, error) {
 			continue
 		}
 
-		name, inline, hasInline := strings.Cut(arg, "=")
-		name = strings.TrimLeft(name, "-")
+		typed, inline, hasInline := strings.Cut(arg, "=")
+		name := strings.TrimLeft(typed, "-")
 
 		if f.bools[name] != nil || f.strings[name] != nil || f.ints[name] != nil {
 			f.given[name] = true
@@ -121,7 +121,7 @@ func (f *flags) parse(args []string) ([]string, error) {
 			if hasInline {
 				value, err := strconv.ParseBool(inline)
 				if err != nil {
-					return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("--%s takes no value", name)}
+					return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("%s takes no value", typed)}
 				}
 				*f.bools[name] = value
 				continue
@@ -132,7 +132,7 @@ func (f *flags) parse(args []string) ([]string, error) {
 			value := inline
 			if !hasInline {
 				if i+1 >= len(args) {
-					return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("--%s requires a value", name)}
+					return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("%s requires a value", typed)}
 				}
 				i++
 				value = args[i]
@@ -143,7 +143,7 @@ func (f *flags) parse(args []string) ([]string, error) {
 			}
 			n, err := strconv.Atoi(value)
 			if err != nil {
-				return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("--%s requires a number, not %q", name, value)}
+				return nil, &UsageError{Command: f.command, Detail: fmt.Sprintf("%s requires a number, not %q", typed, value)}
 			}
 			*f.ints[name] = n
 
@@ -155,11 +155,36 @@ func (f *flags) parse(args []string) ([]string, error) {
 	return positional, nil
 }
 
-// batchFlags declares --batch-mode and --yes, cryptsetup's two spellings
-// for "skip the confirmation prompt", and returns a function reporting
-// whether either was given.
+// batchFlags declares --batch-mode, cryptsetup's spelling of "skip the
+// confirmation prompt", and --yes, this tool's own alias for it, and returns
+// a function reporting whether either is set.
 func batchFlags(f *flags) func() bool {
 	batch := f.Bool("batch-mode")
 	yes := f.Bool("yes")
 	return func() bool { return *batch || *yes }
+}
+
+// refuseOption returns a usage error that names arg if arg is an option given
+// in place of an operand, for a command that does no option parsing. A bare
+// "-" is an operand, as in parse.
+func refuseOption(command, arg string) error {
+	if strings.HasPrefix(arg, "-") && arg != "-" {
+		return &UsageError{Command: command, Detail: fmt.Sprintf("unknown option %s", arg)}
+	}
+	return nil
+}
+
+// deviceArg returns the absolute path of the device given as the first operand
+// of a command that does no option parsing; any later operand, such as a token
+// id, is the caller's to read. An option in place of the device is a usage
+// error, not a path; a device whose name starts with a dash is given as
+// ./-name.
+func deviceArg(command string, args []string) (string, error) {
+	if len(args) < 1 {
+		return "", &UsageError{Command: command, Detail: "want <device>"}
+	}
+	if err := refuseOption(command, args[0]); err != nil {
+		return "", err
+	}
+	return absPath(command, args[0])
 }

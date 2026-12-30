@@ -362,8 +362,8 @@ func TestTheUnlockScanRefusesAKeyslotOutsideKeyslotSpace(t *testing.T) {
 }
 
 // writeHandKeyslot writes keyslot id by hand: the volume key AF-split into
-// `stripes` stripes under passphrase, in an area of areaSize bytes placed after
-// every existing one, attested by digest 0. It is the shape no tool this
+// `stripes` stripes under passphrase, in an area of areaSize bytes placed in the
+// first free gap, attested by digest 0. It is the shape no tool this
 // package can drive writes: cryptsetup always writes 4000 stripes.
 func writeHandKeyslot(t *testing.T, device, id string, passphrase []byte, stripes int, areaSize int64) {
 	t.Helper()
@@ -398,11 +398,11 @@ func writeHandKeyslot(t *testing.T, device, id string, passphrase []byte, stripe
 		t.Fatalf("%d bytes of material do not fit a %d-byte area", len(material), areaSize)
 	}
 
-	start, _, err := keyslotsAreaBounds(hdr, metadata)
+	start, end, err := keyslotsAreaBounds(hdr, metadata)
 	if err != nil {
 		t.Fatalf("keyslotsAreaBounds failed: %v", err)
 	}
-	offset, err := calculateNextKeyslotOffset(metadata, start)
+	offset, err := calculateNextKeyslotOffset(metadata, start, end, areaSize)
 	if err != nil {
 		t.Fatalf("calculateNextKeyslotOffset failed: %v", err)
 	}

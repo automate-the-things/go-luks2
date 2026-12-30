@@ -7,6 +7,7 @@ package luks2
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"strconv"
 
@@ -20,8 +21,8 @@ import (
 )
 
 // keyslotDeviceFor pins locked (already held by v.lockFor) as the
-// keyslotDevice every write path below is built on, through the same
-// requireLockableDevice check lockKeyslotDevice's callers already get.
+// keyslotDevice every write path below is built on. pinnedKeyslotDevice checks
+// it with requireLockableDevice.
 func (v *Volume) keyslotDeviceFor(locked *device.Locked) (*keyslotDevice, error) {
 	return pinnedKeyslotDevice(&deviceLock{locked: locked}, v.path, v.sys)
 }
@@ -64,8 +65,18 @@ func keyslotInfoFor(metadata *header.Metadata, slot int, op, path string) (Keysl
 
 // AddKeyslot enrolls a new passphrase in a free keyslot (or p.Slot), wrapping
 // the volume key key already holds. It takes no existing
-// credential: key is the caller's proof of ownership, which is what AddKey's
-// old passphrase argument was for.
+// credential: key is the caller's proof of ownership. key and pass stay the caller's.
+//
+// A nil key, or a p.Slot already in use, is ErrInvalidArgument; a p.Slot outside
+// 0..MaxKeyslots-1 is ErrKeyslotNotFound. ErrNoSpace means no free keyslot, or no
+// room for one in the header. ErrWrongKey means key is not this volume's key. A
+// pass outside MinPassphraseLength..MaxPassphraseLength is ErrInvalidCredential.
+//
+// The new keyslot is read back before this returns, and removed again if it does
+// not open. If that removal fails too, the keyslot may still be on the device:
+// the error matches ErrOrphanedKeyslot, and errors.As finds an
+// *OrphanedKeyslotError in it that names the keyslot. No exclusive open is
+// taken, so a mapped or mounted volume can be changed.
 func (v *Volume) AddKeyslot(ctx context.Context, key *Key, pass enclave.ByteAccess, p KeyslotParams) (KeyslotInfo, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -112,6 +123,7 @@ func (v *Volume) AddKeyslot(ctx context.Context, key *Key, pass enclave.ByteAcce
 
 	priority := onDiskPriority(p.Priority)
 
+	before := maps.Clone(metadata.Keyslots)
 	var slot int
 	err = secret.Borrow(op, pass, func(b []byte) error {
 		if verr := validatePassphraseBytes(b); verr != nil {
@@ -122,7 +134,7 @@ func (v *Volume) AddKeyslot(ctx context.Context, key *Key, pass enclave.ByteAcce
 		return aerr
 	})
 	if err != nil {
-		return KeyslotInfo{}, errAt(op, v.path, err)
+		return KeyslotInfo{}, errAt(op, v.path, nameOrphanedKeyslot(err, before, metadata.Keyslots))
 	}
 
 	return keyslotInfoFor(metadata, slot, op, v.path)
@@ -131,15 +143,26 @@ func (v *Volume) AddKeyslot(ctx context.Context, key *Key, pass enclave.ByteAcce
 // ChangeKeyslot re-wraps key's volume key under a new passphrase, in the
 // keyslot key was recovered from.
 // p.Slot is not consulted -- the slot is key's, not a choice this call
-// makes. A zero p.KDF keeps the keyslot's existing KDF type and cost, as the
-// old ChangeKey this shares its write path with does (a PBKDF2-SHA1 slot is
-// still rewritten as PBKDF2-SHA256; see changeKeyslotCore). A non-zero p.KDF
+// makes. A zero p.KDF keeps the keyslot's existing KDF type and cost, except
+// that a PBKDF2-SHA1 slot is rewritten as PBKDF2-SHA256; see changeKeyslotCore. A non-zero p.KDF
 // re-costs the slot exactly as AddKeyslot would write it -- the same
 // validation, the same FIPS refusal of Argon2, the same benchmark when only
 // IterTime is given -- which is cryptsetup luksChangeKey's --pbkdf* behavior.
 // p.Priority is consulted too: PriorityDefault keeps the slot's existing
 // priority, and any other value is written (onDiskPriority) the same way
 // AddKeyslot's is.
+//
+// A key that names no keyslot, such as one from UnlockWithVolumeKey, and a
+// keyslot that no longer exists are ErrKeyslotNotFound. A nil key is
+// ErrInvalidArgument, a key that is not this volume's is ErrWrongKey, and a pass
+// outside MinPassphraseLength..MaxPassphraseLength is ErrInvalidCredential.
+//
+// The new material is written to a free area before the old one is wiped, so a
+// header with no free area of that size is ErrNoSpace. A keyslot whose area
+// overlaps one that can still open the volume is ErrKeyslotAreaOverlap. If the
+// rewritten keyslot does not open, the old one is restored. If only the final
+// wipe of the old area fails, an error is returned although the new passphrase
+// is already live, and the old key material may still be on the device.
 func (v *Volume) ChangeKeyslot(ctx context.Context, key *Key, pass enclave.ByteAccess, p KeyslotParams) (KeyslotInfo, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -220,8 +243,18 @@ func (v *Volume) ChangeKeyslot(ctx context.Context, key *Key, pass enclave.ByteA
 // RemoveKeyslot removes slot, refusing with ErrLastKeyslot if nothing else
 // could still open the volume afterward. It takes no credential:
 // removal is guarded, not authenticated -- every data-safety guard stays,
-// and authorization to remove a keyslot is the caller's policy, the same as
-// the old KillKeyslot's.
+// and authorization to remove a keyslot is the caller's policy.
+//
+// A slot outside 0..MaxKeyslots-1, or one that does not exist, is
+// ErrKeyslotNotFound, so repeating a removal that succeeded is an error. A
+// keyslot whose area overlaps one that can still open the volume is
+// ErrKeyslotAreaOverlap. Unlike AddKeyslot and ChangeKeyslot, this opens the
+// device exclusively: a block device that is mapped, mounted or held open
+// exclusively is ErrDeviceInUse.
+//
+// The key material is wiped before the header is rewritten. If the header write
+// fails, the header may still list a keyslot that no longer opens; the removal
+// can be repeated.
 func (v *Volume) RemoveKeyslot(ctx context.Context, slot int) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()

@@ -58,14 +58,15 @@ The CLI flags are in [cli.md](cli.md).
 | `KDF.Hash crypto.Hash` | `MigrateParams` | SHA-256 |
 
 `Volume.MigrateToFIPS` rewrites every digest that is not approved (an Argon2
-digest, PBKDF2 at a hash other than SHA-256, SHA-384 or SHA-512, or a salt
-under 128 bits or a digest value under 112 bits) as PBKDF2
+digest, a PBKDF2-SHA-1 digest, or a salt under 128 bits) as PBKDF2
 at `MigrateParams.KDF`'s hash, and gives the new PBKDF2 keyslot the same
 hash. An approved digest is left as it is. A digest that is not approved and
 does not match the volume key stops the migration with `ErrFIPSMigration`
-before anything is written. `Migration.MigratedDigests` lists the digests it
-rewrote. A `MigrateParams.KDF` that names Argon2 is refused
-with `ErrFIPSNotApproved` before anything is written.
+before anything is written. So does a digest this package cannot read, such
+as PBKDF2 at SHA-224 or SHA3-256; that error also matches `ErrInvalidHeader`.
+`Migration.MigratedDigests` lists the digests it rewrote. A
+`MigrateParams.KDF` that names Argon2 is refused with `ErrFIPSNotApproved`
+before anything is written.
 
 ```go
 m, err := v.MigrateToFIPS(ctx, pass, luks2.MigrateParams{

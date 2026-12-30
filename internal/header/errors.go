@@ -6,7 +6,8 @@ package header
 
 import "errors"
 
-// Sentinels raised only by this package. pkg/luks2 re-exports
+// Sentinels of the header format. All are raised in this package except
+// ErrPrimaryHeaderCurrent, which pkg/luks2 raises. pkg/luks2 re-exports
 // ErrUnsupportedRequirement, ErrPrimaryHeaderCurrent and
 // ErrUnsupportedLUKSVersion (as ErrNotLUKS2) by value. It maps
 // ErrMetadataTooLarge to its ErrNoSpace and ErrUnsupportedHeaderChecksum to
@@ -32,7 +33,8 @@ var (
 	ErrMetadataTooLarge = errors.New("luks2: metadata does not fit the header area")
 
 	// ErrPrimaryHeaderCurrent indicates RestorePrimaryHeader was refused
-	// because the primary is intact and not older than the secondary.
+	// because the primary is intact and not older than the secondary, and the
+	// caller did not force it.
 	ErrPrimaryHeaderCurrent = errors.New("luks2: the primary header is intact and not older than the secondary; restoring would roll the volume back")
 
 	// ErrUnsupportedLUKSVersion indicates a header names a LUKS version other
@@ -43,6 +45,6 @@ var (
 	// algorithm field names anything but sha256.
 	ErrUnsupportedHeaderChecksum = errors.New("luks2: header checksum algorithm is not sha256")
 
-	// errOverflow is the cause of a failed Safe*ToInt* conversion, always wrapped as ErrInvalidHeader.
+	// errOverflow is the cause of a failed Safe*ToInt* conversion. The conversions return it bare; a caller reports it as ErrInvalidHeader.
 	errOverflow = errors.New("luks2: integer overflow detected")
 )

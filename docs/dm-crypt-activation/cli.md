@@ -47,7 +47,9 @@ syscalls.
 Exit status per [the exit-status table](../volumes/cli.md#exit-status), with
 the error on stderr. From activation: a name already in use (`ErrActive`)
 exits 5; `ErrInvalidName`, `ErrStillLive`, `ErrNodeUnverified` and the
-keyring errors exit 1; a wrong key and a missing privilege
+keyring errors exit 1 (when `ErrStillLive` or a failed key release is
+reported together with the failure that caused the cleanup, that failure's
+status applies if it is not 1); a wrong key and a missing privilege
 (`ErrPermissionDenied`) exit 2; a dm-integrity superblock that does not match
 the header (`luks2.ErrInvalidHeader`) exits 4.
 

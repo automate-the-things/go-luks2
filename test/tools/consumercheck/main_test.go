@@ -163,9 +163,17 @@ func TestExtractListsFilesAndSymlinks(t *testing.T) {
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := extract(&buf, t.TempDir())
+	dir := t.TempDir()
+	entries, err := extract(&buf, dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "pkg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm&0o007 != 0 {
+		t.Errorf("extracted directory has mode %#o, want no access for others", perm)
 	}
 	if len(entries) != 2 || entries[0].Path != "pkg/a.go" || entries[0].Kind != labstrings.KindFile ||
 		entries[1].Path != "link" || entries[1].Kind != labstrings.KindSymlink {

@@ -4,12 +4,11 @@
 // pkg/luks2/releaseimage_test.go opens. It runs from a worktree checked out
 // at a released tag (`make release-images TAG=...`), so the image is written
 // by that release's own code, and it uses only API every covered release
-// exports: Open, (*Volume).Format, Unlock, AddKeyslot and SetToken.
+// exports: Open, (*Volume).Format, Unlock, AddKeyslot, SetToken and Close.
 //
 // With -kdf pbkdf2 (the default) the volume is a small regular file
 // formatted with PBKDF2-SHA256 and aes-xts-plain64 (a 256-bit key), so it
-// opens in FIPS mode too, and the unused part of its keyslots area is zeroed
-// so the image compresses:
+// opens in FIPS mode too:
 //
 //   - keyslot 0: the passphrase "release-image keyslot 0";
 //   - keyslot 1: the passphrase "release-image keyslot 1", named by a
@@ -20,8 +19,12 @@
 // Time 1, MemoryKiB 65536, Parallel 1 (the lowest memory the package
 // writes), and no token; label, subsystem and cipher are the same.
 //
+// In both, the unused part of the keyslots area is zeroed so the image
+// compresses.
+//
 // The sidecar records the trimmed VERSION file of the working directory,
-// which is the release's worktree.
+// which is the release's worktree. With -sidecar, a VERSION file that cannot be
+// read is an error.
 //
 // The public API takes no caller UUID and exposes no data-segment I/O, so the
 // UUID is whatever the release generated (recorded in the sidecar) and the
@@ -81,7 +84,8 @@ var (
 )
 
 // Sidecar is the <tag>.json next to an image: the binary-header fields and
-// the JSON metadata exactly as the release wrote them.
+// the JSON metadata as the release wrote them. Only the whitespace of the
+// metadata differs.
 type Sidecar struct {
 	Tag        string          `json:"tag"`
 	SourceRev  string          `json:"source_rev"`
@@ -253,7 +257,8 @@ func zeroUnusedKeyslotArea(raw []byte) error {
 }
 
 // writeSidecar records the primary header of raw: the binary fields at their
-// LUKS2 offsets and the JSON area up to its terminating NUL, verbatim.
+// LUKS2 offsets and the JSON area up to its terminating NUL, with its whitespace
+// reformatted.
 func writeSidecar(path string, raw []byte) error {
 	const jsonStart = 4096
 	field := func(off, n int) string {

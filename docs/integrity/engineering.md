@@ -14,7 +14,7 @@ tables are in
 | Combination table, FIPS gate, key and tag sizes, dm-crypt strings | `internal/integrity/integrity.go` |
 | The header's `integrity` member | `header.SegmentIntegrity`, `(*Segment).Integrity`, `SetIntegrity`, `HasIntegrity` in `internal/header` |
 | `FormatParams.Integrity`, the combined key, the header member | `pkg/luks2/format.go`, `pkg/luks2/formatintegrity.go` |
-| Segment admission at unlock, `Target.Integrity` | `pkg/luks2/unlock.go`, `pkg/luks2/key_v2.go` |
+| Segment admission at unlock, `Target.Integrity` | `pkg/luks2/unlock.go`, `pkg/luks2/key.go` |
 | Keyslot key sizes for authenticated segments | `pkg/luks2/keyslotscreen.go` |
 | Superblock check, stacked activation, removal | `pkg/dmcrypt/activate.go` |
 | Data-area format and zero pass | `pkg/dmcrypt/formatintegrity.go` |

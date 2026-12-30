@@ -10,7 +10,7 @@
 // that is backwards: the split is reversible with nothing but the stripes
 // themselves -- Merge takes no key -- so holding the stripes is holding the
 // master key, spread over keySize*stripes bytes instead of keySize. For the
-// default 512-bit key and 4000 stripes that is 256 KiB of key material, four
+// default 512-bit key and 4000 stripes that is 256,000 bytes of key material, four
 // thousand times the surface of the key it encodes, which is precisely why it
 // must not sit on the ordinary heap.
 //
@@ -108,7 +108,11 @@ func (c Codec) Split(key enclave.ByteAccess, p Params) (enclave.ByteAccess, erro
 // split may be LARGER than keySize*p.Stripes -- a keyslot area on disk is 4
 // KiB-aligned, so the decrypted area usually is -- and only that many bytes
 // are consumed: merging the trailing alignment padding into the key would
-// corrupt it. A split shorter than that is refused as ErrInvalidKeyslot.
+// corrupt it. A split shorter than that, or a keySize or stripe count that is
+// not positive, is refused as errs.ErrInvalidKeyslot. An unknown hash is
+// errs.ErrUnsupportedHash, and SHA-1 in FIPS mode is fips.ErrNotApproved.
+//
+// split stays the caller's. The returned enclave is the caller's to destroy.
 func (c Codec) Merge(split enclave.ByteAccess, keySize int, p Params) (enclave.ByteAccess, error) {
 	if keySize <= 0 || p.Stripes <= 0 {
 		return nil, &errs.Error{Kind: errs.ErrInvalidKeyslot, Detail: "the anti-forensic material is not the size its stripes and key size declare"}
@@ -206,7 +210,7 @@ func diffuse(data []byte, hashFunc func() hash.Hash, blockSize int) {
 		hashBlockInto(block[:0:digestSize], block, h, i)
 	}
 
-	// Handle a block size that is not a multiple of the digest size; no LUKS2 key size produces one, but a header may.
+	// Handle a block size that is not a multiple of the digest size; a 48-byte key under sha256 or a 32-byte key under sha512 leaves one.
 	if remainder := blockSize % digestSize; remainder != 0 {
 		lastBlock := data[blockSize-remainder:]
 		// The destination cannot be the block itself here: it is shorter than
@@ -223,10 +227,11 @@ func diffuse(data []byte, hashFunc func() hash.Hash, blockSize int) {
 func hashBlockInto(dst, block []byte, h hash.Hash, iv int) []byte {
 	h.Reset()
 
-	// Write IV as big-endian uint32. The IV is a stripe counter, not key
-	// material, and lives on the stack.
+	// Write IV as big-endian uint32. The IV is the index of the
+	// digest-sized block within the stripe, not key material, and lives on the
+	// stack.
 	var ivBytes [4]byte
-	binary.BigEndian.PutUint32(ivBytes[:], uint32(iv)) // #nosec G115 - iv bounded by stripe count (max ~4000)
+	binary.BigEndian.PutUint32(ivBytes[:], uint32(iv)) // #nosec G115 - iv bounded by key size / digest size
 	h.Write(ivBytes[:])
 
 	// Write block data
@@ -286,8 +291,8 @@ func ValidateReadHash(name string) error {
 // RequireApprovedHash refuses a non-approved anti-forensic hash -- SHA-1 -- in
 // FIPS 140-3 mode, naming it. SHA-1 is not an approved diffuser for key
 // material, and under GODEBUG=fips140=only the Go module makes sha1's Write
-// return an error that hash.Hash callers discard, so the merge would otherwise
-// complete with wrong bytes rather than fail.
+// return an error that hash.Hash callers discard and its Sum panic, so the
+// merge would otherwise crash rather than return a typed error.
 func RequireApprovedHash(mode fips.Mode, name string) error {
 	if name != "sha1" {
 		return nil

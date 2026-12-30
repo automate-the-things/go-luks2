@@ -63,7 +63,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 func configure(args []string, stderr io.Writer) (gate, error) {
 	fs := flag.NewFlagSet("covergate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	floorsPath := fs.String("floors", "", "the floors file: `<import path> <tier> <floor>` per line")
+	floorsPath := fs.String("floors", "", "the floors file, one \"<import path> <tier> <floor>\" per line")
 	tier := fs.String("tier", "", "which floors to check: unit or combined")
 	target := fs.String("target", "90", "the coverage every package must be held to in at least one tier")
 	var profiles profileList

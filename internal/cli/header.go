@@ -17,13 +17,14 @@ func headerCommand() *command {
 		name:     "header",
 		synopsis: "Inspect or repair a LUKS2 header",
 		usage: "Usage: luks2 header <show|secondary|restore> <device>\n\n" +
-			"show       Show the primary header\n" +
+			"show       Show the current header copy: the primary, or the secondary\n" +
+			"           if the primary is damaged or older\n" +
 			"secondary  Show the secondary header copy\n" +
 			"restore    Overwrite the primary header from the secondary\n",
 		sub: map[string]*command{
 			"show": {
 				name:     "header show",
-				synopsis: "Show the primary header",
+				synopsis: "Show the current header copy",
 				usage:    "Usage: luks2 header show <device>\nExample: luks2 header show /dev/sdb1\n",
 				run:      runHeaderShow,
 			},
@@ -108,10 +109,7 @@ func runHeaderSecondary(ctx context.Context, e *env, args []string) error {
 
 // showHeader prints one header copy, labeled by the copy actually read (Header.Offset).
 func showHeader(ctx context.Context, e *env, args []string, command string, read func(context.Context, *luks2.Volume) (*luks2.Header, error)) error {
-	if len(args) < 1 {
-		return &UsageError{Command: command, Detail: "want <device>"}
-	}
-	device, err := absPath(command, args[0])
+	device, err := deviceArg(command, args)
 	if err != nil {
 		return err
 	}

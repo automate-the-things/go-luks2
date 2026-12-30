@@ -2,8 +2,8 @@
 //
 //	go run ./test/tools/consumercheck [-assets DIR] [vX.Y.Z[-pre]]
 //
-// With no argument it takes the newest v* tag of the repository in the
-// current directory. It makes the git archive export of the tag (the tree the
+// With no argument it takes the v* tag with the highest version in the
+// repository of the current directory. It makes the git archive export of the tag (the tree the
 // release publishes: export-ignore paths left out) in a temporary directory
 // outside the repository, checks that the export holds no path the
 // releasability gate strips at publish, and then builds a fresh consumer
@@ -21,8 +21,12 @@
 // (luks-TAG-linux-amd64 and luks-TAG-linux-arm64) are listed, and, on a
 // linux/amd64 host, the amd64 binary's version subcommand names the tag.
 //
-// Every failure is reported, each with its output, and the command exits 1;
-// a usage error exits 2.
+// Every failure is reported, each with its output, and the command exits 1. A
+// failed go mod tidy or go build skips the consumer steps after it. A tag that
+// does not exist, an export that cannot be made, read or turned into a
+// consumer module, also exits 1, and ends the check before the assets are
+// read. A malformed command line exits 2. The temporary directories are
+// removed in every case.
 package main
 
 import (
@@ -47,7 +51,7 @@ import (
 // tailLines bounds the command output a failure report carries.
 const tailLines = 40
 
-// maxEntryBytes bounds one regular file extracted from the module archive,
+// maxEntryBytes bounds one regular file extracted from the tag's export,
 // far above any real entry, so a crafted archive cannot fill the disk.
 const maxEntryBytes = 512 << 20
 
@@ -351,7 +355,8 @@ func safeName(name string) (string, error) {
 	return clean, nil
 }
 
-// extract writes a git archive tar into dir and returns its file entries.
+// extract writes a git archive tar into dir and returns its file and symlink
+// entries. After an error dir keeps what was already written.
 func extract(r io.Reader, dir string) (_ []labstrings.Entry, rerr error) {
 	// Every write goes through root, so an entry name or a symlink that
 	// would leave dir fails by construction, on top of the name checks.
@@ -381,11 +386,11 @@ func extract(r io.Reader, dir string) (_ []labstrings.Entry, rerr error) {
 		parent := filepath.FromSlash(path.Dir(name))
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := root.MkdirAll(target, 0o755); err != nil {
+			if err := root.MkdirAll(target, 0o750); err != nil {
 				return nil, err
 			}
 		case tar.TypeReg:
-			if err := root.MkdirAll(parent, 0o755); err != nil {
+			if err := root.MkdirAll(parent, 0o750); err != nil {
 				return nil, err
 			}
 			f, err := root.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o755)|0o600)
@@ -407,7 +412,7 @@ func extract(r io.Reader, dir string) (_ []labstrings.Entry, rerr error) {
 			if err := safeLink(name, hdr.Linkname); err != nil {
 				return nil, err
 			}
-			if err := root.MkdirAll(parent, 0o755); err != nil {
+			if err := root.MkdirAll(parent, 0o750); err != nil {
 				return nil, err
 			}
 			if err := root.Symlink(hdr.Linkname, target); err != nil {

@@ -27,8 +27,7 @@ import (
 type Format uint8
 
 const (
-	// Dashed is upper-case hex in dash-separated groups of six, as BitLocker
-	// writes its keys.
+	// Dashed is upper-case hex in dash-separated groups of six.
 	Dashed Format = iota
 	// Hex is lower-case hex.
 	Hex

@@ -60,8 +60,9 @@ unexported into `internal/header`.
   against the data segment; the import/migration code that shares this
   invariant is [fips/engineering.md](../fips/engineering.md).
 - Unknown JSON members round-trip exactly (byte-identical values, including
-  non-canonical number spellings) through every nested object in every
-  rewrite; see [architecture.md](architecture.md#encoding).
+  non-canonical number spellings) through every object in every rewrite, the
+  top-level one included. The members this library models win over a carried
+  one of the same name, and the kept bytes count against the JSON area; see [architecture.md](architecture.md#encoding).
 
 ## Online-reencryption metadata
 
@@ -98,11 +99,12 @@ one writer that may write it is the key rotation of `(*Volume).Reencrypt` and
 
 cryptsetup writes a `linear` segment with `type`, `offset`, `size` and any
 `flags`, and no `iv_tweak`, `encryption` or `sector_size`
-(`json_segment_create_linear`). `Segment` records, in an unexported field,
-which of those three members a non-crypt segment was read without, and
-re-encodes it with exactly the members it was read with. `crypt`, `hw-opal`
-and `hw-opal-crypt` segments always write all three, as before. A segment
-whose type changes to one of those writes them all.
+(`json_segment_create_linear`). A `hw-opal` segment, which only the drive
+encrypts, has none of the three either. `Segment` records, in an unexported
+field, which of them a segment of another type than `crypt` or
+`hw-opal-crypt` was read without, and re-encodes it with exactly the members
+it was read with. `crypt` and `hw-opal-crypt` segments always write all three.
+A segment whose type changes to one of those writes them all.
 
 ### Progress and checkpoints
 
@@ -186,7 +188,7 @@ fixture and checks that `ReencryptInit` rebuilds it byte for byte.
 | `ErrInvalidHeader` | A rule about the header as a whole failed (magic, checksum, structure, a member named twice) |
 | `ErrInvalidArgument` | `FormatParams.MetadataSize` is neither zero nor a power of two from 16 KiB to 4 MiB (`validateMetadataSize`); on a restore, the path is neither a regular file nor a device |
 | `ErrNotLUKS2` | The primary header names a LUKS version other than 2, such as LUKS1. `SecondaryHeader` and both restore methods return `ErrInvalidHeader` for such a device, because it has no secondary copy |
-| `ErrUnsupported` | The checksum algorithm field names anything but `sha256`; on unlock, a header with other than one segment, or a segment on dm-integrity that is not a supported combination for its volume key size; on reencryption, a mode other than `reencrypt`, a direction other than `forward`, a resilience other than `checksum`, `journal` or `none`, a data cipher other than `aes-xts-plain64` or `aes-cbc-essiv:sha256`, or a segment with integrity (`checkReencryptSupported`, `reencryptSideOf` in `pkg/luks2/reencrypt.go`) |
+| `ErrUnsupported` | The checksum algorithm field names anything but `sha256`; on unlock, a header with other than one segment, or a segment on dm-integrity that is not a supported combination for its volume key size; on reencryption, a mode other than `reencrypt`, a direction other than `forward`, a resilience other than `checksum`, `journal` or `none`, a checksum hash other than `sha256`, `sha384` or `sha512`, a data cipher other than `aes-xts-plain64` or `aes-cbc-essiv:sha256`, or a segment with integrity (`checkReencryptSupported`, `reencryptSideOf` in `pkg/luks2/reencrypt.go`) |
 | `ErrUnsupportedRequirement` | A write or unlock met a mandatory requirement this library does not implement |
 | `ErrPrimaryHeaderCurrent` | `RestorePrimaryHeader` would roll the volume back; use `ReplacePrimaryHeader` deliberately |
 | `ErrNoSpace` | The metadata, encoded again, does not fit in the header area, on a restore as on any other header write; nothing is written |

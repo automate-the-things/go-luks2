@@ -38,20 +38,24 @@ var (
 	// classified (not found, not permitted, in use, ...).
 	ErrIO = errs.ErrIO
 
-	// ErrUnsupported indicates a header, or a caller's options, names an
-	// algorithm, cipher, KDF, hash, checksum or segment layout this package
-	// does not implement for that use, or a device that cannot be read past
-	// the page cache. It has no single owner below the public API --
-	// internal/kdf, internal/header, internal/device and this package's own
-	// area-cipher and segment checks each refuse a different kind of "not
-	// implemented" -- so, like ErrInvalidArgument, it is this package's one
-	// name for all of them. Defined once, in internal/device, and
-	// re-exported by value, exactly as the device-level sentinels below are.
-	// A FIPS-refused algorithm is NOT this error -- that is
+	// ErrUnsupported indicates a header, or a caller's options, names
+	// something this package does not implement for that use: an algorithm,
+	// cipher, key size, KDF, hash, header checksum, integrity combination,
+	// segment layout or reencryption mode. It is also the kind of a device
+	// that cannot be read past the page cache. It has no single owner below
+	// the public API -- internal/header, internal/integrity, internal/device
+	// and this package's own KDF, area-cipher and segment checks each refuse a
+	// different kind of "not implemented" -- so, like ErrInvalidArgument, it is
+	// this package's one name for all of them. Defined once, in
+	// internal/device, and re-exported by value, exactly as the device-level
+	// sentinels below are.
+	//
+	// A KDF or hash FIPS mode refuses is NOT this error -- that is
 	// ErrFIPSNotApproved, because the algorithm is implemented and the mode
-	// refuses it, which is a different thing for an operator to be told.
-	// Volume.Reencrypt's refusal of a destination cipher in FIPS mode is the
-	// one that matches both.
+	// refuses it, which is a different thing for an operator to be told. Two
+	// refusals in FIPS mode match both: the area cipher or key size of a new
+	// keyslot, and the destination cipher of Volume.Reencrypt and
+	// Volume.ResumeReencrypt.
 	ErrUnsupported = device.ErrUnsupported
 
 	// ErrNoSpace indicates a container has no room left for what was asked
@@ -111,11 +115,14 @@ var (
 	// ErrPermissionDenied indicates that an operation could not open the device
 	// because the process lacks access to it.
 	//
-	// It is raised by classifyDeviceOpen, which every open in this package's
-	// header, format and unlock paths goes through, and it wraps the original
-	// *fs.PathError -- so errors.Is(err, os.ErrPermission) stays true of the
-	// same value and a caller that already branched on the standard library's
-	// sentinel does not have to change.
+	// Every open of a device in this package goes through internal/device, which
+	// raises it: device.OpenPinned opens the path a Volume is pinned to, and
+	// Locked.Claim reopens the locked descriptor exclusively for a destructive
+	// write. The reads by path, which are the reads past the page cache,
+	// share the same classification. It wraps the original *fs.PathError -- so
+	// errors.Is(err, os.ErrPermission) stays true of the same value and a caller
+	// that already branched on the standard library's sentinel does not have to
+	// change.
 	//
 	// The message an operator sees was never the problem: "failed to open
 	// device: open /dev/sdb1: permission denied" says what happened. What was
@@ -123,14 +130,6 @@ var (
 	// and provisioning flows, and errors.Is(err, ErrPermissionDenied) is the
 	// difference between prompting for elevation and failing a deployment.
 	//
-	// Not every open in the package classifies yet: the keyslot rewrite paths
-	// (keyslot.go), the wipe paths (wipe.go), loop-device setup (loopdev.go)
-	// and the recovery-key file paths (recovery.go) still surface a bare
-	// *fs.PathError. Every EXPORTED entry point that touches a device reaches
-	// one of the classified opens first -- each of them reads the header, and
-	// Format opens the device itself -- so the contract holds at the API
-	// surface; the residue is stated here rather than left for the next reader
-	// to discover.
 	// Defined once, in internal/device, and re-exported by value.
 	ErrPermissionDenied = device.ErrPermissionDenied
 
@@ -151,8 +150,7 @@ var (
 	// that is reported as ErrInvalidHeader instead: there is no comparison
 	// outcome to leak, and telling an operator their key failed verification
 	// when nothing verified it sends them to the credential rather than to the
-	// header. verifyMasterKey states the boundary and why it sits exactly
-	// there.
+	// header. verifyMasterKeyWithFIPS draws that boundary.
 	ErrWrongKey = errors.New("luks2: master key verification failed")
 
 	// ErrInvalidVolumeKey folded into ErrInvalidCredential:
@@ -234,7 +232,7 @@ var (
 
 	// ErrSHA1NotWritten folded into ErrInvalidArgument: a
 	// request to WRITE SHA-1 into a keyslot or digest -- a PBKDF2-SHA1 KDF
-	// (KDFTypePBKDF2SHA1, or a "sha1" hash for a new keyslot or a format) or
+	// ("pbkdf2-sha1", or a "sha1" hash for a new keyslot or a format) or
 	// a SHA-1 anti-forensic split. SHA-1 is deprecated for key derivation
 	// and not FIPS-approved for it, so this package reads it -- to open
 	// volumes cryptsetup and LUKS1 wrote -- and never writes it. Kind is ErrInvalidArgument and Err is ErrUnsupported, with
@@ -250,11 +248,11 @@ var (
 	ErrDeviceCacheStale = device.ErrCacheStale
 
 	// ErrDirectIOUnsupported folded into ErrUnsupported:
-	// the device cannot be read past the page cache (O_DIRECT is refused)
-	// and is not on a memory filesystem, where the cache would be the only
-	// copy -- or the platform has no O_DIRECT at all. What is on the
-	// medium therefore cannot be confirmed, and an operation that needs it
-	// confirmed refuses.
+	// the device cannot be read past the page cache. O_DIRECT is refused and
+	// the device is not on a memory filesystem, where the cache is the only
+	// copy; or a buffered loop device sits below it; or the platform has no
+	// O_DIRECT at all. What is on the medium therefore cannot be confirmed,
+	// and an operation that needs it confirmed refuses.
 
 	// ErrKDFCalibration indicates that the PBKDF2 iteration count for a NEW
 	// keyslot could not be calibrated, and that no keyslot was created.
@@ -293,9 +291,10 @@ var (
 	// package verifies. Such a header is refused on read; the error also
 	// matches ErrInvalidHeader.
 
-	// ErrDeviceChanged indicates that a device path resolved to a different
-	// file when it was opened again than when it was locked: a symlink
-	// re-pointed in between. The operation is refused before it writes.
+	// ErrDeviceChanged indicates that a device is no longer the one an operation
+	// started on. No operation of this package returns it: an exclusive claim
+	// reopens the locked descriptor, not the path. pkg/dmcrypt returns it, when a
+	// device-mapper target was replaced or a volume's path names another device.
 	// Defined once, in internal/device, and re-exported by value.
 	ErrDeviceChanged = device.ErrChanged
 
@@ -352,8 +351,8 @@ var (
 // The keyring sentinel family (ErrKeyring, ErrKeyringUnavailable,
 // ErrKeyringBlocked, ErrKeyringUnsupported, ErrKeyringQuotaExhausted,
 // ErrKeyringFailed, ErrKeyringEntryExists, ErrKeyringKeyNotReleased) and
-// KeyringUnavailableError moved to pkg/dmcrypt, re-exported there
-// from internal/keyring by value exactly as they were re-exported here:
+// the KeyringError type are pkg/dmcrypt's. The sentinels are re-exported
+// there from internal/keyring by value:
 // activation is pkg/dmcrypt's now, and this package no longer imports
 // internal/keyring at all.
 
@@ -642,14 +641,16 @@ var (
 	// operation was given no provider, or a token with nothing in it to
 	// build one from.
 
-	// ErrOrphanedKeyslot indicates a credential was written to a keyslot, the
-	// token identifying it could not be written, AND the keyslot could not be
-	// removed again.
+	// ErrOrphanedKeyslot indicates a credential was written to a new keyslot,
+	// the operation then gave the keyslot up, AND the keyslot could not be removed again.
+	// The failure is either the token write that was to identify the keyslot,
+	// or the read-back that every added keyslot must pass.
 	//
-	// This is the one outcome in this file that needs a human. The volume now
-	// has a live credential that nothing on the device describes: it opens the
-	// volume, it cannot be told apart from a credential still in use, and the
-	// only record of which slot it is, is this error.
+	// It needs a human. The header may still name the keyslot, and nothing
+	// else on the device tells it apart from one in use. errors.As finds an
+	// *OrphanedKeyslotError with the slot number in the error of every call
+	// that adds a keyslot: Volume.AddKeyslot, Volume.Enroll,
+	// Volume.AddRecoveryKey and Volume.MigrateToFIPS.
 	ErrOrphanedKeyslot = errors.New("luks2: orphaned keyslot")
 )
 

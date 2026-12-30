@@ -142,7 +142,8 @@ func TestFindLoopDeviceNotFound(t *testing.T) {
 	}
 }
 
-// TestFindLoopDeviceFindsAFileNamedThroughASymlink: Find resolves the backing file's real path.
+// TestFindLoopDeviceFindsAFileNamedThroughASymlink: Find compares the backing
+// file's device and inode, not its path, so a symlink to the file finds it too.
 func TestFindLoopDeviceFindsAFileNamedThroughASymlink(t *testing.T) {
 	tmpfile := filepath.Join(t.TempDir(), "symlinked.img")
 	f, err := os.Create(tmpfile)
@@ -253,7 +254,7 @@ func TestLoopDeviceCleanup(t *testing.T) {
 			t.Fatalf("Attach failed: %v", err)
 		}
 
-		// Released immediately, so a later t.Fatalf cannot leak the device.
+		// Registered right after the attach, so a later t.Fatalf cannot leak the device.
 		firstReleased := false
 		t.Cleanup(func() {
 			if firstReleased {
@@ -357,9 +358,10 @@ func TestLoopDeviceCleanup(t *testing.T) {
 	})
 }
 
-// TestDetachLoopDeviceStateReportsADeferredRelease is the kernel-facing test
-// for the deferred-release contract. See loopdev_integration_test.go (now
-// moved) for why the unit test alone cannot establish it.
+// TestDetachLoopDeviceStateReportsADeferredRelease checks the deferred release
+// against a real kernel: while another descriptor holds the device, Detach
+// waits out its bound and returns Deferred with no error, and the kernel
+// releases the device once that descriptor closes.
 func TestDetachLoopDeviceStateReportsADeferredRelease(t *testing.T) {
 	tmpfile := filepath.Join(t.TempDir(), "test-deferred.img")
 
@@ -421,7 +423,8 @@ func TestDetachLoopDeviceStateReportsADeferredRelease(t *testing.T) {
 	}
 }
 
-// TestDetachLoopDeviceStateReportsAnImmediateRelease is the control.
+// TestDetachLoopDeviceStateReportsAnImmediateRelease is the control for the
+// deferred release: with no other holder, Detach returns Released.
 func TestDetachLoopDeviceStateReportsAnImmediateRelease(t *testing.T) {
 	tmpfile := filepath.Join(t.TempDir(), "test-immediate.img")
 

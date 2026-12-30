@@ -58,6 +58,19 @@ func TestRunMountExplicitType(t *testing.T) {
 	}
 }
 
+// A type option with no value is named as it was typed.
+func TestMountTypeWithoutAValueNamesTheOptionTyped(t *testing.T) {
+	for _, option := range []string{"-t", "--type"} {
+		e, _, _, _, stderr := newTestEnv(&bytes.Buffer{})
+		if code := dispatch(context.Background(), e, []string{"luks2", "mount", option}); code != 1 {
+			t.Errorf("mount %s: exit status = %d, want 1", option, code)
+		}
+		if want := "usage: mount: " + option + " requires a value"; !strings.Contains(stderr.String(), want) {
+			t.Errorf("mount %s: stderr = %q, want %q", option, stderr.String(), want)
+		}
+	}
+}
+
 // TestRunMountDefaultsToNosuidNodev is S3: a filesystem on an encrypted volume
 // is untrusted content, so setuid files and device nodes on it are inert
 // unless the operator opts in.
@@ -177,6 +190,52 @@ func TestRunUnmountRefusesAnEmptyPath(t *testing.T) {
 	}
 }
 
+// An option given where unmount expects its mountpoint is a usage error,
+// reported before the mounts are read, even if a file has that name.
+func TestRunUnmountRefusesAnOptionAsTheMountpoint(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, option := range []string{"--x", "-x", "--x=y"} {
+		if err := os.Mkdir(option, 0o700); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+		for _, args := range [][]string{{option, "/mnt/x"}, {option}} {
+			e, _, mnt, stdout, stderr := newTestEnv(&bytes.Buffer{})
+			mnt.mounted = true
+			line := append([]string{"luks2", "unmount"}, args...)
+			if code := dispatch(context.Background(), e, line); code != 1 {
+				t.Errorf("%q: exit status = %d, want 1", line, code)
+			}
+			if want := "usage: unmount: unknown option " + option + "\n"; stderr.String() != want {
+				t.Errorf("%q: stderr = %q, want %q", line, stderr.String(), want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("%q: stdout = %q, want none", line, stdout.String())
+			}
+			if len(mnt.unmountCalls) != 0 {
+				t.Errorf("%q: unmountCalls = %v, want none", line, mnt.unmountCalls)
+			}
+		}
+	}
+}
+
+// A mountpoint whose name starts with a dash is given as ./-name, and an
+// option after the mountpoint is ignored.
+func TestRunUnmountTakesADashNameWithADirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	e, _, mnt, _, _ := newTestEnv(&bytes.Buffer{})
+	mnt.mounted = true
+	if err := runUnmount(context.Background(), e, []string{"./-mnt", "--x"}); err != nil {
+		t.Fatalf("runUnmount: %v", err)
+	}
+	if want := filepath.Join(wd, "-mnt"); len(mnt.unmountCalls) != 1 || mnt.unmountCalls[0] != want {
+		t.Errorf("unmountCalls = %v, want [%s]", mnt.unmountCalls, want)
+	}
+}
+
 // TestRunUnmountRefusesWhenNotMounted also locks docs/volumes/cli.md's
 // "Not mounted" text, which the pre-rewrite CLI printed on stderr for this
 // refusal.
@@ -192,5 +251,73 @@ func TestRunUnmountRefusesWhenNotMounted(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "Not mounted") {
 		t.Errorf("stderr = %q, want it to report 'Not mounted'", stderr.String())
+	}
+}
+
+// symlinkedMountpoint returns a directory and a symlink to it.
+func symlinkedMountpoint(t *testing.T) (dir, link string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, link = filepath.Join(root, "mnt"), filepath.Join(root, "link")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	return dir, link
+}
+
+// TestRunMountRefusesAMountedTargetThroughASymlink: the mount table lists the
+// resolved path, so a symlink to a mount point must not stack a second mount.
+func TestRunMountRefusesAMountedTargetThroughASymlink(t *testing.T) {
+	dir, link := symlinkedMountpoint(t)
+	e, act, mnt, _, _ := newTestEnv(&bytes.Buffer{})
+	act.mapping = mapping{name: "myvolume"}
+	mnt.detected = filesystem.Ext4
+	mnt.mountTable = []string{dir}
+
+	var usage *UsageError
+	if err := runMount(context.Background(), e, []string{"myvolume", link}); !errors.As(err, &usage) {
+		t.Errorf("runMount = %v, want a *UsageError for a mounted target", err)
+	}
+	if len(mnt.mountCalls) != 0 {
+		t.Errorf("mountCalls = %v, want none", mnt.mountCalls)
+	}
+}
+
+// TestRunUnmountThroughASymlink: the symlink names the mount its directory carries.
+func TestRunUnmountThroughASymlink(t *testing.T) {
+	dir, link := symlinkedMountpoint(t)
+	e, _, mnt, _, _ := newTestEnv(&bytes.Buffer{})
+	mnt.mountTable = []string{dir}
+
+	if err := runUnmount(context.Background(), e, []string{link}); err != nil {
+		t.Fatalf("runUnmount: %v", err)
+	}
+	if len(mnt.unmountCalls) != 1 || mnt.unmountCalls[0] != dir {
+		t.Errorf("unmountCalls = %v, want [%s]", mnt.unmountCalls, dir)
+	}
+}
+
+// TestRunMountDanglingSymlinkKeepsItsError: a target that does not resolve is
+// used as given, and creating it fails as it did before.
+func TestRunMountDanglingSymlinkKeepsItsError(t *testing.T) {
+	dir, link := symlinkedMountpoint(t)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	e, act, mnt, _, _ := newTestEnv(&bytes.Buffer{})
+	act.mapping = mapping{name: "myvolume"}
+	mnt.detected = filesystem.Ext4
+
+	if err := runMount(context.Background(), e, []string{"myvolume", link}); !errors.Is(err, os.ErrExist) {
+		t.Errorf("runMount = %v, want the mkdir error for the symlink", err)
+	}
+	if len(mnt.mountCalls) != 0 {
+		t.Errorf("mountCalls = %v, want none", mnt.mountCalls)
 	}
 }

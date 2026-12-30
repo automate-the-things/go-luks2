@@ -534,6 +534,28 @@ func TestMigrateToFIPSRemovesNothingWhenTheKeyslotCannotBeAdded(t *testing.T) {
 	}
 }
 
+func TestMigrateToFIPSNamesAnUnverifiedKeyslotItCannotRemove(t *testing.T) {
+	defer parallel(t)()
+	if fips140.Enabled() {
+		assertMigrationRefusedUnderFIPS(t)
+		return
+	}
+
+	path := argon2VolumeImage(t, "migrate-unverified.img")
+	v := txnVolume(t, path)
+	boom := orphanNextKeyslot(t, v, path)
+
+	pass := newTestPassphrase(t)
+	defer func() { _ = pass.Destroy() }()
+	_, err := v.MigrateToFIPS(context.Background(), pass, MigrateParams{KDF: cheapMigrationParams()})
+	assertUnverifiedOrphan(t, err, boom, path)
+
+	var migration *FIPSMigrationError
+	if !errors.As(err, &migration) || migration.Stage != "add keyslot" {
+		t.Errorf("errors.As(*FIPSMigrationError) = %+v, want stage %q", migration, "add keyslot")
+	}
+}
+
 // TestMigrateToFIPSRefusesAHashFIPSModeCannotRun: the new keyslot must itself
 // be approved, so sha1 is refused before the device is touched.
 func TestMigrateToFIPSRefusesAHashFIPSModeCannotRun(t *testing.T) {

@@ -9,6 +9,7 @@ package luks2
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"strconv"
@@ -32,6 +33,7 @@ func TestForcedPBKDF2IterationsAcceptsACountAtOrAboveTheFloor(t *testing.T) {
 		// Above it.
 		{"sha512", 4_000_000},
 		// At the ceiling header.ValidateKDFCost enforces on read.
+		{"sha256", header.MaxKDFIterations},
 		{"sha512", header.MaxKDFIterations},
 		// A hash with no recommendation falls back to the absolute minimum.
 		{"sha3-256", minPBKDF2Iterations},
@@ -97,9 +99,14 @@ func TestForcedPBKDF2IterationsRefusesBelowTheFloor(t *testing.T) {
 				t.Errorf("reported request = %d, want %d", refusal.Value, tt.iterations)
 			}
 
-			// The operator has to be able to act on the message: both numbers,
-			// not merely that something was too low.
-			for _, want := range []string{strconv.Itoa(tt.iterations), strconv.Itoa(tt.wantMin), tt.hash} {
+			if refusal.Max != header.MaxKDFIterations {
+				t.Errorf("reported maximum = %d, want %d", refusal.Max, header.MaxKDFIterations)
+			}
+
+			// The operator has to be able to act on the message: the request
+			// and the permitted range, not merely that something was too low.
+			permitted := fmt.Sprintf("%d..%d", tt.wantMin, header.MaxKDFIterations)
+			for _, want := range []string{strconv.Itoa(tt.iterations), permitted, tt.hash} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not name %s", err.Error(), want)
 				}
@@ -114,10 +121,17 @@ func TestForcedPBKDF2IterationsRefusesBelowTheFloor(t *testing.T) {
 // package cannot open. Clamping instead would write less work than the caller
 // asked for and report success.
 func TestForcedPBKDF2IterationsRefusesAboveTheCeiling(t *testing.T) {
-	for _, iterations := range []int{header.MaxKDFIterations + 1, math.MaxInt32} {
-		got, err := forcedPBKDF2Iterations("sha512", iterations, callerSuppliedCredential)
+	for _, tt := range []struct {
+		hash       string
+		iterations int
+	}{
+		{"sha256", header.MaxKDFIterations + 1},
+		{"sha512", header.MaxKDFIterations + 1},
+		{"sha512", math.MaxInt32},
+	} {
+		got, err := forcedPBKDF2Iterations(tt.hash, tt.iterations, callerSuppliedCredential)
 		if err == nil {
-			t.Fatalf("forcedPBKDF2Iterations(sha512, %d) = %d with no error", iterations, got)
+			t.Fatalf("forcedPBKDF2Iterations(%s, %d) = %d with no error", tt.hash, tt.iterations, got)
 		}
 		if got != 0 {
 			t.Errorf("a refused count still returned %d", got)

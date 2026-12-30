@@ -32,7 +32,7 @@ const kdfFlagsHelp = `  --pbkdf <name>                  argon2id, argon2i or pbk
   --iter-time <ms>                PBKDF2 time budget to calibrate to (default 2000);
                                   never below the hash's iteration floor
   --pbkdf-force-iterations <n>    PBKDF2 iteration count, or Argon2 time cost
-  --pbkdf-memory <KiB>             Argon2 memory cost
+  --pbkdf-memory <KiB>             Argon2 memory cost, at least 65536
   --pbkdf-parallel <n>             Argon2 parallelism
 `
 

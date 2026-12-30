@@ -43,7 +43,7 @@ const (
 //
 // The four values are measured against cryptsetup 2.7.0: --sector-size accepts
 // 512, 1024, 2048 and 4096, refuses 256 and 8192, and each accepted value was
-// read back out of the header it wrote. ValidateFormatOptions imposes a
+// read back out of the header it wrote. FormatParams.Validate in pkg/luks2 imposes a
 // narrower 512-or-4096 on this package's own WRITER, which is a choice about
 // what we emit; imposing it on the READ path would refuse two containers
 // cryptsetup can create.

@@ -1,3 +1,7 @@
+// Copyright (c) 2025 Jeremy Hahn
+//
+// SPDX-License-Identifier: Apache-2.0
+
 package luks2
 
 import (
@@ -40,11 +44,11 @@ func resolveKeyslotArea(spec string, bits, volumeKeyBytes int, fipsMode fips.Mod
 	t, ok := areacipher.Parse(spec)
 	if !ok {
 		return keyslotAreaChoice{}, &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
-			"keyslot cipher %q is not supported; the supported keyslot ciphers are %v", spec, areacipher.Specs())}
+			"keyslot cipher %q; the supported keyslot ciphers are %v", spec, areacipher.Specs())}
 	}
 	if bool(fipsMode) && !t.XTS() {
 		return keyslotAreaChoice{}, &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
-			"keyslot cipher %q is not approved in FIPS 140-3 mode; use an aes-xts keyslot cipher", spec), Err: fips.ErrNotApproved}
+			"keyslot cipher %q; use an aes-xts keyslot cipher", spec), Err: fips.ErrNotApproved}
 	}
 
 	var keySize int
@@ -68,7 +72,7 @@ func resolveKeyslotArea(spec string, bits, volumeKeyBytes int, fipsMode fips.Mod
 	}
 	if bool(fipsMode) && !fipsXTSAreaKeySize(keySize) {
 		return keyslotAreaChoice{}, &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
-			"keyslot key size of %d bits for %s is not approved in FIPS 140-3 mode; use 256 or 512 bits", keySize*8, spec), Err: fips.ErrNotApproved}
+			"keyslot key size of %d bits for %s; use 256 or 512 bits", keySize*8, spec), Err: fips.ErrNotApproved}
 	}
 	return keyslotAreaChoice{spec: spec, transform: t.WithFIPS(fipsMode), keySize: keySize}, nil
 }

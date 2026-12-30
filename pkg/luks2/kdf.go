@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -134,7 +133,8 @@ func (p KDFParams) validateWith(fipsMode func() fips.Mode, policy keyslotCostPol
 	switch p.Type {
 	case "", KDFArgon2id, KDFArgon2i, KDFPBKDF2:
 	default:
-		return &errs.Error{Kind: ErrUnsupported, Detail: string(p.Type)}
+		return &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
+			"KDF type %q; the supported types are %s, %s and %s", string(p.Type), KDFArgon2id, KDFArgon2i, KDFPBKDF2)}
 	}
 	if p.Iterations < 0 {
 		// Refused whatever the type; zero asks for calibration.
@@ -407,26 +407,20 @@ func pbkdf2IterationFloor(hashAlgo string, targetMs int) float64 {
 	return kdf.PBKDF2IterationFloor(hashAlgo, targetMs)
 }
 
-// keyslotCostPolicy selects the PBKDF2 floor for a new keyslot: strict for caller-supplied credentials, minPBKDF2Iterations for 256-bit credentials this package generated. Unexported, zero value strict.
-type keyslotCostPolicy int
+// keyslotCostPolicy is kdf.CostPolicy, unexported here so that no caller can name it: strict for caller-supplied credentials and for the zero value.
+type keyslotCostPolicy = kdf.CostPolicy
 
 const (
 	// callerSuppliedCredential is the strict policy and the zero value.
-	callerSuppliedCredential keyslotCostPolicy = iota
+	callerSuppliedCredential = kdf.CallerSuppliedCredential
 
 	// libraryGeneratedCredential relaxes the floor to minPBKDF2Iterations for a credential drawn from custody.Random; used by AddRecoveryKey.
-	libraryGeneratedCredential
+	libraryGeneratedCredential = kdf.LibraryGeneratedCredential
 )
 
 // pbkdf2FloorFor returns the smallest iteration count a policy permits.
 func pbkdf2FloorFor(hashAlgo string, policy keyslotCostPolicy) int {
-	if policy == libraryGeneratedCredential {
-		return minPBKDF2Iterations
-	}
-	// Rounded UP. pbkdf2IterationFloor returns a float because its other caller
-	// compares it against an unrounded extrapolation; truncating here would
-	// admit a count one iteration below the floor.
-	return int(math.Ceil(pbkdf2IterationFloor(hashAlgo, pbkdf2ReferenceTargetMs)))
+	return kdf.PBKDF2FloorFor(hashAlgo, policy)
 }
 
 // forcedPBKDF2Iterations validates an explicit iteration count against the same hash-dependent floor calibration applies under policy, and returns it unchanged.
@@ -486,7 +480,7 @@ func createKDF(opts formatOptionsForTest, keySize int, policy keyslotCostPolicy,
 	case kdfTypeArgon2i, kdfTypeArgon2id:
 		return createArgon2KDF(kdfType, opts, saltB64)
 	default:
-		return nil, &errs.Error{Kind: ErrUnsupported, Detail: kdfType + " (supported: pbkdf2, pbkdf2-sha256, pbkdf2-sha384, pbkdf2-sha512, argon2i, argon2id)"}
+		return nil, &errs.Error{Kind: ErrUnsupported, Detail: "KDF type " + strconv.Quote(kdfType) + " (supported: pbkdf2, pbkdf2-sha256, pbkdf2-sha384, pbkdf2-sha512, argon2i, argon2id)"}
 	}
 }
 
@@ -578,19 +572,26 @@ func getHashAlgoForKDFType(kdfType, hashAlgoOverride string) string {
 	}
 }
 
+// The Argon2 cost of a new keyslot when neither the caller nor the container names one.
+const (
+	defaultArgon2Time      = 4
+	defaultArgon2MemoryKiB = 1048576 // 1 GiB
+	defaultArgon2Parallel  = 4
+)
+
 // createArgon2KDF creates an Argon2 KDF structure
 func createArgon2KDF(kdfType string, opts formatOptionsForTest, saltB64 string) (*header.KDF, error) {
 	time := opts.Argon2Time
 	if time == 0 {
-		time = 4 // Default
+		time = defaultArgon2Time
 	}
 	memory := opts.Argon2Memory
 	if memory == 0 {
-		memory = 1048576 // 1GB default
+		memory = defaultArgon2MemoryKiB
 	}
 	cpus := opts.Argon2Parallel
 	if cpus == 0 {
-		cpus = 4 // Default
+		cpus = defaultArgon2Parallel
 	}
 
 	kdf := &header.KDF{
@@ -603,7 +604,8 @@ func createArgon2KDF(kdfType string, opts formatOptionsForTest, saltB64 string) 
 
 	// Hold the KDF to header.ValidateKDFCost, so nothing written is refused on read.
 	if err := header.ValidateKDFCost(kdf); err != nil {
-		return nil, &errs.Error{Kind: errs.KindOf(err, errs.ErrInvalidArgument), Detail: "refusing to write an Argon2 keyslot the read path would refuse", Err: err}
+		return nil, &errs.Error{Kind: errs.KindOf(err, errs.ErrInvalidArgument),
+			Detail: "refusing to write an Argon2 keyslot the read path would refuse", Err: err}
 	}
 	return kdf, nil
 }

@@ -61,9 +61,8 @@ func agreementImage(t *testing.T, name string, size int64) string {
 	return path
 }
 
-// formatForTest formats path with an explicit cipher and key size, the way
-// the pre-redesign library's free function Format did
-// before B.6 moved Format behind (*luks2.Volume).Format.
+// formatForTest formats path with an explicit cipher and key size in bits, and
+// a 1 ms PBKDF2 keyslot.
 func formatForTest(path, passphrase, cipher string, keySize int) error {
 	ctx := context.Background()
 	v, err := luks2.Open(ctx, path)
@@ -346,7 +345,7 @@ func TestFormatRefusesADeviceInUse(t *testing.T) {
 	if err := formatCBC(); err != nil {
 		t.Fatalf("Format once the device is free: %v", err)
 	}
-	cmd := exec.Command("cryptsetup", "luksOpen", "--test-passphrase", loop) // #nosec G204 -- path is under t.TempDir()
+	cmd := exec.Command("cryptsetup", "luksOpen", "--test-passphrase", loop) // #nosec G204 -- a loop device this test made
 	cmd.Stdin = strings.NewReader("a-new-passphrase")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the aes-cbc-essiv:sha256 volume Format wrote: cryptsetup cannot open it: %v\n%s", err, out)

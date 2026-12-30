@@ -16,6 +16,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
+	"github.com/jeremyhahn/go-luks2/internal/reencryptlive"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 	"github.com/jeremyhahn/go-luks2/internal/volkey"
 )
@@ -86,8 +87,13 @@ func (v *Volume) unlockHeader(ctx context.Context, op string) (*device.Locked, s
 	if err := metadata.CheckRequirementsImplemented(); err != nil {
 		_ = locked.Unlock()
 		detail, _ := unsupportedRequirementDetail(err)
+		// cryptsetup resumes a run that stopped inside its hot zone only after a repair.
+		finish := "cryptsetup reencrypt --resume-only (first cryptsetup repair <device> if the run stopped inside its hot zone)"
+		if resumableReencryption(metadata, v.sys) {
+			finish = "(*Volume).ResumeReencrypt, or " + finish
+		}
 		return nil, "", nil, errAt(op, v.path, &errs.Error{Kind: ErrUnsupportedRequirement, Err: err,
-			Detail: "activate the volume: " + detail + "; the container must be finished or recovered with the tool that set the requirement (for an interrupted reencryption: cryptsetup reencrypt --resume-only) before it can be activated"})
+			Detail: "activate the volume: " + detail + "; finish the operation with the tool that set the requirement; for an interrupted reencryption: " + finish})
 	}
 
 	segmentID, _, err := activationSegmentWithFIPS(metadata, v.sys.fipsMode)
@@ -97,6 +103,34 @@ func (v *Volume) unlockHeader(ctx context.Context, op string) (*device.Locked, s
 	}
 
 	return locked, segmentID, metadata, nil
+}
+
+// resumableReencryption reports whether the header records an interrupted
+// reencryption ResumeReencrypt accepts, as far as the header alone tells: the
+// credentials and the data are checked by the resume itself. A checksum run
+// stopped inside a hot zone is not reported, because ResumeReencrypt refuses
+// it when the data shows the zone written in part.
+func resumableReencryption(m *header.Metadata, sys volumeSys) bool {
+	state, in, err := m.ReencryptState()
+	if err != nil || !in || m.CheckRequirementsImplementedInReencryption() != nil {
+		return false
+	}
+	cipher := segmentEncryption(m, state.BackupFinal)
+	if checkReencryptSupported(state.Keyslot, cipher) != nil || reencryptFIPSCipher(sys.fipsMode(), cipher) != nil {
+		return false
+	}
+	from, err := reencryptSideOf(m, state.BackupPrevious, sys)
+	if err != nil {
+		return false
+	}
+	to, err := reencryptSideOf(m, state.BackupFinal, sys)
+	if err != nil || from.offset != to.offset {
+		return false
+	}
+	if state.Version < 2 || state.VerificationDigest == "" {
+		return false
+	}
+	return state.Keyslot.Resilience != header.ReencryptResilienceChecksum || len(state.InReencryption) == 0
 }
 
 // Unlock recovers the volume key by trying the keyslots bound to the volume's
@@ -218,12 +252,27 @@ func (v *Volume) UnlockWithVolumeKey(ctx context.Context, vk enclave.ByteAccess)
 // ErrWrongKey, as is a key unlocked from a different volume. Beyond that
 // check, key is consulted only for its size.
 func (v *Volume) Target(ctx context.Context, key *Key) (*Target, error) {
+	if install := reencryptlive.InstallFrom[Target](ctx); install != nil {
+		var got *Target
+		err := v.withTarget(ctx, key, func(headerUUID string, t *Target) error {
+			got = t
+			return install(headerUUID, t)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return got, nil
+	}
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	if err := v.checkOpen("Volume.Target"); err != nil {
 		return nil, err
 	}
+	return v.target(ctx, key)
+}
 
+// target is Target's body; the caller holds mu.
+func (v *Volume) target(ctx context.Context, key *Key) (*Target, error) {
 	const op = "Volume.Target"
 	locked, segmentID, metadata, err := v.unlockHeader(ctx, op)
 	if err != nil {

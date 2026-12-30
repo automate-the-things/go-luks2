@@ -83,6 +83,6 @@ keyslot that cryptsetup wrote with any other cipher. See
 | `--keyslot-cipher "…" is not supported` | The name is not one of the five accepted ciphers | Pick one from the list the message prints |
 | `--keyslot-key-size requires a number of bits above zero and a multiple of 8` | The size is not a number, is zero or negative, or is not a multiple of 8 | Give the size in bits, for example `256` |
 | `keyslot key size of N bits cannot key …` | The cipher does not take that size, or the size was given in bytes | Give the size in bits. AES-XTS: 256, 384 or 512; AES-CBC: 128, 192 or 256 |
-| `… is not approved in FIPS 140-3 mode` | In FIPS mode these options take only AES-XTS at 256 or 512 bits | Use `aes-xts-plain64` with `--keyslot-key-size 256` or `512` |
+| `keyslot cipher "…"; use an aes-xts keyslot cipher` or `keyslot key size of N bits for …; use 256 or 512 bits`, then `algorithm not approved in FIPS 140-3 mode` | In FIPS mode these options take only AES-XTS at 256 or 512 bits | Use `aes-xts-plain64` with `--keyslot-key-size 256` or `512` |
 
 Each of these is refused before the device is written.

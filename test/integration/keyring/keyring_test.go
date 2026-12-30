@@ -21,10 +21,12 @@ import (
 	"github.com/jeremyhahn/go-luks2/pkg/dmcrypt"
 )
 
-// Kernel keyring behavior asserted against a real kernel through internal/keyring's exported API.
+// Kernel keyring behavior asserted against a real kernel, through
+// internal/keyring's exported API, direct keyctl calls and dmcrypt.CheckKeyring.
 
-// integrationKeyLen is the length of the volume key each test places in the
-// kernel keyring; the bytes are drawn fresh by randomKey.
+// integrationKeyLen is the length of the volume key the tests place in the
+// kernel keyring, unless a test needs a second, different length. randomKey
+// draws the bytes fresh.
 const integrationKeyLen = 64
 
 func randomKey(t *testing.T, n int) []byte {

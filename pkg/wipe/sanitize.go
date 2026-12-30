@@ -60,8 +60,28 @@ func defaultSys() sys {
 // The device is locked (the node flock, then cryptsetup's own lock, excluding
 // cryptsetup as well) and then claimed exclusively -- a second, O_EXCL open of
 // the SAME locked descriptor's own inode, never of path again -- before a byte
-// is written. A device something else holds returns ErrDeviceInUse and
-// nothing is written.
+// is written. A block device that is mounted, mapped or held open exclusively
+// returns ErrDeviceInUse and nothing is written. The kernel makes that check
+// for block devices only: a regular file is locked, but one that a loop device
+// or another process has open is not refused.
+//
+// The wait for the locks is at most 30 seconds, then the error is a
+// *LockTimeoutError, which matches ErrLockContended. An unknown Standard or
+// Pattern, or a device of size zero, is luks2.ErrInvalidArgument; a missing
+// path is luks2.ErrDeviceNotFound; cryptsetup's lock directory that cannot be
+// used is luks2.ErrMetadataLockUnavailable. None of these writes
+// to the device.
+//
+// ctx is checked while waiting for a lock and before every 1 MiB chunk, and
+// errors.Is matches its error. After a cancellation or a write failure the
+// bytes already written stay written and the rest of the device is as it was
+// before that pass. A verification that finds a difference is ErrVerification,
+// and one that cannot read past the page cache is luks2.ErrUnsupported; both
+// come after every pass has been written and synced, and skip the discard. A
+// failed discard is not reported.
+//
+// Sanitize closes every descriptor it opens. It can be called again after any
+// failure, and starts over from the first pass.
 func Sanitize(ctx context.Context, path string, p Params) error {
 	return errs.At("wipe", "Sanitize", path, sanitize(ctx, path, p, defaultSys()))
 }
@@ -256,7 +276,8 @@ func writePass(ctx context.Context, f passFile, path string, size int64, stream 
 
 	for off := int64(0); off < size; {
 		if err := ctx.Err(); err != nil {
-			return &errs.Error{Kind: err, Detail: fmt.Sprintf("%d of %d bytes written", off, size), Err: err}
+			// The cause is the kind alone: set as Err too, the text would print it twice.
+			return &errs.Error{Kind: err, Detail: fmt.Sprintf("%d of %d bytes written", off, size)}
 		}
 
 		n := int64(chunk)

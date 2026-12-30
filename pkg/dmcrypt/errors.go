@@ -32,10 +32,14 @@ var (
 	// hold a udev rule leaves behind.
 	ErrBusy = errors.New("dmcrypt: device-mapper target is held open and could not be removed")
 
-	// ErrStillLive indicates that Activate failed AFTER its own create
-	// succeeded and could not confirm the target was removed again: a
-	// plaintext mapping may still exist.
-	ErrStillLive = errors.New("dmcrypt: plaintext device-mapper target may still be live after a failed activate")
+	// ErrStillLive indicates that a device-mapper target this package should
+	// have removed may still exist: Activate, or luks2's Volume.Format of an
+	// authenticated volume, failed AFTER its own create succeeded and could
+	// not confirm the target was removed again, or Deactivate could not remove
+	// the <name>_dif integrity device under a mapping it closed. After a failed
+	// Activate or Format the target may be a plaintext mapping. The message
+	// names the device.
+	ErrStillLive = errors.New("dmcrypt: device-mapper target may still be live")
 
 	// ErrInvalidName indicates a device-mapper mapping name this package
 	// will not create. See ValidateName.
@@ -46,10 +50,9 @@ var (
 	// created.
 	ErrNodeUnverified = errors.New("dmcrypt: no device node verifiably names the device-mapper target")
 
-	// ErrIntegerOverflow indicates a value this package narrows to a
-	// smaller or differently-signed integer type cannot fit: a negative
-	// sector size in the activation target. See safeInt64ToUint64
-	// (activate.go).
+	// ErrIntegerOverflow indicates a value this package cannot convert to an
+	// unsigned integer: a negative SectorSize in the Target given to Activate.
+	// The error also matches the invalid-argument kind.
 	ErrIntegerOverflow = errors.New("dmcrypt: integer overflow")
 
 	// ErrPermissionDenied is internal/device's sentinel, re-exported by

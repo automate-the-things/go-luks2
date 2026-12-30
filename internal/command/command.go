@@ -29,9 +29,10 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
-// killGrace is exec.Cmd.WaitDelay for a program this package started: how
-// long a program gets to exit, after its process group is killed on ctx
-// cancellation, before Wait gives up and reports it anyway.
+// killGrace is the default of Tools.KillGrace: how long a program gets to
+// exit, after ctx is canceled and its process group is sent SIGTERM, before the
+// group is sent SIGKILL. It is also exec.Cmd.WaitDelay, after which Wait gives
+// up on the program and its output pipes.
 const killGrace = 5 * time.Second
 
 // Tools resolves and runs programs from Dirs, in order, with Env as their
@@ -99,7 +100,9 @@ func (p *Program) Close() error {
 
 // Resolve opens the program name as it is found in the first of t.Dirs that
 // holds it, with Open's checks; the Program's Name is the path it was found
-// under. An absent program is refused rather than looked up anywhere else.
+// under. An absent program is refused rather than looked up anywhere else, and
+// so is one that fails Open's checks: the later directories are not tried. The
+// caller must Close the Program.
 func (t Tools) Resolve(name string) (*Program, error) {
 	if name == "" || filepath.Base(name) != name {
 		return nil, &errs.Error{Kind: ErrTool, Detail: "the program name " + name + " is not a bare name"}
@@ -126,7 +129,10 @@ func ownedAndUnwritable(path string, uid uint32, mode os.FileMode, stickyOK bool
 	return nil
 }
 
-// command runs the checked file as argv[0] = its found path, in its own process group that a canceled ctx kills whole, with t.Env as its environment.
+// command builds the command that runs the checked file as argv[0] = its found
+// path, in its own process group, with t.Env as its environment. A canceled ctx
+// sends the whole group SIGTERM, and SIGKILL if any of it is left after the
+// grace.
 func (t Tools) command(ctx context.Context, prog *Program, args ...string) *exec.Cmd {
 	cmd := prog.Cmd(ctx, args...)
 	cmd.Env = t.Env
@@ -185,8 +191,9 @@ func killGroupAfter(kill func(int, syscall.Signal) error, pgid int, grace time.D
 // a non-success status -- and os/exec reports that as the plain exit error,
 // not ctx.Err() (its Cancel doc: that substitution happens only when the
 // killed program manages to still exit 0). So ctx is checked explicitly once
-// CombinedOutput returns, and its error takes over whenever ctx is the
-// reason, which is what lets a caller match errors.Is(err, context.Canceled).
+// CombinedOutput returns, and its error takes over whenever the run failed and
+// ctx is done, which is what lets a caller match
+// errors.Is(err, context.Canceled). The output is returned with the error.
 func (t Tools) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	prog, err := t.Resolve(name)
 	if err != nil {
@@ -212,8 +219,9 @@ func (t Tools) Output(ctx context.Context, name string, args ...string) ([]byte,
 }
 
 // ctxError is the one place a failed run is reconciled with its ctx: err
-// stands unless ctx is the reason the program died, in which case the error
-// is classified as ctx's own, with err kept as the cause.
+// stands unless ctx is done, in which case the error is classified as ctx's
+// own, with err kept as the cause. A program that failed by itself just before
+// ctx ended is reported as canceled too.
 func ctxError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil

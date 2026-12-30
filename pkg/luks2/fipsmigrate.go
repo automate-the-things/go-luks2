@@ -9,12 +9,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/fips"
 	"github.com/jeremyhahn/go-luks2/internal/header"
@@ -42,7 +44,7 @@ type fipsMigrationOptionsForTest struct {
 	Hash string
 
 	// PBKDFIterTime and PBKDFIterations cost the new keyslot exactly as the
-	// AddKeyOptions fields of the same names do.
+	// addKeyOptionsForTest fields of the same names do.
 	PBKDFIterTime   int
 	PBKDFIterations int
 }
@@ -102,13 +104,13 @@ const (
 )
 
 // stateAfterWriteFailure reports state as read from the medium at the validated area size, or says what is not known.
-func stateAfterWriteFailure(device string, area int64, state string, sys volumeSys) string {
-	sources, err := mediumSources(device, sys.nodeRdev)
+func stateAfterWriteFailure(devicePath string, area int64, state string, sys volumeSys) string {
+	sources, err := device.MediumSources(devicePath, sysDevBlockRoot, sys.nodeRdev)
 	if err != nil {
 		return fipsStateUnconfirmed
 	}
 	deepest := sources[len(sources)-1]
-	medium, err := sys.readDeviceDirect(context.Background(), deepest.path, deepest.offset, int(2*area))
+	medium, err := sys.readDeviceDirect(context.Background(), deepest.Path, deepest.Offset, int(2*area))
 	if err != nil {
 		return fipsStateUnconfirmed
 	}
@@ -161,7 +163,7 @@ func migrateToFIPS(ctx context.Context, device string, passphrase []byte, opts *
 			Detail: "PBKDF2 hash " + strconv.Quote(o.Hash) + " is not one FIPS mode can run (sha256, sha384, sha512)",
 		})
 	}
-	// The new keyslot's cost is judged where AddKey judges it, in createKDF,
+	// The new keyslot's cost is judged where AddKeyslot judges it, in createKDF,
 	// which runs before anything is written.
 	addOpts := &addKeyOptionsForTest{
 		KDFType:         kdfTypePBKDF2,
@@ -177,8 +179,8 @@ func migrateToFIPS(ctx context.Context, device string, passphrase []byte, opts *
 	}
 	defer release()
 	mediumPath = dev.mediumPath()
-	// The header copies are this run's to reconcile, as "Both header copies"
-	// above says; the keyslot code it reuses must not repair them for it.
+	// The header copies are this run's to reconcile, before its first write
+	// below; the keyslot code it reuses must not repair them for it.
 	dev.leveled = true
 
 	// Sync, then evict, so every byte this run reads comes off the medium.
@@ -271,13 +273,14 @@ func migrateToFIPS(ctx context.Context, device string, passphrase []byte, opts *
 
 	result := &fipsMigrationResultForTest{}
 
-	// 3. Add keyslot through AddKey's code, under the lock held here.
+	// 3. Add keyslot through AddKeyslot's code, under the lock held here.
 	slot, reusable := header.CanonicalKeyslotID(openedID)
 	reusable = reusable && keyslotFIPSApproved(metadata.Keyslots[openedID])
 	if !reusable {
+		before := maps.Clone(metadata.Keyslots)
 		added, err := addKeyslotWithMasterKey(ctx, dev, hdr, metadata, masterKey, passphrase, addOpts, callerSuppliedCredential)
 		if err != nil {
-			return fail("add keyslot", fipsStateOriginals, err)
+			return fail("add keyslot", fipsStateOriginals, nameOrphanedKeyslot(err, before, metadata.Keyslots))
 		}
 		slot = added
 		result.KeyslotAdded = true
@@ -468,7 +471,7 @@ func fipsApprovedView(metadata *header.Metadata) *header.Metadata {
 func removeKeyslotOn(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, id string) (destroyed bool, err error) {
 	target := metadata.Keyslots[id]
 
-	// The removal gate RemoveKey, KillSlot and KillKeyslot take.
+	// The removal gate RemoveKeyslot takes.
 	if err := checkKeyslotRemovable(dev, hdr, metadata, id); err != nil {
 		return false, err
 	}
@@ -588,22 +591,6 @@ func digestFIPSApproved(digest *header.Digest) bool {
 // dataSegmentIDs is header.DataSegmentIDs.
 func dataSegmentIDs(metadata *header.Metadata) []string {
 	return header.DataSegmentIDs(metadata)
-}
-
-// keyslotDeclaredForAllSegments reports whether keyslot id's digests together name every data segment.
-func keyslotDeclaredForAllSegments(metadata *header.Metadata, id string) bool {
-	var bound []string
-	for _, digest := range metadata.Digests {
-		if digestCovers(digest, id) {
-			bound = append(bound, digest.Segments...)
-		}
-	}
-	for _, segment := range dataSegmentIDs(metadata) {
-		if !slices.Contains(bound, segment) {
-			return false
-		}
-	}
-	return true
 }
 
 // unboundSegments returns the data segments no digest binds to key through keyslot id; empty means key opens every segment.

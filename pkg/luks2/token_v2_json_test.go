@@ -99,6 +99,7 @@ func TestTokenUnmarshalRefusesAMalformedTokenAsInvalidHeader(t *testing.T) {
 	for name, input := range map[string]string{
 		"an array":              `["type","x-test"]`,
 		"a string":              `"x-test"`,
+		"null":                  `null`,
 		"type a number":         `{"type":1,"keyslots":[]}`,
 		"type null":             `{"type":null,"keyslots":[]}`,
 		"keyslots a string":     `{"type":"x-test","keyslots":"1"}`,

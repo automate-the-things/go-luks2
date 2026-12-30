@@ -18,8 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-enclave"
 	"golang.org/x/sys/unix"
 
+	"github.com/jeremyhahn/go-luks2/internal/clock"
 	"github.com/jeremyhahn/go-luks2/internal/command"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
@@ -67,8 +69,11 @@ func TestCommandGivesTheHelperAMinimalEnvironment(t *testing.T) {
 	}
 }
 
-// lingeringHelper writes a helper whose grandchild holds its stdout and stderr for a few seconds, signaling on the returned FIFO.
-func lingeringHelper(t *testing.T, seconds int, block bool) (path, fifo string) {
+// lingeringHelper writes a helper that starts a process outliving it, prints
+// a credential, signals on the returned FIFO and then runs the shell command
+// then, if any. The process it leaves behind holds the helper's stdout and
+// stderr, less what the shell redirections in redirect take away.
+func lingeringHelper(t *testing.T, redirect, then string) (path, fifo string) {
 	t.Helper()
 	dir := privateDir(t)
 	pidFile := filepath.Join(dir, "grandchild.pid")
@@ -77,11 +82,8 @@ func lingeringHelper(t *testing.T, seconds int, block bool) (path, fifo string) 
 		t.Fatal(err)
 	}
 	path = filepath.Join(dir, "lingering")
-	script := "#!/bin/sh\nsleep " + strconv.Itoa(seconds) + " &\necho $! > " + shellQuote(pidFile) +
-		"\necho the-credential\necho started > " + shellQuote(fifo) + "\n"
-	if block {
-		script += "exec sleep " + strconv.Itoa(seconds) + "\n"
-	}
+	script := "#!/bin/sh\nsleep 20 " + redirect + " &\necho $! > " + shellQuote(pidFile) +
+		"\necho the-credential\necho started > " + shellQuote(fifo) + "\n" + then + "\n"
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil { // #nosec G306 -- an executable test fixture under t.TempDir()
 		t.Fatal(err)
 	}
@@ -129,12 +131,12 @@ func TestCommandEndsWhenItsContextDoes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	path, fifo := lingeringHelper(t, 20, true)
+	path, fifo := lingeringHelper(t, "", "exec sleep 20")
 	p, err := NewCommand(path, WithLine(1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.sys.waitDelay = time.Millisecond // not package state: this Command's own seam
+	p.sys.waitDelay = time.Hour // not package state: this Command's own seam
 
 	done := make(chan error, 1)
 	go func() {
@@ -150,6 +152,15 @@ func TestCommandEndsWhenItsContextDoes(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Passphrase() after cancel = %v, want context.Canceled", err)
 	}
+	// The process holding the output has to be running still, or the call
+	// waited for it.
+	pid, err := strconv.Atoi(strings.TrimSpace(readFixture(t, filepath.Join(filepath.Dir(path), "grandchild.pid"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")); err != nil || strings.Contains(string(stat), ") Z ") { // #nosec G304 -- a /proc path
+		t.Errorf("Passphrase() outlasted the process holding the helper's output: %q, %v", stat, err)
+	}
 }
 
 // TestCommandStopsWaitingForAnExitedHelpersOutput is D6 with no deadline in
@@ -158,7 +169,7 @@ func TestCommandEndsWhenItsContextDoes(t *testing.T) {
 // after sys.waitDelay and refused, not trusted. (A regression returns the
 // credential once the grandchild exits, and fails.)
 func TestCommandStopsWaitingForAnExitedHelpersOutput(t *testing.T) {
-	path, fifo := lingeringHelper(t, 20, false)
+	path, fifo := lingeringHelper(t, "", "")
 	p, err := NewCommand(path, WithLine(1))
 	if err != nil {
 		t.Fatal(err)
@@ -177,6 +188,127 @@ func TestCommandStopsWaitingForAnExitedHelpersOutput(t *testing.T) {
 
 	if err := <-done; !errors.Is(err, ErrHelperOutput) || !strings.Contains(err.Error(), "still held open") {
 		t.Fatalf("Passphrase() = %v, want ErrHelperOutput naming the held pipe", err)
+	}
+}
+
+// runLingering runs p, whose helper came from lingeringHelper, and returns
+// the credential's bytes or the error.
+func runLingering(t *testing.T, p *Command, fifo string) (string, error) {
+	t.Helper()
+	type result struct {
+		credential enclave.ByteAccess
+		err        error
+	}
+	done := make(chan result, 1)
+	go func() {
+		credential, err := p.Passphrase(context.Background())
+		done <- result{credential, err}
+	}()
+	awaitStarted(t, fifo)
+
+	got := <-done
+	if got.err != nil {
+		return "", got.err
+	}
+	defer mustDestroy(t, got.credential)
+	return string(openSecret(t, got.credential)), nil
+}
+
+// TestCommandKeepsTheOutputOfAHelperWhoseChildHoldsStderr: stdout reached
+// end-of-file and the helper exited 0, so the credential is good whatever
+// still holds stderr.
+func TestCommandKeepsTheOutputOfAHelperWhoseChildHoldsStderr(t *testing.T) {
+	path, fifo := lingeringHelper(t, ">/dev/null", "")
+	p, err := NewCommand(path, WithLine(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := runLingering(t, p, fifo)
+	if err != nil || got != "the-credential" {
+		t.Fatalf("Passphrase() = %q, %v, want the credential", got, err)
+	}
+}
+
+// TestCommandWaitsOnceForAnExitedHelpersOutput: the read is cut one
+// waitDelay after the helper exits, whether or not stderr is held too. The
+// fake clock makes that wait instant, so a second, real one would outlast
+// the process holding the pipe and return the credential.
+func TestCommandWaitsOnceForAnExitedHelpersOutput(t *testing.T) {
+	for name, redirect := range map[string]string{
+		"stdout held":            "2>/dev/null",
+		"stdout and stderr held": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, fifo := lingeringHelper(t, redirect, "")
+			p, err := NewCommand(path, WithLine(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake := clock.NewFake(t)
+			p.sys.clock = fake
+			p.sys.waitDelay = time.Hour
+
+			_, err = runLingering(t, p, fifo)
+			if !errors.Is(err, ErrHelperOutput) || !strings.Contains(err.Error(), "still held open") {
+				t.Fatalf("Passphrase() = %v, want ErrHelperOutput naming the held pipe", err)
+			}
+			if waited := fake.Now().Sub(clock.NewFake(t).Now()); waited != time.Hour {
+				t.Errorf("waited %v after the helper exited, want one waitDelay of %v", waited, time.Hour)
+			}
+		})
+	}
+}
+
+// TestCommandReportsAFailedHelperWhoseChildHoldsItsOutput: a helper that
+// failed is reported as failed, with its exit code and the stderr read so
+// far, whatever its child holds.
+func TestCommandReportsAFailedHelperWhoseChildHoldsItsOutput(t *testing.T) {
+	// More stderr than a pipe holds (64 KiB): by the time the helper exits,
+	// the start of it has certainly been read.
+	const fail = "echo the-reason >&2; head -c 262144 /dev/zero >&2; exit 3"
+	for name, redirect := range map[string]string{
+		"stdout held":            "2>/dev/null",
+		"stderr held":            ">/dev/null",
+		"stdout and stderr held": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, fifo := lingeringHelper(t, redirect, fail)
+			p, err := NewCommand(path, WithLine(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.sys.clock = clock.NewFake(t)
+			p.sys.waitDelay = time.Hour
+
+			_, err = runLingering(t, p, fifo)
+			var he *HelperError
+			if !errors.As(err, &he) || !errors.Is(err, ErrHelperFailed) {
+				t.Fatalf("Passphrase() = %v, want a *HelperError matching ErrHelperFailed", err)
+			}
+			if he.ExitCode != 3 || !strings.HasPrefix(he.Stderr, "the-reason\n") {
+				t.Errorf("HelperError has exit code %d and stderr %.20q, want 3 and the helper's reason", he.ExitCode, he.Stderr)
+			}
+		})
+	}
+}
+
+// TestCommandKeepsTheOutputOfAHelperThatLeftItsStdinUnread: os/exec reports
+// input it could not deliver as an error of a helper that exited 0.
+func TestCommandKeepsTheOutputOfAHelperThatLeftItsStdinUnread(t *testing.T) {
+	// The shell gives a background process /dev/null for stdin, so the child
+	// holds the pipe on descriptor 3. The input is more than a pipe holds.
+	path, fifo := lingeringHelper(t, "3<&0 >/dev/null 2>&1", "")
+	script := strings.Replace(readFixture(t, path), "sleep 20 3<&0", "exec 3<&0\nsleep 20", 1)
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil { // #nosec G306 -- an executable test fixture under t.TempDir()
+		t.Fatal(err)
+	}
+	p, err := NewCommand(path, WithLine(1), WithStdin(make([]byte, 1<<20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := runLingering(t, p, fifo)
+	if err != nil || got != "the-credential" {
+		t.Fatalf("Passphrase() = %q, %v, want the credential", got, err)
 	}
 }
 

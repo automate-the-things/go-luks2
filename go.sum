@@ -8,8 +8,8 @@ github.com/google/licensecheck v0.3.1 h1:QoxgoDkaeC4nFrtGN1jV7IPmDCHFNIVh54e5hSt
 github.com/google/licensecheck v0.3.1/go.mod h1:ORkR35t/JjW+emNKtfJDII0zlciG9JgbT7SmsohlHmY=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/jeremyhahn/go-enclave v0.13.28-alpha h1:Xvzb7pW/sDseSBFkb5Ud3Bna95n0JiCXoJk+IW4GObo=
-github.com/jeremyhahn/go-enclave v0.13.28-alpha/go.mod h1:FZ5Sm8jlmk2t7Nox147G+6mP3qcYjgxNEATZROy9vPQ=
+github.com/jeremyhahn/go-enclave v0.13.87-alpha h1:DyEVrYIe7zwE+SlJE1MW1Ix5qvUgh2AvJMR6wyPSCpY=
+github.com/jeremyhahn/go-enclave v0.13.87-alpha/go.mod h1:FZ5Sm8jlmk2t7Nox147G+6mP3qcYjgxNEATZROy9vPQ=
 github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51 h1:Z9n2FFNUXsshfwJMBgNA0RU6/i7WVaAegv3PtuIHPMs=
 github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51/go.mod h1:CzGEWj7cYgsdH8dAjBGEr58BoE7ScuLd+fwFZ44+/x8=
 github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 h1:Jamvg5psRIccs7FGNTlIRMkT8wgtp5eCXdBlqhYGL6U=

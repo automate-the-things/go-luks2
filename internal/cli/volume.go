@@ -92,6 +92,10 @@ func runClose(ctx context.Context, e *env, args []string) error {
 		return &UsageError{Command: "close", Detail: "want <name>"}
 	}
 	name := args[0]
+	// No mapping name is lost here: dmcrypt.ValidateName refuses a leading dash.
+	if err := refuseOption("close", name); err != nil {
+		return err
+	}
 
 	// Mount state is checked by the mapping's device, trusted only once Lookup confirms the mapping exists.
 	m, err := e.host.activator.lookup(ctx, name)
@@ -122,7 +126,8 @@ func isluksCommand() *command {
 		name:     "isluks",
 		synopsis: "Exit 0 if the device holds a LUKS container",
 		usage: "Usage: luks2 isluks [--luks2] [-v|--verbose] <device>\n\n" +
-			"Exit 0 if the device holds a LUKS header, 1 if it does not.\n" +
+			"Exit 0 if the device holds a LUKS header, 1 if it does not or if the\n" +
+			"device cannot be read. A LUKS2 header with no valid copy counts as a no.\n" +
 			"--luks2 narrows the question to LUKS2 specifically.\n" +
 			"-v, --verbose prints the reason for a no on stderr.\n",
 		run: runIsLUKS,
@@ -198,7 +203,7 @@ func runInfo(ctx context.Context, e *env, args []string) error {
 		_, _ = fmt.Fprint(e.stdout, infoUsage)
 		return &UsageError{Command: "info", Detail: "want <device>"}
 	}
-	device, err := absPath("info", args[0])
+	device, err := deviceArg("info", args)
 	if err != nil {
 		return err
 	}

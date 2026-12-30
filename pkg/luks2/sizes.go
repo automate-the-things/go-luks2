@@ -23,8 +23,3 @@ func alignTo(value, alignment int64) int64 {
 	}
 	return ((value / alignment) + 1) * alignment
 }
-
-// isPowerOf2 checks if a number is a power of 2
-func isPowerOf2(n int) bool {
-	return header.IsPowerOf2(n)
-}

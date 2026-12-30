@@ -5,14 +5,22 @@
 // Package dmcrypt is activation: the kernel keyring plus device-mapper
 // (root). It is the only way to keep pkg/luks2 rootless and exec-free.
 //
-// Activate calls (*luks2.Volume).Target, which re-reads the header under
-// the volume's own shared lock, re-verifies the key against it -- a key the
+// Activate reads the volume's target and installs its table under the
+// volume's shared lock, so a rotation, which holds that lock exclusively,
+// never misses the new mapping.
+// Reading the target re-reads the header, re-verifies the key against it -- a key the
 // re-read header does not verify is refused with luks2.ErrWrongKey -- and
 // re-derives the dm-crypt table parameters; it then maps the pinned descriptor's major:minor, never a
 // path. The mapping is a transaction from the moment its create ioctl
 // succeeds: every failure after that point rolls the target back, under a
 // cancellation-proof context and its own clock budget, so a canceled
-// caller never leaves a plaintext device behind.
+// caller does not leave a plaintext device behind. A rollback that cannot
+// confirm the removal is reported as ErrStillLive.
+//
+// Importing this package also registers the step (*luks2.Volume).Format needs
+// for an authenticated segment (luks2.FormatParams.Integrity): it writes the
+// dm-integrity superblock and zeroes the data area, and needs root. Without
+// the import that format is refused with luks2.ErrUnsupported.
 package dmcrypt
 
 import (
@@ -36,24 +44,57 @@ import (
 // (129) less its terminating NUL.
 const dmUUIDMaxLength = 128
 
-// mappingUUID is cryptsetup's dm UUID for mapping name of headerUUID, cut to what the kernel stores.
-func mappingUUID(headerUUID, name string) string {
-	uuid := "CRYPT-LUKS2-" + strings.ReplaceAll(headerUUID, "-", "") + "-" + name
+// mappingUUIDPrefix starts the dm UUID of every LUKS2 crypt mapping, as
+// cryptsetup writes it.
+const mappingUUIDPrefix = "CRYPT-LUKS2-"
+
+// dmUUID is <prefix><header uuid without dashes>-<name>, cut to what the
+// kernel stores.
+func dmUUID(prefix, headerUUID, name string) string {
+	uuid := prefix + strings.ReplaceAll(headerUUID, "-", "") + "-" + name
 	if len(uuid) > dmUUIDMaxLength {
 		uuid = uuid[:dmUUIDMaxLength]
 	}
 	return uuid
 }
 
-// safeInt64ToUint64 converts int64 to uint64, returning an error on overflow.
-func safeInt64ToUint64(v int64) (uint64, error) {
-	if v < 0 {
-		return 0, ErrIntegerOverflow
-	}
-	return uint64(v), nil
+// mappingUUID is cryptsetup's dm UUID for mapping name of headerUUID, cut to what the kernel stores.
+func mappingUUID(headerUUID, name string) string {
+	return dmUUID(mappingUUIDPrefix, headerUUID, name)
 }
 
-// Activate maps v's data segment as name with key, passing the key to dm-crypt as a kernel-keyring reference.
+// Activate maps v's data segment as name with key, passing the key to dm-crypt
+// as a kernel-keyring reference. It needs root, and v must be on a block
+// device: attach an image file to a loop device first.
+//
+// A segment with integrity is mapped as two devices, name over <name>_dif, so
+// its name can have at most MaxNameLength-4 bytes.
+//
+// v and key stay the caller's to close and destroy, on success and on failure.
+// The mapping needs neither once Activate has returned. It lives until
+// Deactivate or a reboot.
+//
+// Activate holds the volume's shared lock from reading the target until it
+// returns, so also while it waits for udev to make the /dev node. A call that
+// needs the lock exclusively waits until then.
+//
+// Errors to handle, with errors.Is:
+//
+//   - ErrInvalidName, or luks2.ErrInvalidArgument for a nil v or key;
+//   - ErrActive: the name is in use. The mapping that holds it is untouched;
+//   - luks2.ErrWrongKey: the header as it is now does not verify key;
+//   - ErrPermissionDenied: the process may not use device-mapper;
+//   - ErrKeyringUnavailable: the keyring cannot hold the key. errors.As
+//     finds a *KeyringError, and there is no fallback that puts the key in the table;
+//   - ErrKeyringEntryExists and ErrKeyringKeyNotReleased: a keyring entry was
+//     there before, or could not be removed after;
+//   - ErrDeviceChanged and ErrNodeUnverified: the target or its /dev node is
+//     not the one this call created;
+//   - ErrStillLive: the call failed and a mapping it created may still exist.
+//     The message names the command or the call that checks for it or closes it.
+//
+// Errors from reading the header pass through from pkg/luks2. After the target
+// is created, a failure can be a join of the cause and the rollback's error.
 func Activate(ctx context.Context, v *luks2.Volume, key *luks2.Key, name string) (*Mapping, error) {
 	const op = "Activate"
 	if err := ctxErr(ctx); err != nil {
@@ -79,23 +120,37 @@ func Activate(ctx context.Context, v *luks2.Volume, key *luks2.Key, name string)
 		return nil, errs.At(pkgName, op, "", &errs.Error{Kind: dmKind(err, errs.ErrIO), Detail: "inspect the device-mapper target of " + name, Err: err})
 	}
 
-	header, err := v.Header(ctx)
+	// The target is read and the table installed under the volume's shared
+	// device lock, which an online rotation holds exclusively: a rotation
+	// either sees this mapping as a second holder and refuses, or has ended
+	// before the target is read.
+	var m *Mapping
+	var installErr error
+	err := sys.withTarget(ctx, v, key, func(headerUUID string, target *luks2.Target) error {
+		m, installErr = installTarget(ctx, v.Path(), name, headerUUID, target, key)
+		return installErr
+	})
+	if installErr != nil {
+		return nil, installErr
+	}
 	if err != nil {
 		return nil, errs.At(pkgName, op, "", err)
 	}
-	target, err := v.Target(ctx, key)
-	if err != nil {
-		return nil, errs.At(pkgName, op, "", err)
-	}
+	return m, nil
+}
 
+// installTarget maps target as name, through a dm-integrity layer when the
+// segment is authenticated.
+func installTarget(ctx context.Context, path, name, headerUUID string, target *luks2.Target, key *luks2.Key) (*Mapping, error) {
+	const op = "Activate"
 	if target.Integrity != nil {
-		sb, err := integritySuperblock(v.Path(), target)
+		sb, err := integritySuperblock(path, target)
 		if err != nil {
 			return nil, errs.At(pkgName, op, "", err)
 		}
-		return activateIntegrityTarget(ctx, name, mappingUUID(header.UUID(), name), integrityUUID(header.UUID(), name), target, sb, key)
+		return activateIntegrityTarget(ctx, name, mappingUUID(headerUUID, name), integrityUUID(headerUUID, name), target, sb, key)
 	}
-	return activateTarget(ctx, name, mappingUUID(header.UUID(), name), target, key)
+	return activateTarget(ctx, name, mappingUUID(headerUUID, name), target, key)
 }
 
 // integritySuffix names the dm-integrity device under an authenticated
@@ -106,11 +161,7 @@ const integritySuffix = "_dif"
 // a LUKS2 mapping: CRYPT-SUBDEV-<header uuid without dashes>-<name>_dif
 // (dm_prepare_uuid with type CRYPT_SUBDEV), cut like mappingUUID.
 func integrityUUID(headerUUID, name string) string {
-	uuid := "CRYPT-SUBDEV-" + strings.ReplaceAll(headerUUID, "-", "") + "-" + name + integritySuffix
-	if len(uuid) > dmUUIDMaxLength {
-		uuid = uuid[:dmUUIDMaxLength]
-	}
-	return uuid
+	return dmUUID("CRYPT-SUBDEV-", headerUUID, name+integritySuffix)
 }
 
 // integritySuperblock reads and checks the dm-integrity superblock at the
@@ -262,15 +313,14 @@ func activateTable(ctx context.Context, name, uuid, backend string, target *luks
 		}
 		created = true
 
-		// Checked conversion, so a hand-built Target cannot carry a negative sector size.
-		sectorSize, sizeErr := safeInt64ToUint64(int64(target.SectorSize))
-		if sizeErr != nil {
-			return &errs.Error{Kind: errs.KindOf(sizeErr, errs.ErrInvalidArgument), Detail: "invalid segment sector size", Err: sizeErr}
+		// Checked before the conversion, so a hand-built Target cannot carry a negative sector size.
+		if target.SectorSize < 0 {
+			return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "invalid segment sector size", Err: ErrIntegerOverflow}
 		}
-
-		if sectorSize == 0 {
+		if target.SectorSize == 0 {
 			return &errs.Error{Kind: errs.ErrInvalidArgument, Detail: "invalid segment sector size 0"}
 		}
+		sectorSize := uint64(target.SectorSize)
 
 		var loadErr, releaseErr error
 		borrowErr := volkey.Borrow("Activate", key, func(b []byte) error {
@@ -385,10 +435,22 @@ func rollback(ctx context.Context, name, uuid string, devNo uint64) error {
 	return nil
 }
 
-// Deactivate closes a device-mapper mapping.
+// Deactivate removes the device-mapper target name and, for a segment with
+// integrity, the <name>_dif device under it. It needs root. It does not check
+// that name is a dm-crypt target: any device-mapper target of that name is
+// removed.
+//
+// A name with no target is ErrNotActive, so a second call is not a success. A
+// target something holds open is retried for 3 seconds, then left in place
+// with ErrBusy; if ctx ends during that wait, the error matches ctx's. If the
+// target is removed or replaced by someone else during the wait, Deactivate
+// returns nil and leaves the replacement and <name>_dif alone. ErrStillLive
+// means that name is gone and <name>_dif is not: remove that one with the
+// dmsetup command in the message, because a second Deactivate(name) returns
+// ErrNotActive.
 //
 // There is deliberately nothing keyring-related here: the entry holding
-// the volume key is released as soon as the activation ioctl returns, not
+// the volume key is released as soon as the target has been resumed, not
 // kept for the mapping's lifetime, so by the time anything can be closed
 // there is nothing left to release.
 func Deactivate(ctx context.Context, name string) error {
@@ -467,7 +529,7 @@ func Deactivate(ctx context.Context, name string) error {
 // device of the crypt mapping whose UUID was cryptUUID; a device of that
 // name with another UUID is not ours and stays.
 func removeIntegrityLayer(ctx context.Context, name, cryptUUID string) error {
-	rest, ok := strings.CutPrefix(cryptUUID, "CRYPT-LUKS2-")
+	rest, ok := strings.CutPrefix(cryptUUID, mappingUUIDPrefix)
 	if !ok {
 		return nil
 	}

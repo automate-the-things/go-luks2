@@ -108,8 +108,9 @@ echo '56D3DF-C65CED-...' | sudo luks2 recovery verify /dev/sdb1
 
 `--recovery-file` takes the first line that is not blank or a `#` comment.
 Without it, the key is read from the terminal or the first line of a pipe.
-Surrounding whitespace is stripped; nothing else is changed. Exit 0 if the key
-opens the volume. A key that does not open it exits 2 (`ErrWrongKey`, the
+Surrounding whitespace is stripped; nothing else is changed. A line of only
+whitespace typed or piped is an invalid recovery key (`ErrInvalidCredential`,
+exit 2). Exit 0 if the key opens the volume. A key that does not open it exits 2 (`ErrWrongKey`, the
 same status as a wrong passphrase) after `That recovery key does NOT open
 <device>` on stderr; any other failure exits with its own
 [status](../volumes/cli.md#exit-status).

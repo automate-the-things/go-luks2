@@ -1,6 +1,6 @@
 # SBOM and license check — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-26 against bbacdcba
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 71a0509f
 > Conflicts with this document are defects. Fix them here first.
 
 This document covers the license check and the SBOM writer. Releases do not
@@ -18,6 +18,7 @@ attach SBOMs yet: `make sbom` exists, and no release workflow runs it.
 | CycloneDX document, serial number, package URLs | `test/tools/sbomgen/cyclonedx.go` |
 | Reasons no SBOM is written | `test/tools/sbomgen/errors.go` |
 | Targets `licence-check`, `lint-gates`, `sbom` | `Makefile` |
+| Tests | `test/tools/licencecheck/main_test.go`, `test/tools/sbomgen/main_test.go`, `test/makefile/sbom_test.go` |
 
 ## When the license check runs
 
@@ -47,15 +48,18 @@ names: the short Apache-2.0 notice is Apache-2.0.
 
 ## What fails
 
-Each failure names the module, its version and the license id, or `none` when
-no license was recognized.
+A module's failure names the module, its version and the license id, or `none`
+when no license was recognized. `ErrAllowlistSyntax` and `ErrStaleException`
+name the allowlist's file and line instead. A syntax error stops the check
+before it reads any module; every other failure in the table is collected, and
+one run prints them all.
 
 | Error | Cause |
 |---|---|
 | `ErrLicenceNotAllowed` | A license found is not on the list and no exception admits it. A file with two licenses needs both allowed. |
 | `ErrNoLicenceFile` | The module root holds no license file. |
 | `ErrLowCoverage` | Less than 75% (`minCoverage`) of a license file's words are recognized. |
-| `ErrSourceMissing` | The source is not in the module cache and `go mod download` cannot fetch it. |
+| `ErrSourceMissing` | The source is not in the module cache and `go mod download` cannot fetch it, or it cannot be read. |
 | `ErrAllowlistSyntax` | An allowlist line cannot be read, or an exception lacks a field. |
 | `ErrStaleException` | An exception matches no checked module and license. |
 
@@ -107,6 +111,9 @@ The target writes `<binary>.cdx.json` for each binary and
   that recorded none (`-buildvcs=false`) gets the tag.
 - A module replaced by another module is listed as the replacement. One
   replaced by a directory is listed without a version.
+- A package URL is `pkg:golang/<module path>@<version>`, the path in lower case
+  and each part percent-encoded. The standard library's has the Go version
+  without its `go` prefix. A binary, as the subject, has no package URL.
 - Neither source says which dependency needs which. A component without a
   `dependencies` entry has unknown dependencies, as CycloneDX defines it.
 - The output has no timestamp, and the serial number is a UUID derived from
@@ -116,7 +123,8 @@ The target writes `<binary>.cdx.json` for each binary and
 The target never changes `go.mod` or `go.sum`: every go command it runs has
 `-mod=readonly`, which overrides a `-mod=mod` in `GOFLAGS`.
 
-A failure writes no file for that artifact and stops the target.
+A failure stops the target; files already written for earlier artifacts stay.
+Each failure below writes no file for its artifact.
 
 | Error | Cause |
 |---|---|

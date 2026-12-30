@@ -424,6 +424,19 @@ func TestVolumeAddKeyslotOnAReadOnlyVolumeFails(t *testing.T) {
 	}
 }
 
+func TestVolumeAddKeyslotNamesAnUnverifiedKeyslotItCannotRemove(t *testing.T) {
+	defer parallel(t)()
+	path := formattedVolumeImage(t, "addkeyslot-unverified.img", "", "")
+	v := txnVolume(t, path)
+	key := txnKey(t, v)
+	boom := orphanNextKeyslot(t, v, path)
+
+	newPass := newPassphraseEnclave(t, "a credential that is stranded")
+	defer func() { _ = newPass.Destroy() }()
+	_, err := v.AddKeyslot(context.Background(), key, newPass, cheapKeyslotParams())
+	assertUnverifiedOrphan(t, err, boom, path)
+}
+
 func TestVolumeChangeKeyslotRotatesThePassphrase(t *testing.T) {
 	defer parallel(t)()
 	path := formattedVolumeImage(t, "changekeyslot.img", "", "")

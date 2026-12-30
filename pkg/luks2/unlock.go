@@ -44,7 +44,7 @@ func validateVolumeKey(volumeKey enclave.ByteAccess) error {
 	return nil
 }
 
-// blockDeviceOf returns the device number of the block device f is open on and refuses anything else; a seam for unit tests.
+// statBlockDeviceOf returns the device number of the block device f is open on and refuses anything else; it is the default of the volumeSys.blockDeviceOf seam.
 func statBlockDeviceOf(f *os.File) (uint64, error) {
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
@@ -116,8 +116,7 @@ func segmentTargetIntegrity(segment *header.Segment, keyBytes int, mode fips.Mod
 	}
 	p, err := integrity.FromSegment(segment, keyBytes, mode)
 	if err != nil {
-		return nil, &errs.Error{Kind: errs.KindOf(err, ErrUnsupported),
-			Detail: "map the authenticated segment", Err: err}
+		return nil, &errs.Error{Kind: errs.KindOf(err, ErrUnsupported), Detail: "map the authenticated segment", Err: err}
 	}
 	if p.VolumeKeyBytes() != keyBytes {
 		return nil, &errs.Error{Kind: ErrUnsupported, Detail: fmt.Sprintf(
@@ -127,18 +126,9 @@ func segmentTargetIntegrity(segment *header.Segment, keyBytes int, mode fips.Mod
 	return &TargetIntegrity{TagBytes: p.TagBytes(), Cipher: p.DMCryptCipher(), Arg: p.DMCryptIntegrityArg()}, nil
 }
 
-// unlockKeyslot unlocks keyslotID with the passphrase and returns the master key in protected memory; every intermediate secret is destroyed on every path.
-func unlockKeyslot(ctx context.Context, device string, keyslotID string, passphrase []byte, keyslot *header.Keyslot, digests map[string]*header.Digest, segments map[string]*header.Segment, sys volumeSys) (enclave.ByteAccess, error) {
-	f, err := openDevice("read the keyslot area", device, os.O_RDONLY, sys)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-
-	return unlockKeyslotFrom(ctx, f, keyslotID, passphrase, keyslot, digests, segments, sys)
-}
-
-// unlockKeyslotFrom is unlockKeyslot reading the keyslot area through dev, a
+// unlockKeyslotFrom unlocks keyslotID with the passphrase and returns the master
+// key in protected memory; every intermediate secret is destroyed on every path.
+// It reads the keyslot area through dev, a
 // descriptor the caller already holds -- the locked one, for a keyslot operation
 // pinned to the device it locked (A10).
 func unlockKeyslotFrom(ctx context.Context, dev io.ReaderAt, keyslotID string, passphrase []byte, keyslot *header.Keyslot, digests map[string]*header.Digest, segments map[string]*header.Segment, sys volumeSys) (enclave.ByteAccess, error) {
@@ -195,12 +185,7 @@ func recoverKeyslotKey(ctx context.Context, dev io.ReaderAt, keyslotID string, k
 	return masterKey, nil
 }
 
-// verifyMasterKey verifies a key from keyslotID against the digests naming that keyslot, trying each and skipping errors like mismatches; no naming digest is ErrInvalidHeader, and every failure looks the same.
-func verifyMasterKey(ctx context.Context, masterKey enclave.ByteAccess, keyslotID string, digests map[string]*header.Digest) error {
-	return verifyMasterKeyWithFIPS(ctx, masterKey, keyslotID, digests, fips.Probe)
-}
-
-// verifyMasterKeyWithFIPS is verifyMasterKey with an injectable FIPS policy, so a refused digest KDF is classified as a FIPS refusal.
+// verifyMasterKeyWithFIPS verifies a key from keyslotID against the digests naming that keyslot, trying each and skipping errors like mismatches; no naming digest is ErrInvalidHeader, and every failure looks the same. A digest whose KDF the FIPS policy refuses is skipped as unusable.
 func verifyMasterKeyWithFIPS(ctx context.Context, masterKey enclave.ByteAccess, keyslotID string, digests map[string]*header.Digest, fipsMode func() fips.Mode) error {
 	return verifyKeyAgainstDigests(ctx, masterKey, digests,
 		func(digest *header.Digest) bool { return digestCovers(digest, keyslotID) },

@@ -49,7 +49,7 @@ and the token JSON written match their goldens. The unit test
 `TestEveryPkgExportIsNamedInAFeatureDoc` fails when an exported identifier of
 any package under `pkg/` is named in no feature folder (a folder holding an
 `api.md`) and is not listed in `test/tools/apidump/doc-exceptions.tsv`. Neither checks prose
-against behaviour; that is what each file's `Last verified:` stamp records.
+against behavior; that is what each file's `Last verified:` stamp records.
 The surfaces and the gate are described in
 [public-surface-stability](public-surface-stability/architecture.md).
 
@@ -83,7 +83,7 @@ How tags are made:
   below it, so the candidate and the stable version sort above every alpha made
   before them, and Go never picks an older alpha over them. Before the first
   `v1.1.0-rc.N` is tagged, the alpha workflow is changed to leave those tags
-  out when it takes the highest tag (handbook issue 386).
+  out when it takes the highest tag.
 - A release cut by hand uses `make release-alpha`, `make release-candidate`
   (`VERSION=vX.Y.Z-rc.N`) or `make release` (`VERSION=vX.Y.Z`); each refuses
   a tag of any other kind.
@@ -126,12 +126,16 @@ in the heading. This rule expires at the `1.1.0` release.
   cryptsetup and the reverse; breaking that is a defect, not a breaking
   change — see [cryptsetup-interop](cryptsetup-interop/architecture.md).
 
-**Deprecation.** Until the platform's version 1 release-candidate freeze
-there is no deprecation period: an API, verb or flag is removed in the
-release that announces it, with no shim or alias. From the freeze, nothing is
+**Deprecation.** Until the platform's production release of version 1, the
+release candidates included, there is no deprecation period: an API, verb or
+flag is removed in the
+release that announces it, with no shim or alias. From that release, nothing is
 removed within a major version: a removal is first announced as deprecated,
 with its deprecation period stated in the release notes, and is taken only in
 a new major version; an upgrade from the previous release is tested in CI.
+A security fix may break a public surface only when no compatible fix exists:
+the project owner approves each case, and the release notes name the break,
+the reason and what to use instead.
 The rule, the surfaces it covers and the guards that enforce it are in
 [public-surface-stability](public-surface-stability/architecture.md). The
 interop contract is in

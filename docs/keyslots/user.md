@@ -1,6 +1,6 @@
 # Keyslots — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against da60691e
 > Conflicts with this document are defects. Fix them here first.
 
 Prerequisites: an existing LUKS2 volume ([volumes/user.md](../volumes/user.md)).
@@ -44,12 +44,16 @@ correctly before trusting it for unattended unlock.
 
 ## Troubleshooting
 
+The error texts below are printed after the prefix
+`luks2: <operation> <device>: `, for example
+`luks2: Volume.Unlock /dev/sdb1: master key verification failed`.
+
 | Symptom | Likely cause | Next step |
 |---|---|---|
 | `addkey`, `changekey`, `removekey` or `killslot` fails with `master key verification failed` (exit 2) | The existing passphrase is wrong; for `changekey` and `removekey` it must be the one in the named slot | Check it with `testkey`; use `killslot` to remove a slot with another slot's passphrase |
 | `removekey`/`killslot` fails with `removal would leave no keyslot that can open the volume` | It is the last keyslot that can open the volume | Add another keyslot or recovery key first |
 | `changekey`, `removekey` or `killslot` fails with `keyslot area overlaps a keyslot that can still open the volume` | The slot's area overlaps another keyslot that still holds a key, or a data segment, or lies outside the keyslots area | Leave the slot; inspect the header with `luks2 header show` |
 | `removekey` or `killslot` fails with `the device is in use` (exit 5) | The volume is mounted, mapped or held open exclusively | Unmount and close it, then run the command again |
-| `addkey` or `changekey` fails with `no space` | All 32 keyslots are used, or the keyslots area has no room for another keyslot or for the copy `changekey` writes | Remove an unused keyslot first |
+| `addkey` or `changekey` fails with `no space` | All 32 keyslots are used, or the keyslots area has no room for another keyslot or for the copy `changekey` writes | Remove an unused keyslot, then run the command again: a new keyslot takes the first free gap that holds it. If the freed space is too small, remove another |
 | `addkey --keyslot-cipher` is refused in FIPS 140-3 mode | FIPS mode takes only AES-XTS keyslot areas at 256 or 512 bits | Use `aes-xts-plain64` with `--keyslot-key-size 256` or `512` |
 | A credential from `cryptsetup luksAddKey --unbound` cannot authorize anything | Unbound keyslots are never tried by unlock and do not count toward the last-keyslot guard | Use a bound keyslot's credential instead |

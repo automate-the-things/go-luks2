@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 
@@ -31,6 +32,20 @@ func mountCommand() *command {
 		usage:    mountUsage,
 		run:      runMount,
 	}
+}
+
+// mountpointPath makes arg absolute and resolves its symlinks, because the
+// kernel lists a mount under its resolved path. A path that does not resolve,
+// such as a mountpoint still to be created, is returned absolute only.
+func mountpointPath(command, arg string) (string, error) {
+	abs, err := absPath(command, arg)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved, nil
+	}
+	return abs, nil
 }
 
 func runMount(ctx context.Context, e *env, args []string) error {
@@ -61,7 +76,7 @@ func runMount(ctx context.Context, e *env, args []string) error {
 	}
 
 	name := positional[0]
-	target, err := absPath("mount", positional[1])
+	target, err := mountpointPath("mount", positional[1])
 	if err != nil {
 		return err
 	}
@@ -136,7 +151,11 @@ func runUnmount(ctx context.Context, e *env, args []string) error {
 		_, _ = fmt.Fprint(e.stdout, unmountUsage)
 		return &UsageError{Command: "unmount", Detail: "want <mountpoint>"}
 	}
-	target, err := absPath("unmount", args[0])
+	// A mountpoint whose name starts with a dash is given as ./-name.
+	if err := refuseOption("unmount", args[0]); err != nil {
+		return err
+	}
+	target, err := mountpointPath("unmount", args[0])
 	if err != nil {
 		return err
 	}

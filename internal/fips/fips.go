@@ -51,9 +51,10 @@ func (m Mode) RequireKDF(kdfType string) error {
 // PRF or an anti-forensic diffuser -- when m is FIPS mode.
 //
 // The refusal comes BEFORE the hash runs, and that is the point of it. Under
-// GODEBUG=fips140=only the Go module makes PBKDF2 with SHA-1 panic, and makes
-// sha1's Write return an error that hash.Hash callers discard, so an AF merge
-// would complete with wrong bytes rather than fail.
+// GODEBUG=fips140=only the Go module makes PBKDF2 with SHA-1 fail with an
+// untyped error, and makes sha1's Write return an error that hash.Hash callers
+// discard and its Sum panic, so an AF merge would crash rather than return a
+// typed error.
 func (m Mode) RequireHash(use string, h crypto.Hash) error {
 	if !bool(m) || ApprovedHash(h) {
 		return nil

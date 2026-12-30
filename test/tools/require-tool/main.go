@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command require-tool makes a Go analysis tool available at an EXACT pinned
-// version, or fails the CI job. .github/workflows/ci.yml runs it before every
-// step that lints or scans:
+// version, or fails the CI job. .github/workflows/ci.yml and release.yml run it
+// before they lint or scan:
 //
 //	go run ./test/tools/require-tool <binary> <pin> <module-path> [go-install args...]
 //
@@ -17,8 +17,8 @@
 // use host networking, and on hosts that resolve an AAAA record for
 // sum.golang.org with no default IPv6 route, Go's v6-to-v4 fallback sometimes
 // does not complete — more often on a loaded runner. Every Lint and Security
-// Scan leg was exposed. The tools are now baked into the self-hosted runner
-// image at pinned versions, so on that host this command performs no network
+// Scan leg was exposed. The tools are now baked into the toolchain image
+// ci.yml uses, at pinned versions, so there this command performs no network
 // access at all.
 //
 // Pinning alone was never enough for gosec: it takes its version string
@@ -39,9 +39,10 @@
 //   - A version that cannot be READ AT ALL fails. An unreadable self-report is
 //     not evidence of a matching version.
 //
-// The github.com fallback is deliberate and narrow: the public host runs the
-// same workflow file on GitHub-hosted runners, where no image of ours exists and
-// there is nothing to bake into. It is the only path here that touches the
+// The github.com fallback is deliberate and narrow: release.yml scans on a
+// GitHub-hosted runner outside the toolchain image, where nothing is baked in.
+// It applies only to a missing tool, and only when GITHUB_SERVER_URL is
+// https://github.com. It is the only path here that touches the
 // network, and it still has to satisfy the same assertion afterwards. gosec is
 // built there the way the devcontainer image builds it, against the pin file's
 // golang.org/x/tools and golang.org/x/net (see install).
@@ -57,7 +58,9 @@ import (
 	"strings"
 )
 
-// manifestPath is where the runner image records what it baked. A version skew
+// manifestPath is where a runner image can record what it baked. It is printed
+// when it can be read and skipped when it cannot; the images this repository
+// builds do not write it. A version skew
 // between the workflow's pin and the image's is a real inconsistency, and
 // printing the manifest means it is caught before a scan runs rather than
 // inferred afterwards from a result nobody can reproduce.

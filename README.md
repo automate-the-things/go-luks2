@@ -282,8 +282,11 @@ make help              # every target
   activated by `dmcrypt.Activate`.
 - Reencryption is a key rotation of an inactive volume only:
   `(*Volume).Reencrypt`, resumed by `(*Volume).ResumeReencrypt` or
-  `cryptsetup reencrypt --resume-only`. An open volume is not reencrypted, and
-  data-shift resilience is refused. The CLI has no reencryption command.
+  `cryptsetup reencrypt --resume-only`; if cryptsetup asks for a repair first,
+  run `cryptsetup repair <device>` and then the resume again
+  ([steps](docs/volumes/user.md#finish-an-interrupted-key-rotation)). An open
+  volume is not reencrypted, and data-shift resilience is refused. The CLI has
+  no reencryption command.
 - A container that carries a requirement this library does not implement is
   refused for activation with `ErrUnsupportedRequirement`.
 - Detached headers are read and their keyslots managed, but not activated.

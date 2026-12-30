@@ -41,7 +41,7 @@ sudo losetup -d "$(sudo losetup -n -O NAME -j /srv/data.luks)"
 
 | Failure | What is printed | Status |
 |---|---|---|
-| `--integrity` with a file path | `--integrity needs a block device; attach the file to a loop device first`. No file is created. | 1 |
+| `--integrity` with the path of a new file | `--integrity needs a block device; attach the file to a loop device first`. No file is created. | 1 |
 | The attach fails | `Failed to set up a loop device for <path>: …`, `The container was formatted but is not open. Attach a loop device by hand:` and `losetup -f --show <path>`. The formatted file is kept. | 1 |
 | Opening, unlocking or activating on the loop device fails | `Failed to open /dev/loopN: …`, then `Detached loop device /dev/loopN.` or, if that detach failed, `Failed to detach loop device /dev/loopN: …` and `Detach it with: losetup -d /dev/loopN`; last, `The container at <path> was formatted but is not open.` | The open failure's own status |
 | `mkfs` fails | `Failed to create the <filesystem> filesystem: …`. `luks-auto` is closed and then the loop device detached (not attempted if the close failed); a failed step prints `Failed to close luks-auto: …; run: luks2 close luks-auto` or `Failed to detach /dev/loopN: …; run: losetup -d /dev/loopN` | The mkfs failure's status |
@@ -55,8 +55,8 @@ as detached: the kernel releases it when the last user goes away.
 luks2 open [--key-file <path>] <device> <name>
 ```
 
-`<device>` may be a loop device. An image file is refused with `not a block
-device: <path>` (status 1); attach it first:
+`<device>` may be a loop device. An image file is refused with `identify
+the device to map <path>` (status 1); attach it first:
 
 ```bash
 dev=$(sudo losetup -f --show /srv/data.luks)   # the device attach chose

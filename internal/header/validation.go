@@ -16,8 +16,8 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
-// Structural validator following cryptsetup 2.7.0's LUKS2_hdr_validate in order; every rule runs before a write, header-wide rules on read (per-keyslot and per-token damage is refused where used).
-// Stricter than cryptsetup: json_size and keyslots_size must be decimal digits, and token keyslot references must be canonical ids.
+// Structural validator following cryptsetup 2.7.0's LUKS2_hdr_validate in order. An ordinary write runs every rule. A read, a restore of the primary header and a reencryption write run the header-wide rules only; per-keyslot and per-token damage is refused where used.
+// Stricter than cryptsetup: json_size and keyslots_size must be decimal digits, keyslot ids and token keyslot references must be canonical ids, and a header holds at most MaxKeyslots keyslots and as many digests.
 
 // headerStructureError reports a header that breaks a LUKS2 structural rule.
 // It is ErrInvalidHeader, so every caller that already classifies a malformed
@@ -40,8 +40,10 @@ func ValidateHeaderWideStructure(hdrSize int, metadata *Metadata) error {
 	return runStructureChecks(hdrSize, metadata, false)
 }
 
-// structureChecks is LUKS2_hdr_validate's list, in its order. perEntry marks
-// the rules about one keyslot or one token.
+// structureChecks is LUKS2_hdr_validate's list, in its order, with two checks
+// of this package's own: validateObjectCounts first and
+// validateReencryptDigestsStructure last. perEntry marks the rules about
+// keyslots and tokens, which the read path skips.
 var structureChecks = []struct {
 	check    func(*Metadata) error
 	perEntry bool
@@ -474,7 +476,8 @@ func validateKeyslotsStructure(metadata *Metadata) error {
 		if !numbered(id) {
 			return headerStructureError("keyslot id %q is not a number", id)
 		}
-		// A non-canonical keyslot id refuses the header; ids 32 and above are read.
+		// A non-canonical keyslot id refuses an ordinary write; the read path
+		// skips this check. Ids 32 and above are accepted.
 		if n, err := strconv.ParseUint(id, 10, 64); err != nil || strconv.FormatUint(n, 10) != id {
 			return headerStructureError("keyslot id %q is not the canonical spelling of a number", id)
 		}

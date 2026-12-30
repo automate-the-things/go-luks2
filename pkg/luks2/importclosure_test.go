@@ -1,3 +1,7 @@
+// Copyright (c) 2025 Jeremy Hahn
+//
+// SPDX-License-Identifier: Apache-2.0
+
 package luks2
 
 import (

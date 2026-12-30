@@ -10,7 +10,6 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/jeremyhahn/go-luks2/internal/clock"
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
@@ -39,33 +38,13 @@ func pinnedKeyslotDevice(lock *deviceLock, path string, sys volumeSys) (*keyslot
 	return &keyslotDevice{path: path, file: file, locked: lock.locked, sys: sys}, nil
 }
 
-// keyslotLockWait is how long a keyslot operation waits for the device locks; a variable for tests.
-var keyslotLockWait = DefaultLockWait
-
-// lockKeyslotDevice validates the path, opens and locks it once, and returns the
-// lock together with the device pinned to the locked descriptor. The caller
-// releases the lock.
-func lockKeyslotDevice(ctx context.Context, device string, sys volumeSys) (*deviceLock, *keyslotDevice, error) {
-	lock, err := acquireFileLock(ctx, device, keyslotLockWait, clock.System{}, sys)
-	if err != nil {
-		return nil, nil, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "failed to acquire lock", Err: err}
-	}
-	dev, err := pinnedKeyslotDevice(lock, device, sys)
-	if err != nil {
-		_ = lock.Release()
-		return nil, nil, err
-	}
-	return lock, dev, nil
-}
-
 // requireLockableDevice checks the descriptor is a regular file or block device.
 func requireLockableDevice(f *os.File, path string) error {
 	info, err := f.Stat()
 	if err != nil {
 		return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "stat the locked descriptor " + path, Err: err}
 	}
-	mode := info.Mode()
-	if !mode.IsRegular() && mode&os.ModeDevice == 0 {
+	if !isFileOrDevice(info.Mode()) {
 		return &errs.Error{Kind: ErrInvalidArgument, Detail: path + " is neither a regular file nor a block device"}
 	}
 	return nil
@@ -89,7 +68,39 @@ func (d *keyslotDevice) readHeader() (*header.BinaryHeader, *header.Metadata, er
 		return nil, nil, err
 	}
 	if cur.Stale && !d.leveled {
-		if err := repairHeaderCopies(d, cur); err != nil {
+		if headerInReencryption(cur.Metadata) {
+			// Not repaired here: the reencryption state is not verified yet,
+			// and this caller may refuse the volume. Only the runner, once
+			// reencryptDigestVerify has passed, repairs the other copy
+			// (repairVerifiedReencryptHeader).
+			return cur.Header, cur.Metadata, nil
+		}
+		if err := repairHeaderCopies(d, cur, false); err != nil {
+			return nil, nil, err
+		}
+	}
+	d.leveled = true
+	return cur.Header, cur.Metadata, nil
+}
+
+// headerInReencryption reports whether m carries a reencryption state, or a
+// reencrypt keyslot whose state does not parse.
+func headerInReencryption(m *header.Metadata) bool {
+	_, in, err := m.ReencryptState()
+	return in || err != nil
+}
+
+// repairVerifiedReencryptHeader is readHeader for the reencryption runner
+// after it has verified the recorded state: it repairs a stale copy with the
+// encoder that carries the run's own requirement, and returns the current
+// header as the repair leaves it.
+func (d *keyslotDevice) repairVerifiedReencryptHeader() (*header.BinaryHeader, *header.Metadata, error) {
+	cur, err := readCurrentHeader(d.reader())
+	if err != nil {
+		return nil, nil, err
+	}
+	if cur.Stale && !d.leveled {
+		if err := repairHeaderCopies(d, cur, true); err != nil {
 			return nil, nil, err
 		}
 	}

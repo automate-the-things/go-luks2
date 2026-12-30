@@ -9,10 +9,30 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
+
+// requireKindOnce checks that err is an *Error of the given kind whose text
+// says the kind once, both bare and with the operation and path of a Volume
+// method in front.
+func requireKindOnce(t *testing.T, err, kind error) {
+	t.Helper()
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != kind {
+		t.Fatalf("%v is not an *Error of kind %v", err, kind)
+	}
+	text := strings.TrimPrefix(kind.Error(), "luks2: ")
+	if n := strings.Count(err.Error(), text); n != 1 {
+		t.Errorf("%q says its kind %d times, want once", err, n)
+	}
+	msg := errAt("Volume.Unlock", "/dev/x", err).Error()
+	if n := strings.Count(msg, text); n != 1 {
+		t.Errorf("%q says its kind %d times, want once", msg, n)
+	}
+}
 
 // requireClassified fails unless err is an *errs.Error with a Kind and the Op
 // and Path the exported entry point stamps.
@@ -103,6 +123,41 @@ func requireKindAndOp(t *testing.T, what string, err error, kind error, op, want
 	if errors.As(err, &e) && e.Op != op {
 		t.Errorf("%s: Op = %q, want %q: %v", what, e.Op, op, err)
 	}
+}
+
+// TestVolumeMethodErrorsNameTheKindOnce drives every method on a device that
+// holds no LUKS header, where most refusals go through a wrapper that carries
+// the kind of its cause.
+func TestVolumeMethodErrorsNameTheKindOnce(t *testing.T) {
+	v, err := Open(context.Background(), scratchDevice(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = v.Close() }()
+	calls := volumeErrorShapeCalls()
+	delete(calls, "Erase") // needs no header
+	invalidHeader := 0
+	for name, c := range calls {
+		err := c.run(v, context.Background())
+		if err == nil {
+			t.Errorf("%s: no error on a device without a header", name)
+			continue
+		}
+		t.Run(name, func(t *testing.T) { requireKindOnce(t, err, errs.KindOf(err, ErrIO)) })
+		if errors.Is(err, ErrInvalidHeader) {
+			invalidHeader++
+		}
+	}
+	if invalidHeader == 0 {
+		t.Error("no method reported the missing header")
+	}
+}
+
+// TestArgon2CostRefusalNamesTheKindOnce covers the refusal of a new keyslot's
+// Argon2 cost, which wraps a cause of the same kind.
+func TestArgon2CostRefusalNamesTheKindOnce(t *testing.T) {
+	_, err := createArgon2KDF(kdfTypeArgon2id, formatOptionsForTest{Argon2Memory: -1}, "c2FsdA==")
+	requireKindOnce(t, err, ErrInvalidArgument)
 }
 
 // TestVolumeMethodErrorsAreClassified checks every Volume method's refusal on a closed, read-only or canceled volume is one classified *errs.Error.

@@ -661,9 +661,10 @@ func ReencryptCheckpoint(m *Metadata, s *ReencryptState, offset, length, dataSiz
 }
 
 // cloneReencryptMetadata deep-copies m through its JSON form, which keeps
-// every unmodeled member.
+// every unmodeled member. The form is the on-disk one: json.Marshal would
+// escape <, > and & inside those members.
 func cloneReencryptMetadata(m *Metadata) (*Metadata, error) {
-	raw, err := json.Marshal(m)
+	raw, err := MarshalCanonicalJSON(m)
 	if err != nil {
 		return nil, headerStructureError("copy metadata: %v", err)
 	}
@@ -671,7 +672,7 @@ func cloneReencryptMetadata(m *Metadata) (*Metadata, error) {
 	if err := json.Unmarshal(raw, out); err != nil {
 		return nil, headerStructureError("copy metadata: %v", err)
 	}
-	out.DroppedNullEntries = m.DroppedNullEntries
+	out.DroppedNullEntries = slices.Clone(m.DroppedNullEntries)
 	return out, nil
 }
 
@@ -915,7 +916,7 @@ func jsonString(s string) json.RawMessage {
 }
 
 func cloneDigest(d *Digest) (*Digest, error) {
-	raw, err := json.Marshal(d)
+	raw, err := MarshalCanonicalJSON(d)
 	if err != nil {
 		return nil, reencryptArgError("copy digest: %v", err)
 	}
@@ -1025,6 +1026,51 @@ func reencryptKeyslotJSON(k ReencryptKeyslot, offset, size uint64) *Keyslot {
 		Area:    area,
 		unknown: unknownFields{"mode": jsonString(k.Mode), "direction": jsonString(k.Direction)},
 	}
+}
+
+// ReencryptWithResilience returns a deep copy of m whose reencrypt keyslot
+// records resilience in place of its own, with the same mode, direction,
+// area, priority and unmodeled members: cryptsetup's change of resilience on resume
+// (reencrypt_update_flag with a new reenc_keyslot_store_data). A checksum,
+// journal or none run may move to journal or none; a data shift may not.
+// The verification digest, which covers the keyslot, is the caller's to
+// recompute; m is never changed.
+func ReencryptWithResilience(m *Metadata, s *ReencryptState, resilience string) (*Metadata, error) {
+	if m == nil || s == nil {
+		return nil, headerStructureError("a resilience change needs metadata and state")
+	}
+	switch resilience {
+	case ReencryptResilienceJournal, ReencryptResilienceNone:
+	default:
+		return nil, headerStructureError("a reencryption can move to journal or none resilience, not %q", resilience)
+	}
+	switch s.Keyslot.Resilience {
+	case ReencryptResilienceChecksum, ReencryptResilienceJournal, ReencryptResilienceNone:
+	default:
+		return nil, headerStructureError("a %s reencryption cannot change its resilience", s.Keyslot.Resilience)
+	}
+	old := m.Keyslots[s.KeyslotID]
+	if old == nil || old.Area == nil {
+		return nil, headerStructureError("reencrypt keyslot %s has no area", s.KeyslotID)
+	}
+	if _, err := strconv.ParseUint(old.Area.Offset, 10, 64); err != nil {
+		return nil, headerStructureError("reencrypt keyslot area offset %q", old.Area.Offset)
+	}
+	if _, err := strconv.ParseUint(old.Area.Size, 10, 64); err != nil {
+		return nil, headerStructureError("reencrypt keyslot area size %q", old.Area.Size)
+	}
+	out, err := cloneReencryptMetadata(m)
+	if err != nil {
+		return nil, err
+	}
+	// The copy is changed in place, so a member this package does not model
+	// stays on the keyslot and on its area; only the fields of the checksum
+	// mode go.
+	area := out.Keyslots[s.KeyslotID].Area
+	area.Type = resilience
+	delete(area.unknown, "hash")
+	delete(area.unknown, "sector_size")
+	return out, nil
 }
 
 // reencryptAllocateArea mirrors LUKS2_keyslot_reencrypt_allocate: a plain
@@ -1235,7 +1281,7 @@ func addSegmentFlag(seg *Segment, flag string) error {
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(append(flags, flag))
+	raw, err := MarshalCanonicalJSON(append(flags, flag))
 	if err != nil {
 		return headerStructureError("segment flags: %v", err)
 	}
@@ -1539,7 +1585,7 @@ func removeSegmentFlag(seg *Segment, flag string) {
 		delete(seg.unknown, "flags")
 		return
 	}
-	raw, err := json.Marshal(flags)
+	raw, err := MarshalCanonicalJSON(flags)
 	if err == nil {
 		seg.unknown["flags"] = raw
 	}

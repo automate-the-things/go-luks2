@@ -146,28 +146,3 @@ func PBKDF2FloorFor(hashAlgo string, policy CostPolicy) int {
 	}
 	return int(math.Ceil(PBKDF2IterationFloor(hashAlgo, PBKDF2ReferenceTargetMs)))
 }
-
-// ForcedPBKDF2Iterations checks an explicit, caller-given iteration count
-// against the floor PBKDF2FloorFor reports and the MaxKDFIterations ceiling
-// ValidateCost applies when the header is read back.
-func ForcedPBKDF2Iterations(hashAlgo string, iterations int, policy CostPolicy) (int, error) {
-	minimum := PBKDF2FloorFor(hashAlgo, policy)
-
-	if iterations < minimum {
-		return 0, &errs.Error{
-			Kind: errs.ErrInvalidArgument,
-			Detail: fmt.Sprintf("hash %s, requested %d iterations, permitted range %d..%d (below the minimum this package will write)",
-				hashAlgo, iterations, minimum, MaxKDFIterations),
-		}
-	}
-
-	if iterations > MaxKDFIterations {
-		return 0, &errs.Error{
-			Kind: errs.ErrInvalidArgument,
-			Detail: fmt.Sprintf("hash %s, requested %d iterations, permitted range %d..%d (above the maximum this package will write)",
-				hashAlgo, iterations, minimum, MaxKDFIterations),
-		}
-	}
-
-	return iterations, nil
-}

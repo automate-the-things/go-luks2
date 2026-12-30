@@ -217,22 +217,79 @@ func TestRunCreateFileVolumeUnsupportedFilesystem(t *testing.T) {
 }
 
 func TestRunCreateFileVolumeLoopAttachFailure(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "vol.luks")
+	path := filepath.Join(t.TempDir(), "my vol.luks")
 	e, _, _, _, stderr := newTestEnv(bytes.NewBufferString(testPassphrase + "\n"))
 	lp := e.host.looper.(*fakeLooper)
 	lp.attachErr = errAttachFailed
 
 	args := append(append([]string{}, fastKDFArgs...), path, "24M")
-	if err := runCreate(context.Background(), e, args); err == nil {
-		t.Fatal("runCreate: want an error when the loop device cannot be attached")
+	if err := runCreate(context.Background(), e, args); !errors.Is(err, errAttachFailed) {
+		t.Fatalf("runCreate = %v, want the attach error", err)
 	}
-	if !strings.Contains(stderr.String(), "loop device") {
-		t.Errorf("stderr = %q, want it to mention the loop device", stderr.String())
+	want := "Failed to set up a loop device for " + path + ": " + errAttachFailed.Error() + "\n" +
+		"The container at " + path + " was formatted but is not open.\n" +
+		remainingStepsText(path, "", "ext4", "mkfs.ext4 --")
+	if !strings.HasSuffix(stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to end with %q", stderr.String(), want)
 	}
 	// The formatted container is left in place for the operator to finish
 	// by hand.
 	if _, err := os.Stat(path); err != nil {
 		t.Errorf("the container file should still exist: %v", err)
+	}
+}
+
+// remainingStepsText is the advice create prints for a container it formatted
+// but did not finish. path must not hold a single quote.
+func remainingStepsText(path, openFlags, fstype, mkfs string) string {
+	return "It has no filesystem yet. To finish by hand, run as root in one shell:\n" +
+		"  1. Attach a loop device:\n" +
+		"       dev=$(losetup -f --show '" + path + "')\n" +
+		"  2. Open the volume, then make the " + fstype + " filesystem:\n" +
+		"       luks2 open " + openFlags + "\"$dev\" luks-auto &&\n" +
+		"       " + mkfs + " /dev/mapper/luks-auto\n" +
+		"If the name luks-auto is already in use, put another name in both commands of step 2.\n"
+}
+
+// TestRunCreateFileVolumeActivateFailureNamesTheRemainingSteps expects the
+// same advice once the loop device is detached again.
+func TestRunCreateFileVolumeActivateFailureNamesTheRemainingSteps(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "my vol.luks")
+	e, act, _, _, stderr := newTestEnv(bytes.NewBufferString(testPassphrase + "\n"))
+	act.activateErr = errors.New("activate failed")
+
+	args := append(append([]string{}, fastKDFArgs...), path, "24M", "vfat")
+	if err := runCreate(context.Background(), e, args); !errors.Is(err, act.activateErr) {
+		t.Fatalf("runCreate = %v, want the activation error", err)
+	}
+	want := "The container at " + path + " was formatted but is not open.\n" +
+		remainingStepsText(path, "", "vfat", "mkfs.fat -F 32 --")
+	if !strings.HasSuffix(stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to end with %q", stderr.String(), want)
+	}
+}
+
+func TestRemainingStepsReport(t *testing.T) {
+	for name, c := range map[string]struct {
+		key       keySource
+		fstype    filesystem.Type
+		label     string
+		openFlags string
+		mkfs      string
+	}{
+		"ext4 with a label":    {fstype: filesystem.Ext4, label: "my data", mkfs: "mkfs.ext4 -L 'my data' --"},
+		"xfs with a label":     {fstype: filesystem.XFS, label: "data", mkfs: "mkfs.xfs -L 'data' --"},
+		"vfat with a label":    {fstype: filesystem.FAT32, label: "DATA", mkfs: "mkfs.fat -F 32 -n 'DATA' --"},
+		"a quote in the label": {fstype: filesystem.Ext4, label: "it's", mkfs: `mkfs.ext4 -L 'it'\''s' --`},
+		"a key file":           {key: keySource{path: "/k/my key"}, fstype: filesystem.XFS, openFlags: "--key-file '/k/my key' ", mkfs: "mkfs.xfs --"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			remainingSteps{path: "/v/my vol", key: c.key, name: "luks-auto", fstype: c.fstype, label: c.label}.report(&out)
+			if want := remainingStepsText("/v/my vol", c.openFlags, string(c.fstype), c.mkfs); out.String() != want {
+				t.Errorf("report = %q, want %q", out.String(), want)
+			}
+		})
 	}
 }
 

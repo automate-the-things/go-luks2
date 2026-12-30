@@ -19,7 +19,9 @@ func (e *UsageError) Error() string {
 }
 
 // ModfileError reports a go.mod that cannot be read or parsed. A go.mod the
-// check cannot read is not evidence that nothing in it is behind.
+// check cannot read is not evidence that nothing in it is behind. It carries
+// the cause as text only, so errors.Is does not match the read error. Line is 0
+// when the problem is not on one line.
 type ModfileError struct {
 	Path string
 	Line int
@@ -33,7 +35,8 @@ func (e *ModfileError) Error() string {
 	return fmt.Sprintf("%s: %s", e.Path, e.Msg)
 }
 
-// QueryError reports a module whose latest version could not be resolved.
+// QueryError reports a module whose latest version, or the release time of its
+// newest tag, could not be resolved.
 // The check fails closed: an unanswered query is not evidence of currency.
 type QueryError struct {
 	Module string
@@ -65,7 +68,8 @@ func (e *VersionError) Error() string {
 }
 
 // BehindError reports modules that are behind their latest release with no
-// reason written beside their require or replace line.
+// reason written beside their require or replace line, when that release is at
+// least 7 days old or has no known release time.
 type BehindError struct {
 	Modules []string
 }

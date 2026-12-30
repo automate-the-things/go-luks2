@@ -27,7 +27,8 @@ type CurrentHeader struct {
 // use, as cryptsetup's LUKS2_disk_hdr_read (lib/luks2/luks2_disk_metadata.c)
 // does:
 //
-//   - a copy failing magic, checksum or JSON validation is dropped;
+//   - a copy that cannot be read, or that ReadHeaderCopyFrom refuses (magic,
+//     version, size, offset, checksum or JSON), is dropped;
 //   - of two valid copies the one with the higher sequence id is used, and the
 //     primary at a tie -- sequence ids are compared, content is not;
 //   - the secondary is read where a valid primary says it is, and only when the

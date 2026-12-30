@@ -1,3 +1,7 @@
+// Copyright (c) 2025 Jeremy Hahn
+//
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build !integration
 
 package luks2
@@ -12,6 +16,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -430,6 +436,8 @@ func TestReencryptResilienceCrashResume(t *testing.T) {
 		// only a crash before the data write is resumable.
 		ReencryptResilienceNone: {"write the hot zone data"},
 	}
+	// The cap is package-wide, so it is set once, outside the parallel runs.
+	rotCapZone(t, 2*512)
 	for res, list := range ops {
 		for _, zone := range []struct {
 			name string
@@ -437,7 +445,8 @@ func TestReencryptResilienceCrashResume(t *testing.T) {
 		}{{"first", 0}, {"middle", reencTestZones / 2}, {"last", reencTestZones}} {
 			for _, op := range list {
 				t.Run(res+"/"+zone.name+"/"+op, func(t *testing.T) {
-					f := rotFixture(t, 512)
+					t.Parallel()
+					f := newReencFixture(t, 512)
 					v := rotOpen(t, f.path, crashSys(op, zone.n))
 					_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Resilience: res, Keyslots: rotSlot0(t)})
 					if !errors.Is(err, errReencTestCrash) {
@@ -498,6 +507,31 @@ func TestResumeReencryptCanceled(t *testing.T) {
 	}
 }
 
+// TestResumeReencryptRefusesANonApprovedDestinationInFIPSMode resumes, in a
+// FIPS process, a rotation to aes-cbc-essiv:sha256 started outside FIPS
+// mode: the recorded destination is refused before any repair, recovery or
+// write, as a fresh rotation to it is.
+func TestResumeReencryptRefusesANonApprovedDestinationInFIPSMode(t *testing.T) {
+	f := rotFixtureCipher(t, "aes", "xts-plain64", 512)
+	sys := crashSys("write the post-zone header", 1)
+	sys.fipsMode = func() fips.Mode { return fips.Mode(false) }
+	v := rotOpen(t, f.path, sys)
+	_, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Cipher: "aes-cbc-essiv:sha256", Keyslots: rotSlot0(t)})
+	if !errors.Is(err, errReencTestCrash) {
+		t.Fatalf("Reencrypt: %v, want the injected crash", err)
+	}
+	before := readFileBytes(t, f.path)
+	fipsSys := reencTestSys()
+	fipsSys.fipsMode = func() fips.Mode { return fips.Mode(true) }
+	v2 := rotOpen(t, f.path, fipsSys)
+	if _, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{}); !errors.Is(err, ErrUnsupported) || !errors.Is(err, ErrFIPSNotApproved) {
+		t.Fatalf("ResumeReencrypt to aes-cbc-essiv:sha256 in FIPS mode: %v, want ErrUnsupported and ErrFIPSNotApproved", err)
+	}
+	if !bytes.Equal(readFileBytes(t, f.path), before) {
+		t.Fatal("a refused FIPS resume changed the volume")
+	}
+}
+
 func TestReencryptStillRefused(t *testing.T) {
 	f := rotFixture(t, 512)
 	ctx := context.Background()
@@ -552,6 +586,25 @@ func TestReencryptStillRefused(t *testing.T) {
 	}
 	if _, err := v.Reencrypt(ctx, key, ReencryptParams{Keyslots: rotSlot0(t)}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("Reencrypt of a volume mid-rotation: %v, want ErrInvalidArgument", err)
+	}
+}
+
+// TestPublicAPIOffersNoMountedRotation holds the public API to the feature
+// spec, which rotates an inactive volume only: a mapping is requested through
+// an internal package, never by an exported field or method.
+func TestPublicAPIOffersNoMountedRotation(t *testing.T) {
+	want := []string{"Cipher", "KeySize", "Resilience", "Keyslots", "Progress"}
+	var got []string
+	for _, f := range reflect.VisibleFields(reflect.TypeFor[ReencryptParams]()) {
+		if f.IsExported() {
+			got = append(got, f.Name)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ReencryptParams exports %v, want %v", got, want)
+	}
+	if _, ok := reflect.TypeFor[*Volume]().MethodByName("WithTarget"); ok {
+		t.Error("Volume exports WithTarget, which only pkg/dmcrypt needs")
 	}
 }
 

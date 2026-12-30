@@ -7,6 +7,7 @@ package header
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -112,8 +113,8 @@ type Metadata struct {
 	// structure, and that is a deliberate trade rather than an oversight.
 	// The alternatives were worse: a logger in a Layer-0 primitive
 	// imposes a logging decision on every embedding application, a variadic
-	// option on ReadHeader permanently widens the package's simplest entry
-	// point to serve a rare diagnostic, and a second sibling read invites
+	// option on the header reads permanently widens the package's simplest entry
+	// points to serve a rare diagnostic, and a second sibling read invites
 	// the two readers to drift -- which is the failure mode this package has
 	// hit repeatedly. A json:"-" field costs nothing at any call site and
 	// adds no second way to read a header.
@@ -122,13 +123,45 @@ type Metadata struct {
 	// cannot reach the disk; it is not maintained as a caller mutates the
 	// metadata; and it says nothing about what a subsequent write will
 	// contain. What it is for is the one thing a caller could not previously
-	// learn: that a ReadHeader -> mutate -> WriteHeader cycle is about to
+	// learn: that a read, mutate, write cycle is about to
 	// drop these entries from the on-disk header, which is a repair an
 	// operator should be able to find out about afterwards.
 	DroppedNullEntries []DroppedEntry `json:"-"`
+
+	// unknown holds the top-level members this package does not model, which
+	// a rewrite writes back; see unknownfields.go.
+	unknown unknownFields `json:"-"`
 }
 
-// DroppedEntry identifies one metadata entry removed by ReadHeader because the
+// UnmarshalJSON decodes the metadata object and carries any top-level member
+// this package does not model.
+func (m *Metadata) UnmarshalJSON(data []byte) error {
+	raw, err := decodeMembers(metadataObjectHeader, data, metadataKnownMembers)
+	if err != nil {
+		return err
+	}
+
+	type alias Metadata
+	if err := json.Unmarshal(data, (*alias)(m)); err != nil {
+		return metadataError(metadataJSONDecode, err)
+	}
+	m.unknown = splitKnown(raw, metadataKnownMembers)
+
+	return nil
+}
+
+// MarshalJSON encodes the metadata object together with the top-level members
+// it carried in. Value receiver, for the reason given on Segment.MarshalJSON.
+func (m Metadata) MarshalJSON() ([]byte, error) {
+	type alias Metadata
+	typed, err := MarshalCanonicalJSON(alias(m))
+	if err != nil {
+		return nil, metadataError(metadataJSONEncode, err)
+	}
+	return m.unknown.mergeInto(typed, metadataObjectHeader)
+}
+
+// DroppedEntry identifies one metadata entry removed by a header read because the
 // header spelled it as JSON null.
 //
 // Kind is what the id names -- "keyslot" or "token" -- and it is carried
@@ -466,7 +499,7 @@ type Digest struct {
 	// LOAD-BEARING, in this library and in cryptsetup, and it has two readers
 	// rather than one.
 	//
-	// The internal reader is verifyMasterKey, which consults it BEFORE any
+	// The internal reader is pkg/luks2's verifyMasterKeyWithFIPS, which consults it BEFORE any
 	// derivation and skips every digest that does not name the keyslot being
 	// opened. Trying every digest against a key recovered from ONE keyslot
 	// accepts that key on the strength of an attestation made about a
@@ -483,8 +516,8 @@ type Digest struct {
 	// a header's coverage means the same thing to this library and to
 	// cryptsetup, rather than being enforced by one and ignored by the other.
 	//
-	// AddKey appends to it, KillKeyslot and the null-normalization sweep strip
-	// from it. Those are maintenance, not consumption; the two readers above
+	// Adding a keyslot appends to it, removing one and the null-normalization
+	// sweep strip from it. Those are maintenance, not consumption; the two readers above
 	// are what the maintenance is for.
 	Keyslots []string `json:"keyslots"`
 
@@ -539,7 +572,7 @@ type Config struct {
 // that does not understand a feature to leave it alone.
 //
 // WHAT THIS PACKAGE DOES WITH IT. A mandatory requirement it does not implement
-// does NOT stop a read -- ReadHeader parses the container and exposes the
+// does NOT stop a read -- ReadHeaderCopyFrom parses the container and exposes the
 // requirement, because a flag whose purpose is to warn is useless if reading it
 // is what fails, and an operator diagnosing an interrupted reencryption needs to
 // see it. It stops every WRITE: EncodeMetadata refuses with an
@@ -592,6 +625,33 @@ func (m *Metadata) CheckRequirementsImplemented() error {
 	}
 	mandatory := m.Config.Requirements.Mandatory
 	for _, requirement := range mandatory {
+		if !implementedRequirements[requirement] {
+			return &UnsupportedRequirementError{Requirement: requirement, Mandatory: mandatory}
+		}
+	}
+	return nil
+}
+
+// CheckRequirementsImplementedInReencryption is CheckRequirementsImplemented
+// for the writer of a container in reencryption: the one online-reencrypt
+// requirement the run itself carries is exempt, and every other mandatory
+// entry must be implemented. Only an explicitly supported version
+// (OnlineReencryptRequirements) is exempt: a structurally recognizable
+// online-reencrypt-vN of a future version is not one this writer
+// understands. A stale copy declaring another requirement (inline-hw-tags,
+// an unknown flag, an unknown version) is refused, never rewritten.
+func (m *Metadata) CheckRequirementsImplementedInReencryption() error {
+	if m == nil || m.Config == nil || m.Config.Requirements == nil {
+		return nil
+	}
+	flag, in := m.onlineReencryptRequirement()
+	in = in && slices.Contains(OnlineReencryptRequirements, flag)
+	mandatory := m.Config.Requirements.Mandatory
+	for _, requirement := range mandatory {
+		if in && requirement == flag {
+			in = false // exempt once: a second copy of the flag is not the run's
+			continue
+		}
 		if !implementedRequirements[requirement] {
 			return &UnsupportedRequirementError{Requirement: requirement, Mandatory: mandatory}
 		}

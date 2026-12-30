@@ -37,7 +37,7 @@ func ReadPastCache(ctx context.Context, op, path string, off int64, n int, openF
 			return nil, statErr
 		}
 		if !memory {
-			return nil, &errs.Error{Kind: ErrUnsupported, Detail: path, Err: err}
+			return nil, &errs.Error{Kind: ErrUnsupported, Detail: unconfirmedMedium(path, "O_DIRECT is refused"), Err: err}
 		}
 		return readBufferedAt(ctx, path, off, n, openFile)
 	}

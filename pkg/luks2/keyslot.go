@@ -114,7 +114,7 @@ func keyslotInfoFromMetadata(id int, ks *header.Keyslot) (KeyslotInfo, error) {
 
 // addKeyOptionsForTest contains options for adding a new key
 type addKeyOptionsForTest struct {
-	// header.Keyslot specifies which keyslot to use (nil = auto-select)
+	// Keyslot specifies which keyslot to use (nil = auto-select)
 	Keyslot *int
 
 	// KDFType specifies the KDF type: "pbkdf2" (or an alias naming the hash,
@@ -136,7 +136,7 @@ type addKeyOptionsForTest struct {
 	// PBKDF2 parameters (for pbkdf2 KDF type)
 	PBKDFIterTime int
 
-	// InheritedArgon2Cost is WRITTEN BY AddKey and never read by it. It carries
+	// InheritedArgon2Cost is written when a keyslot is added, never read. It carries
 	// the Argon2 cost the new keyslot was given when that cost came FROM THE
 	// CONTAINER rather than from this package's defaults, and is nil otherwise.
 	//
@@ -161,8 +161,8 @@ type addKeyOptionsForTest struct {
 	// instead of whatever each machine's benchmark happened to measure.
 	//
 	// It does NOT bypass the iteration floor -- see forcedPBKDF2Iterations. A
-	// count below the minimum for the chosen hash is refused with
-	// ErrPBKDFIterationsTooLow rather than written.
+	// count below the minimum for the chosen hash is refused with a
+	// *KDFCostError, which matches ErrInvalidArgument, rather than written.
 	PBKDFIterations int
 
 	// KeyslotCipher and KeyslotKeySize (bits) are the keyslot-area cipher and
@@ -206,7 +206,7 @@ type KeyslotParams struct {
 }
 
 // toAddKeyOptions carries p's KDF choice into the shape addKeyslotWithMasterKey
-// and the ChangeKey core already consume. It does not set header.Keyslot or
+// and changeKeyslotCore consume. It does not set Keyslot or
 // InheritedArgon2Cost: AddKeyslot and ChangeKeyslot fill those in themselves.
 func (p KeyslotParams) toAddKeyOptions() *addKeyOptionsForTest {
 	opts := &addKeyOptionsForTest{}
@@ -245,20 +245,6 @@ func addKeyFormatOptions(opts *addKeyOptionsForTest, metadata *header.Metadata, 
 	return formatOpts, inherited
 }
 
-// callerArgon2Options returns only the Argon2 costs the caller supplied.
-func callerArgon2Options(opts *addKeyOptionsForTest) formatOptionsForTest {
-	if opts == nil {
-		return formatOptionsForTest{}
-	}
-	// All three costs, so a negative parallelism reaches validateArgon2CreateCost.
-	return formatOptionsForTest{
-		KDFType:        baseAddKeyFormatOptions(opts).KDFType,
-		Argon2Time:     opts.Argon2Time,
-		Argon2Memory:   opts.Argon2Memory,
-		Argon2Parallel: opts.Argon2Parallel,
-	}
-}
-
 // callerChoseArgon2Cost reports whether the caller supplied any Argon2 cost, including a negative one.
 func callerChoseArgon2Cost(opts *addKeyOptionsForTest) bool {
 	return opts != nil && (opts.Argon2Time != 0 || opts.Argon2Memory != 0 || opts.Argon2Parallel != 0)
@@ -286,17 +272,13 @@ func containerArgon2Cost(metadata *header.Metadata) *header.KDF {
 	return nil
 }
 
-// baseAddKeyFormatOptions maps add-key options onto format options; HashAlgo is the caller's Hash or the hash the resolved type names.
-func baseAddKeyFormatOptions(opts *addKeyOptionsForTest) formatOptionsForTest {
-	return baseAddKeyFormatOptionsWith(opts, fips.Probe)
-}
-
+// baseAddKeyFormatOptionsWith maps add-key options onto format options; HashAlgo is the caller's Hash or the hash the resolved type names.
 func baseAddKeyFormatOptionsWith(opts *addKeyOptionsForTest, fipsMode func() fips.Mode) formatOptionsForTest {
 	formatOpts := formatOptionsForTest{
 		KDFType:        resolveKDFTypeFor("", callerChoseArgon2Cost(opts), fipsMode()),
-		Argon2Time:     4,
-		Argon2Memory:   1048576,
-		Argon2Parallel: 4,
+		Argon2Time:     defaultArgon2Time,
+		Argon2Memory:   defaultArgon2MemoryKiB,
+		Argon2Parallel: defaultArgon2Parallel,
 	}
 
 	var callerHash string
@@ -332,105 +314,6 @@ func baseAddKeyFormatOptionsWith(opts *addKeyOptionsForTest, fipsMode func() fip
 	return formatOpts
 }
 
-func testKeyForTest(device string, passphrase []byte) error {
-	return testKeyForTestWithSys(device, passphrase, defaultVolumeSys())
-}
-
-// testKeyForTestWithSys is testKeyForTest, parameterized by sys so this
-// package's own tests can inject a seam this test-only helper's fixed
-// signature has no room for.
-func testKeyForTestWithSys(device string, passphrase []byte, sys volumeSys) error {
-	// An existing credential is judged by what can open a keyslot.
-	if err := validateDevicePath(device); err != nil {
-		return err
-	}
-	if err := validateExistingCredential(passphrase); err != nil {
-		return err
-	}
-
-	// One descriptor for the header and every keyslot read (A10).
-	f, err := openDevice("read the LUKS2 header", device, os.O_RDONLY, sys)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-
-	_, metadata, err := readHeaderCopyFrom(f, header.PrimaryHeaderOffset)
-	if err != nil {
-		return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "failed to read header", Err: err}
-	}
-
-	// The passphrase must open a keyslot holding the volume key.
-	masterKey, _, err := getVolumeKey(context.Background(), f, device, passphrase, metadata, sys)
-	if err != nil {
-		// No verdict on the credential: the container may have no usable keyslot.
-		return &errs.Error{Kind: errs.KindOf(err, ErrWrongKey), Detail: "could not open " + device + " with this passphrase", Err: err}
-	}
-	// The key is recovered only to prove the passphrase opens a slot; it is
-	// released immediately rather than at the end of a scope that does nothing
-	// else with it.
-	custody.Release(masterKey)
-
-	return nil
-}
-
-// addKeyWithPolicy is AddKey with an explicit keyslot cost policy; only AddRecoveryKey uses the relaxed one (see keyslotCostPolicy).
-func addKeyWithPolicy(ctx context.Context, device string, existingPassphrase, newPassphrase []byte, opts *addKeyOptionsForTest, policy keyslotCostPolicy, sys volumeSys) (int, error) {
-	if err := addKeyPreflight(device, existingPassphrase, newPassphrase, opts, sys.fipsMode()); err != nil {
-		return -1, err
-	}
-
-	// Lock the device and keep the locked descriptor for everything below
-	// (A10).
-	lock, dev, err := lockKeyslotDevice(ctx, device, sys)
-	if err != nil {
-		return -1, err
-	}
-	defer func() { _ = lock.Release() }()
-
-	hdr, metadata, err := dev.readHeader()
-	if err != nil {
-		return -1, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "failed to read header", Err: err}
-	}
-
-	// Recover the volume key; an unbound keyslot proves nothing.
-	masterKey, _, err := getVolumeKey(ctx, dev.reader(), device, existingPassphrase, metadata, sys)
-	if err != nil {
-		return -1, &errs.Error{Kind: errs.KindOf(err, ErrWrongKey), Detail: "failed to unlock with existing passphrase", Err: err}
-	}
-	defer custody.Release(masterKey)
-
-	return addKeyslotWithMasterKey(ctx, dev, hdr, metadata, masterKey, newPassphrase, opts, policy)
-}
-
-// addKeyPreflight is every check addKeyWithPolicy makes before the lock, shared with enrollWithToken.
-func addKeyPreflight(device string, existingPassphrase, newPassphrase []byte, opts *addKeyOptionsForTest, mode fips.Mode) error {
-	// The existing credential is judged by what can open a keyslot, the new one by the creation policy.
-	if err := validateDevicePath(device); err != nil {
-		return err
-	}
-	if err := validateExistingCredential(existingPassphrase); err != nil {
-		return &errs.Error{Kind: errs.KindOf(err, errs.ErrInvalidCredential), Detail: "invalid existing passphrase", Err: err}
-	}
-	if err := validatePassphraseBytes(newPassphrase); err != nil {
-		return &errs.Error{Kind: errs.KindOf(err, errs.ErrInvalidCredential), Detail: "invalid new passphrase", Err: err}
-	}
-	// No SHA-1 keyslot, refused before the existing keyslot is unlocked --
-	// which costs a full KDF derivation -- and before anything is written.
-	if opts != nil {
-		if err := refuseSHA1ForCreation(opts.KDFType, opts.Hash, mode); err != nil {
-			return err
-		}
-	}
-
-	// A caller-supplied Argon2 cost meets Format's floor, checked before the lock and the unlock.
-	if err := validateArgon2CreateCost(callerArgon2Options(opts)); err != nil {
-		return err
-	}
-
-	return nil
-}
-
 // addKeyslotWithMasterKey wraps masterKey under newPassphrase in a new keyslot and commits the header, under the caller's lock.
 func addKeyslotWithMasterKey(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, masterKey enclave.ByteAccess,
 	newPassphrase []byte, opts *addKeyOptionsForTest, policy keyslotCostPolicy) (int, error) {
@@ -440,6 +323,35 @@ func addKeyslotWithMasterKey(ctx context.Context, dev *keyslotDevice, hdr *heade
 // addKeyslotWithMasterKeyAndPriority is addKeyslotWithMasterKey with an explicit on-disk priority; nil writes none.
 func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, masterKey enclave.ByteAccess,
 	newPassphrase []byte, opts *addKeyOptionsForTest, policy keyslotCostPolicy, priority *int) (int, error) {
+	return addKeyslotMaterial(ctx, dev, hdr, metadata, masterKey, newPassphrase, opts, policy, priority, false)
+}
+
+// stageKeyslotWithMasterKey writes and verifies a keyslot's material and
+// adds the keyslot to metadata, but writes no header: the caller's next
+// header write commits it. Until then the header names no such keyslot, so an
+// interruption leaves only unnamed bytes in the keyslots area. A staged slot
+// the caller does not commit is taken back with unstageKeyslot.
+func stageKeyslotWithMasterKey(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, masterKey enclave.ByteAccess,
+	newPassphrase []byte, opts *addKeyOptionsForTest, policy keyslotCostPolicy, priority *int) (int, error) {
+	return addKeyslotMaterial(ctx, dev, hdr, metadata, masterKey, newPassphrase, opts, policy, priority, true)
+}
+
+// unstageKeyslot wipes a staged keyslot's material and removes it from
+// metadata; the header on disk never named it.
+func unstageKeyslot(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, id string) error {
+	keyslot := metadata.Keyslots[id]
+	if keyslot == nil {
+		return nil
+	}
+	err := wipeKeyslotArea(context.WithoutCancel(ctx), dev, hdr, metadata, id, keyslot)
+	removeKeyslotFromMetadata(metadata, id)
+	return err
+}
+
+// addKeyslotMaterial adds a keyslot; staged, it stops after the verified
+// material write and leaves the header write to the caller.
+func addKeyslotMaterial(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, masterKey enclave.ByteAccess,
+	newPassphrase []byte, opts *addKeyOptionsForTest, policy keyslotCostPolicy, priority *int, staged bool) (int, error) {
 	if priority != nil && (*priority < keyslotPriorityIgnore || *priority > keyslotPriorityPrefer) {
 		return -1, errInvalidPriority(Priority(*priority + 1))
 	}
@@ -474,12 +386,6 @@ func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice,
 	// Read the container's reserved keyslots area out of its own header rather
 	// than assuming this library's default geometry.
 	keyslotsStart, keyslotsEnd, err := keyslotsAreaBounds(hdr, metadata)
-	if err != nil {
-		return -1, err
-	}
-
-	// Calculate new keyslot area offset
-	newOffset, err := calculateNextKeyslotOffset(metadata, keyslotsStart)
 	if err != nil {
 		return -1, err
 	}
@@ -521,12 +427,16 @@ func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice,
 	// Calculate aligned size
 	alignedSize := alignTo(int64(len(encryptedKeyMaterial)), keyslotAreaAlignment)
 
+	// Take the first free gap that holds the new area.
+	newOffset, err := calculateNextKeyslotOffset(metadata, keyslotsStart, keyslotsEnd, alignedSize)
+	if err != nil {
+		return -1, err
+	}
 	newKeyslotsEnd := newOffset + alignedSize
 
 	// First boundary: the keyslot must fit inside config.keyslots_size.
-	if newKeyslotsEnd > keyslotsEnd {
-		return -1, &errs.Error{Kind: ErrNoSpace, Detail: fmt.Sprintf("a new keyslot would end at offset %d but the container's keyslots area is %d..%d (config.keyslots_size %s); reformat with a larger keyslots area",
-			newKeyslotsEnd, keyslotsStart, keyslotsEnd, metadata.Config.KeyslotsSize)}
+	if newOffset < keyslotsStart || newKeyslotsEnd > keyslotsEnd {
+		return -1, errKeyslotsAreaFull(newKeyslotsEnd, keyslotsStart, keyslotsEnd)
 	}
 
 	// Second boundary: the keyslot must not reach the encrypted data.
@@ -582,16 +492,29 @@ func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice,
 		return -1, err
 	}
 
-	// Increment sequence ID
-	hdr.SequenceID++
-
 	// Write the material, padded to the area, and make it durable before the header names it.
 	if err := dev.writeArea(ctx, "write the keyslot area", newOffset, encryptedKeyMaterial, alignedSize); err != nil {
+		removeKeyslotFromMetadata(metadata, slotIDStr)
 		return -1, err
 	}
 
 	// From here ctx is not consulted until the next consistent state; a read-back failure still rolls the keyslot out.
 	ctx = context.WithoutCancel(ctx)
+
+	if staged {
+		// The material is read back through the metadata that will name it.
+		if err := verifyKeyslotIn(ctx, dev, metadata, slotIDStr, kdf, passphraseKey, masterKey); err != nil {
+			if werr := unstageKeyslot(ctx, dev, hdr, metadata, slotIDStr); werr != nil {
+				return -1, &errs.Error{Kind: errs.KindOf(werr, errs.ErrIO), Detail: "keyslot " + slotIDStr + " was staged and could not be verified, and wiping its area failed too",
+					Err: errors.Join(err, werr)}
+			}
+			return -1, err
+		}
+		return targetSlot, nil
+	}
+
+	// Increment sequence ID
+	hdr.SequenceID++
 
 	// Write updated headers
 	if err := dev.writeHeader(ctx, hdr, metadata); err != nil {
@@ -606,57 +529,7 @@ func addKeyslotWithMasterKeyAndPriority(ctx context.Context, dev *keyslotDevice,
 	return targetSlot, nil
 }
 
-// changeKeyWithSys changes the passphrase for a specific keyslot, parameterized by sys so this package's
-// tests can inject a seam the wrapper has no room for.
-func changeKeyWithSys(device string, oldPassphrase, newPassphrase []byte, keyslot int, sys volumeSys) error {
-	ctx := context.Background()
-	// Validate inputs
-	if err := validateDevicePath(device); err != nil {
-		return err
-	}
-	if err := validateExistingCredential(oldPassphrase); err != nil {
-		return &errs.Error{Kind: errs.KindOf(err, errs.ErrInvalidCredential), Detail: "invalid old passphrase", Err: err}
-	}
-	if err := validatePassphraseBytes(newPassphrase); err != nil {
-		return &errs.Error{Kind: errs.KindOf(err, errs.ErrInvalidCredential), Detail: "invalid new passphrase", Err: err}
-	}
-	if keyslot < 0 || keyslot >= MaxKeyslots {
-		return &errs.Error{Kind: ErrKeyslotNotFound, Detail: fmt.Sprintf("%d (must be 0-%d)", keyslot, MaxKeyslots-1)}
-	}
-
-	// Lock the device and keep the locked descriptor for everything below:
-	// this used to resolve the path six times and write the new material
-	// through a raw os.OpenFile (A10).
-	lock, dev, err := lockKeyslotDevice(ctx, device, sys)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Release() }()
-
-	// Read existing header and metadata
-	hdr, metadata, err := dev.readHeader()
-	if err != nil {
-		return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "failed to read header", Err: err}
-	}
-
-	// Check that keyslot exists
-	slotIDStr := strconv.Itoa(keyslot)
-	targetKeyslot, exists := metadata.Keyslots[slotIDStr]
-	if !exists {
-		return &errs.Error{Kind: ErrKeyslotNotFound, Detail: fmt.Sprintf("keyslot %d does not exist", keyslot)}
-	}
-
-	// Unlock with old passphrase to get master key
-	masterKey, err := unlockKeyslotFrom(ctx, dev.reader(), slotIDStr, oldPassphrase, targetKeyslot, metadata.Digests, metadata.Segments, sys)
-	if err != nil {
-		return &errs.Error{Kind: errs.KindOf(err, ErrWrongKey), Detail: fmt.Sprintf("old passphrase does not match keyslot %d", keyslot), Err: err}
-	}
-	defer custody.Release(masterKey)
-
-	return changeKeyslotCore(ctx, dev, hdr, metadata, slotIDStr, keyslot, targetKeyslot, masterKey, newPassphrase, nil, PriorityDefault)
-}
-
-// changeKeyslotCore is ChangeKey's write path once the master key is held; recost nil keeps the keyslot's KDF and cost, and PriorityDefault its priority.
+// changeKeyslotCore is ChangeKeyslot's write path once the master key is held; recost nil keeps the keyslot's KDF and cost, and PriorityDefault its priority.
 func changeKeyslotCore(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, slotIDStr string, keyslot int, targetKeyslot *header.Keyslot, masterKey enclave.ByteAccess, newPassphrase []byte, recost *addKeyOptionsForTest, priority Priority) error {
 	// The key must be this volume's, checked before anything is derived or written.
 	if _, err := digestAttestingKey(metadata, masterKey); err != nil {
@@ -765,7 +638,7 @@ func changeKeyslotCore(ctx context.Context, dev *keyslotDevice, hdr *header.Bina
 		return err
 	}
 
-	// From here the rewrite runs to its next consistent state, as AddKey's does.
+	// From here the rewrite runs to its next consistent state, as adding a keyslot does.
 	ctx = context.WithoutCancel(ctx)
 
 	// The commit point. After this the new passphrase opens the volume.
@@ -804,9 +677,9 @@ func inheritedKeyslotFormatOptions(dev *keyslotDevice, targetKeyslot *header.Key
 
 	// Preserve the inherited Argon2 cost unraised, so the owning hardware can still derive it.
 	if kdfType == "argon2id" || kdfType == "argon2i" {
-		formatOpts.Argon2Time = 4
-		formatOpts.Argon2Memory = 1048576
-		formatOpts.Argon2Parallel = 4
+		formatOpts.Argon2Time = defaultArgon2Time
+		formatOpts.Argon2Memory = defaultArgon2MemoryKiB
+		formatOpts.Argon2Parallel = defaultArgon2Parallel
 		if targetKeyslot.KDF.Time != nil {
 			formatOpts.Argon2Time = *targetKeyslot.KDF.Time
 		}
@@ -862,20 +735,6 @@ func removeKeyslotCore(ctx context.Context, dev *keyslotDevice, hdr *header.Bina
 	}
 
 	return nil
-}
-
-// listKeyslotsForTest returns information about all active keyslots
-func listKeyslotsForTest(device string) ([]KeyslotInfo, error) {
-	if err := validateDevicePath(device); err != nil {
-		return nil, err
-	}
-
-	_, metadata, err := readHeaderForTest(device)
-	if err != nil {
-		return nil, &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "failed to read header", Err: err}
-	}
-
-	return listKeyslotsFrom(metadata)
 }
 
 func listKeyslotsFrom(metadata *header.Metadata) ([]KeyslotInfo, error) {
@@ -936,18 +795,6 @@ type KeyslotInfo struct {
 	KDF KDFParams
 }
 
-// getMasterKey returns the master key in protected memory, which the caller must Destroy; a keyslot that could not be tried is reported over a verification failure, and FIPS-only refusals as FIPSImportRequiredError.
-func getMasterKey(device string, passphrase []byte, metadata *header.Metadata, sys volumeSys) (enclave.ByteAccess, error) {
-	f, err := openDevice("read the keyslot area", device, os.O_RDONLY, sys)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-
-	masterKey, _, err := getMasterKeySlot(context.Background(), f, device, passphrase, metadata, header.VolumeKeyScanOrder(metadata), sys)
-	return masterKey, err
-}
-
 // getVolumeKey scans only keyslots bound to the data segments, verified against digests binding every segment, by priority; ErrNoKeyslots if none may be tried.
 func getVolumeKey(ctx context.Context, f io.ReaderAt, device string, passphrase []byte, metadata *header.Metadata, sys volumeSys) (enclave.ByteAccess, string, error) {
 	var bound []string
@@ -1001,7 +848,7 @@ func keyslotsByPriority(metadata *header.Metadata, ids []string) (preferred, nor
 	return preferred, normal, ignored
 }
 
-// getMasterKeySlot is getMasterKey with a caller-supplied scan order, returning the id of the keyslot that opened.
+// getMasterKeySlot tries the keyslots in order and returns the master key in protected memory, which the caller must Destroy, with the id of the keyslot that opened; a keyslot that could not be tried is reported over a verification failure, and FIPS-only refusals as FIPSImportRequiredError.
 func getMasterKeySlot(ctx context.Context, dev io.ReaderAt, device string, passphrase []byte, metadata *header.Metadata, order []string, sys volumeSys) (enclave.ByteAccess, string, error) {
 	// Price the whole scan before its first derivation.
 	if err := checkKDFBudget("open a keyslot", planKeyslotScan(metadata, order)); err != nil {
@@ -1181,47 +1028,107 @@ func keyslotsAreaFrom(start int64, metadata *header.Metadata) (int64, int64, err
 	return start, start + size, nil
 }
 
-// calculateNextKeyslotOffset calculates the offset for the next keyslot area from keyslotsStart.
-func calculateNextKeyslotOffset(metadata *header.Metadata, keyslotsStart int64) (int64, error) {
-	maxEnd := keyslotsStart
+// calculateNextKeyslotOffset returns the first offset in the keyslots area [keyslotsStart, keyslotsEnd) with size free bytes, or ErrNoSpace.
+func calculateNextKeyslotOffset(metadata *header.Metadata, keyslotsStart, keyslotsEnd, size int64) (int64, error) {
+	if size <= 0 {
+		return 0, &errs.Error{Kind: ErrInvalidArgument, Detail: fmt.Sprintf("a keyslot area of %d bytes", size)}
+	}
+	used, err := usedKeyslotExtents(metadata)
+	if err != nil {
+		return 0, err
+	}
+	if offset, ok := firstKeyslotGap(used, keyslotsStart, keyslotsEnd, size); ok {
+		return offset, nil
+	}
 
-	// A keyslot whose extent cannot be read is refused, not skipped: this is the only guard on where AddKey writes.
+	// Report where the area would end if it went after the last one in use.
+	last := keyslotsStart
+	for _, u := range used {
+		last = max(last, u.to)
+	}
+	newEnd := int64(math.MaxInt64)
+	if size <= math.MaxInt64-keyslotAreaAlignment && last <= math.MaxInt64-keyslotAreaAlignment-size {
+		newEnd = alignTo(last, keyslotAreaAlignment) + size
+	}
+	return 0, errKeyslotsAreaFull(newEnd, keyslotsStart, keyslotsEnd)
+}
+
+// errKeyslotsAreaFull reports a new keyslot that would end at newEnd, outside the keyslots area [start, end).
+func errKeyslotsAreaFull(newEnd, start, end int64) error {
+	return &errs.Error{Kind: ErrNoSpace, Detail: fmt.Sprintf("a new keyslot would end at offset %d but the container's keyslots area is %d..%d (config.keyslots_size %d); reformat with a larger keyslots area",
+		newEnd, start, end, end-start)}
+}
+
+// keyslotExtent is the byte range [from, to) a keyslot's area occupies.
+type keyslotExtent struct{ from, to int64 }
+
+// usedKeyslotExtents returns the area of every keyslot, whatever its type and bound or not, ordered by offset.
+// An extent that cannot be read is refused, not skipped: this is what keeps new key material off live areas.
+func usedKeyslotExtents(metadata *header.Metadata) ([]keyslotExtent, error) {
+	used := make([]keyslotExtent, 0, len(metadata.Keyslots))
 	for id, ks := range metadata.Keyslots {
-		// No area object at all is a different thing from an unreadable one:
-		// there is no extent to exclude because the keyslot declares none, and
-		// the declared-bounds check in AddKey does cover that case.
+		// A keyslot without an area object declares no extent to exclude.
 		if ks == nil || ks.Area == nil {
 			continue
 		}
-		offset, err := parseSize(ks.Area.Offset)
-		if err != nil {
-			return 0, &errs.Error{
+		refuse := func(field, value string) error {
+			return &errs.Error{
 				Kind: ErrInvalidHeader,
-				Detail: fmt.Sprintf("keyslot %s declares an area offset of %q, which is not a valid size; a new "+
-					"keyslot cannot be placed without knowing where this one ends",
-					id, ks.Area.Offset),
+				Detail: fmt.Sprintf("keyslot %s declares an area %s of %q, which is not a valid size; free space "+
+					"cannot be chosen without knowing which bytes this keyslot occupies", id, field, value),
 			}
+		}
+		offset, err := parseSize(ks.Area.Offset)
+		if err != nil || offset < 0 {
+			return nil, refuse("offset", ks.Area.Offset)
 		}
 		size, err := parseSize(ks.Area.Size)
-		if err != nil {
-			return 0, &errs.Error{
-				Kind: ErrInvalidHeader,
-				Detail: fmt.Sprintf("keyslot %s declares an area size of %q, which is not a valid size; a new "+
-					"keyslot cannot be placed without knowing where this one ends",
-					id, ks.Area.Size),
-			}
+		if err != nil || size < 0 || size > math.MaxInt64-offset {
+			return nil, refuse("size", ks.Area.Size)
 		}
-		end := offset + size
-		if end > maxEnd {
-			maxEnd = end
+		// A zero size is a declared empty extent.
+		if size == 0 {
+			continue
 		}
+		used = append(used, keyslotExtent{offset, offset + size})
 	}
-
-	// Align to 4KB boundary
-	return alignTo(maxEnd, keyslotAreaAlignment), nil
+	slices.SortFunc(used, func(a, b keyslotExtent) int { return cmp.Compare(a.from, b.from) })
+	return used, nil
 }
 
-// wipeKeyslotArea overwrites a keyslot area, screening the keyslot itself since KillKeyslot reaches it without a passphrase.
+// firstKeyslotGap returns the lowest aligned offset in [start, end) whose size bytes are clear of used, which is ordered by offset.
+func firstKeyslotGap(used []keyslotExtent, start, end, size int64) (int64, bool) {
+	if start < 0 || size <= 0 || end < start || size > end-start {
+		return 0, false
+	}
+	lastFit := end - size
+
+	// place aligns an offset up and reports whether size bytes still fit there; an aligned value that wrapped is below from.
+	place := func(from int64) (int64, bool) {
+		if from > lastFit {
+			return 0, false
+		}
+		aligned := alignTo(from, keyslotAreaAlignment)
+		return aligned, aligned >= from && aligned <= lastFit
+	}
+
+	cursor, ok := place(start)
+	for _, u := range used {
+		if !ok {
+			return 0, false
+		}
+		if u.to <= cursor {
+			continue
+		}
+		if u.from-cursor >= size {
+			break
+		}
+		cursor, ok = place(u.to)
+	}
+	return cursor, ok
+}
+
+// wipeKeyslotArea overwrites a keyslot area, screening the keyslot itself since RemoveKeyslot reaches it without a passphrase.
 func wipeKeyslotArea(ctx context.Context, dev *keyslotDevice, hdr *header.BinaryHeader, metadata *header.Metadata, id string, keyslot *header.Keyslot) error {
 	if err := header.ValidateKeyslot(id, keyslot); err != nil {
 		return err
@@ -1326,7 +1233,7 @@ func keyslotAreaDisjointFrom(f *os.File, metadata *header.Metadata, id string, a
 	return nil
 }
 
-// checkKeyslotAreaDisjointFromOthers is the byte-level check alone, for ChangeKey, which wipes an area without removing the keyslot.
+// checkKeyslotAreaDisjointFromOthers is the byte-level check alone, for changeKeyslotCore, which wipes an area without removing the keyslot.
 func checkKeyslotAreaDisjointFromOthers(dev *keyslotDevice, metadata *header.Metadata, id string, area *header.KeyslotArea) error {
 	return keyslotAreaDisjointFrom(dev.file, metadata, id, area, dev.sys.measureDeviceSize)
 }
@@ -1357,58 +1264,19 @@ func findFreeKeyslotArea(hdr *header.BinaryHeader, metadata *header.Metadata, si
 		}
 	}
 
-	// A keyslot extent that will not parse is refused, so the gap never overlaps it.
-	type extent struct{ from, to int64 }
-	used := make([]extent, 0, len(metadata.Keyslots))
-	for id, ks := range metadata.Keyslots {
-		if ks == nil || ks.Area == nil {
-			continue
-		}
-		offset, err := parseSize(ks.Area.Offset)
-		if err != nil {
-			return 0, &errs.Error{
-				Kind: ErrInvalidHeader,
-				Detail: fmt.Sprintf("keyslot %s declares an area offset of %q, which is not a valid size; free "+
-					"space cannot be chosen without knowing which bytes this keyslot occupies",
-					id, ks.Area.Offset),
-			}
-		}
-		areaSize, err := parseSize(ks.Area.Size)
-		if err != nil {
-			return 0, &errs.Error{
-				Kind: ErrInvalidHeader,
-				Detail: fmt.Sprintf("keyslot %s declares an area size of %q, which is not a valid size; free "+
-					"space cannot be chosen without knowing which bytes this keyslot occupies",
-					id, ks.Area.Size),
-			}
-		}
-		// A non-positive size is a declared empty extent.
-		if areaSize <= 0 {
-			continue
-		}
-		used = append(used, extent{offset, offset + areaSize})
+	used, err := usedKeyslotExtents(metadata)
+	if err != nil {
+		return 0, err
 	}
-	slices.SortFunc(used, func(a, b extent) int { return cmp.Compare(a.from, b.from) })
-
-	cursor := alignTo(start, keyslotAreaAlignment)
-	for _, in := range used {
-		if in.to <= cursor {
-			continue
-		}
-		if in.from-cursor >= size {
-			break
-		}
-		cursor = alignTo(in.to, keyslotAreaAlignment)
-	}
-
-	if cursor+size > end {
+	offset, ok := firstKeyslotGap(used, start, end, size)
+	if !ok {
 		return 0, &errs.Error{
 			Kind: ErrNoSpace,
 			Detail: fmt.Sprintf("%d bytes are needed and the keyslots area %d..%d has no gap that large",
 				size, start, end),
 		}
 	}
-	return cursor, nil
+	return offset, nil
 }
 
 // checkKeyslotRemovable is the single gate every keyslot removal passes: something must still open the volume, by entries and by bytes.
@@ -1432,6 +1300,12 @@ func verifyWrittenKeyslot(ctx context.Context, dev *keyslotDevice, id string, kd
 	if err != nil {
 		return &errs.Error{Kind: ErrWrongKey, Detail: "the header could not be read back to verify keyslot " + id, Err: err}
 	}
+	return verifyKeyslotIn(ctx, dev, metadata, id, kdf, areaKey, want)
+}
+
+// verifyKeyslotIn opens keyslot id as metadata declares it, from the
+// material on the device, and checks it unwraps want.
+func verifyKeyslotIn(ctx context.Context, dev *keyslotDevice, metadata *header.Metadata, id string, kdf *header.KDF, areaKey, want enclave.ByteAccess) error {
 	keyslot := metadata.Keyslots[id]
 	plan, err := screenKeyslot(id, keyslot, metadata.Digests, metadata.Segments, dev.sys.fipsMode)
 	if err != nil {
@@ -1482,6 +1356,7 @@ func sameSecret(a, b enclave.ByteAccess) bool {
 }
 
 // rollBackAddedKeyslot removes keyslot id and destroys its area after it failed to open, uncancellably; the result carries cause.
+// If the header may still name the keyslot, the result also matches ErrOrphanedKeyslot.
 func rollBackAddedKeyslot(ctx context.Context, dev *keyslotDevice, id string, written *header.Keyslot, cause error) error {
 	ctx = context.WithoutCancel(ctx)
 	hdr, metadata, err := dev.readHeader()
@@ -1492,12 +1367,13 @@ func rollBackAddedKeyslot(ctx context.Context, dev *keyslotDevice, id string, wr
 			err = dev.writeHeader(ctx, hdr, metadata)
 		}
 	}
-	if err == nil {
-		err = wipeKeyslotArea(ctx, dev, hdr, metadata, id, written)
-	}
 	if err != nil {
 		return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "keyslot " + id + " was written and could not be verified, and taking it back out failed too; " +
-			"check the header and remove that keyslot", Err: errors.Join(cause, err)}
+			"check the header and remove that keyslot", Err: errors.Join(ErrOrphanedKeyslot, cause, err)}
+	}
+	if err := wipeKeyslotArea(ctx, dev, hdr, metadata, id, written); err != nil {
+		return &errs.Error{Kind: errs.KindOf(err, errs.ErrIO), Detail: "keyslot " + id + " was written and could not be verified; it was taken back out, " +
+			"but its key material could not be destroyed", Err: errors.Join(cause, err)}
 	}
 	return &errs.Error{Kind: errs.KindOf(cause, errs.ErrIO), Detail: "keyslot " + id + " was written and could not be verified, so it was taken back out", Err: cause}
 }

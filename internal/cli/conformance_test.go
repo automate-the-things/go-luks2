@@ -15,6 +15,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/jeremyhahn/go-luks2/internal/errs"
 	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/pkg/dmcrypt"
 	"github.com/jeremyhahn/go-luks2/pkg/filesystem"
@@ -562,17 +563,22 @@ func TestExitCodeRowsFromActivationAndKeyInput(t *testing.T) {
 }
 
 // docs/loop-devices/cli.md, open: open takes a device and never attaches a
-// loop device for it; an image file is refused by activation with "not a
-// block device", which has no exit row of its own, so it exits 1.
+// loop device for it. Activation asks the volume for its dm-crypt target, which
+// refuses an image file with ErrInvalidArgument; that has no exit row of its
+// own, so it exits 1.
 func TestRunOpenNeverAttachesALoopDevice(t *testing.T) {
 	path := newTestVolumeImage(t, "open-no-loop.img")
 	e, act, _, _, _ := newTestEnv(bytes.NewBufferString(testPassphrase + "\n"))
 	looper := e.host.looper.(*fakeLooper)
-	act.activateErr = errors.Join(luks2.ErrInvalidArgument, errors.New("not a block device: "+path))
+	act.activateErr = errs.At("luks2", "Volume.Target", path, &errs.Error{
+		Kind:   luks2.ErrInvalidArgument,
+		Detail: "identify the device to map " + path,
+		Err:    luks2.ErrInvalidArgument,
+	})
 
 	err := runOpen(context.Background(), e, []string{path, "data"})
-	if err == nil || !strings.Contains(err.Error(), "not a block device") {
-		t.Fatalf("runOpen = %v, want the not-a-block-device refusal", err)
+	if !errors.Is(err, luks2.ErrInvalidArgument) {
+		t.Fatalf("runOpen = %v, want ErrInvalidArgument", err)
 	}
 	if got := exitCode(err); got != 1 {
 		t.Errorf("exit status = %d, want 1", got)

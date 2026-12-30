@@ -36,6 +36,7 @@ type volumeSys struct {
 	fipsMode     func() fips.Mode
 
 	blockDeviceOf        func(*os.File) (uint64, error)
+	atomicWriteUnit      func(*os.File) (uint64, error)
 	calibratedCountFloor func(string, keyslotCostPolicy) int
 	digestIterationsFor  func(string) (int, error)
 	dropDeviceCache      func(*os.File) error
@@ -47,7 +48,6 @@ type volumeSys struct {
 	nodeRdev             func(string) (uint64, error)
 	pinnedDeviceReader   func(*os.File) io.ReaderAt
 	readDeviceDirect     func(context.Context, string, int64, int) ([]byte, error)
-	removeFile           func(string) error
 	sha1CostTimer        pbkdf2Timer
 	syncDevice           func(*os.File) error
 	syncKeyslotArea      func(*os.File) error
@@ -70,6 +70,7 @@ func defaultVolumeSys() volumeSys {
 		fipsMode:     fips.Probe,
 
 		blockDeviceOf:        statBlockDeviceOf,
+		atomicWriteUnit:      noAtomicWriteUnit,
 		calibratedCountFloor: pbkdf2FloorFor,
 		digestIterationsFor:  calibrateDigestIterations,
 		dropDeviceCache:      device.DropCache,
@@ -78,12 +79,11 @@ func defaultVolumeSys() volumeSys {
 		killKeyslot:          killKeyslotLocked,
 		measureDeviceSize:    deviceSizeFromFile,
 		newUUID:              uuid.New,
-		nodeRdev:             statRdev,
+		nodeRdev:             device.StatRdev,
 		pinnedDeviceReader:   func(f *os.File) io.ReaderAt { return f },
 		readDeviceDirect: func(ctx context.Context, path string, off int64, n int) ([]byte, error) {
 			return readDirectAt(ctx, path, off, n, os.OpenFile)
 		},
-		removeFile:      os.Remove,
 		sha1CostTimer:   wallClockPBKDF2,
 		syncDevice:      (*os.File).Sync,
 		syncKeyslotArea: (*os.File).Sync,
@@ -112,13 +112,6 @@ func WithReadOnly() Option {
 // ErrInvalidArgument.
 func WithLockWait(d time.Duration) Option {
 	return func(o *options) { o.lockWait, o.lockWaitSet = d, true }
-}
-
-// withTestSys replaces the sys Open would otherwise default, for a test in
-// this package that needs a seam Open's public options have no room for.
-// Unexported: there is no route to it outside pkg/luks2.
-func withTestSys(sys volumeSys) Option {
-	return func(o *options) { o.sys = &sys }
 }
 
 // Volume is a pinned descriptor on one LUKS2 device or file, and nothing

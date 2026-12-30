@@ -336,13 +336,11 @@ func (p FormatParams) validateWith(fipsMode func() fips.Mode) error {
 	}
 
 	keySize := p.KeySize
-	if keySize != 0 && keySize != minKeySize && keySize != maxKeySize {
-		return &errs.Error{Kind: ErrInvalidArgument,
-			Detail: fmt.Sprintf("KeySize %d (must be %d or %d bits)", keySize, minKeySize, maxKeySize)}
+	if err := validateKeySize(keySize); err != nil {
+		return err
 	}
-	if p.SectorSize != 0 && p.SectorSize != minSectorSize && p.SectorSize != maxSectorSize {
-		return &errs.Error{Kind: ErrInvalidArgument,
-			Detail: fmt.Sprintf("SectorSize %d (must be %d or %d bytes)", p.SectorSize, minSectorSize, maxSectorSize)}
+	if err := validateSectorSize(p.SectorSize); err != nil {
+		return err
 	}
 	if err := validateMetadataSize(p.MetadataSize); err != nil {
 		return err
@@ -411,22 +409,17 @@ func splitCipherSpec(spec string) (cipher, mode string) {
 	return cipher, mode
 }
 
-// hashAlgoName names h as the HashAlgo fields spell it: lowercase, no hyphen.
+// hashAlgoName names h as the HashAlgo fields spell it, from cryptoHashNames; zero is empty, and any other hash its own name in lowercase.
 func hashAlgoName(h crypto.Hash) string {
-	switch h {
-	case 0:
+	if h == 0 {
 		return ""
-	case crypto.SHA1:
-		return "sha1"
-	case crypto.SHA256:
-		return "sha256"
-	case crypto.SHA384:
-		return "sha384"
-	case crypto.SHA512:
-		return "sha512"
-	default:
-		return strings.ToLower(h.String())
 	}
+	for _, e := range cryptoHashNames {
+		if e.hash == h {
+			return e.name
+		}
+	}
+	return strings.ToLower(h.String())
 }
 
 // toFormatOptions converts a validated p into the internal digest and KDF option sets.
@@ -704,7 +697,7 @@ func createDigest(masterKey enclave.ByteAccess, hashAlgo string, sys volumeSys) 
 		Iterations: &digestIterations,
 	}
 
-	// Derive to the digest hash's output length; verifyMasterKey derives to the stored length.
+	// Derive to the digest hash's output length; evaluateDigest derives to the stored length.
 	digestLen, err := hashOutputLen(hashAlgo)
 	if err != nil {
 		return nil, "", err

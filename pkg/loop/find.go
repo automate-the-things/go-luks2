@@ -53,7 +53,7 @@ func findLoopDeviceIn(root, file string, s sys) (path, backing string, ident bac
 
 	entries, err := s.readDir(root)
 	if err != nil {
-		return "", "", backingIdentity{}, err
+		return "", "", backingIdentity{}, &errs.Error{Kind: errs.ErrIO, Detail: "list the block devices in " + root, Err: err}
 	}
 
 	// Counted rather than remembered, in the same idiom as waitForDetach.

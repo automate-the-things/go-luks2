@@ -247,29 +247,35 @@ func createFile(ctx context.Context, e *env, path string, rest []string, key key
 	_, _ = fmt.Fprintln(e.stdout, "LUKS2 volume created successfully.")
 	_, _ = fmt.Fprintf(e.stdout, "  KDF: %s\n", kdfLabel)
 
+	const volumeName = "luks-auto"
+	steps := remainingSteps{path: path, key: key, name: volumeName, fstype: filesystem.Type(fstype), label: label}
 	loopDev, err := e.host.looper.attach(ctx, path)
 	if err != nil {
 		_, _ = fmt.Fprintf(e.stderr, "Failed to set up a loop device for %s: %v\n", path, err)
-		_, _ = fmt.Fprintln(e.stderr, "The container was formatted but is not open. Attach a loop device by hand:")
-		_, _ = fmt.Fprintf(e.stderr, "  losetup -f --show %s\n", path)
+		_, _ = fmt.Fprintf(e.stderr, "The container at %s was formatted but is not open.\n", path)
+		steps.report(e.stderr)
+		return err
+	}
+	giveUp := func(cause error) error {
+		err := detachAndReport(ctx, e, loopDev, path, cause)
+		steps.report(e.stderr)
 		return err
 	}
 
-	const volumeName = "luks-auto"
 	v2, err := luks2.Open(ctx, loopDev.path())
 	if err != nil {
-		return detachAndReport(ctx, e, loopDev, path, err)
+		return giveUp(err)
 	}
 	volumeKey, err := v2.Unlock(ctx, pass)
 	if err != nil {
 		_ = v2.Close()
-		return detachAndReport(ctx, e, loopDev, path, err)
+		return giveUp(err)
 	}
 	m, err := e.host.activator.activate(ctx, v2, volumeKey, volumeName)
 	volumeKey.Destroy()
 	_ = v2.Close()
 	if err != nil {
-		return detachAndReport(ctx, e, loopDev, path, err)
+		return giveUp(err)
 	}
 
 	_, _ = fmt.Fprintf(e.stdout, "Volume unlocked as: %s\n", m.path())
@@ -295,7 +301,6 @@ func createFile(ctx context.Context, e *env, path string, rest []string, key key
 	return nil
 }
 
-// detachAndReport reports the failed unlock or activation, detaches create's loop device, and leaves the container for the operator.
 // cleanupTimeout bounds the teardown create runs after a failure.
 const cleanupTimeout = 30 * time.Second
 
@@ -306,6 +311,7 @@ func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 }
 
+// detachAndReport reports the failed unlock or activation, detaches create's loop device, and leaves the container for the operator.
 func detachAndReport(ctx context.Context, e *env, d loopDevice, path string, cause error) error {
 	_, _ = fmt.Fprintf(e.stderr, "Failed to open %s: %v\n", d.path(), cause)
 	cctx, stop := cleanupContext(ctx)
@@ -318,6 +324,51 @@ func detachAndReport(ctx context.Context, e *env, d loopDevice, path string, cau
 	}
 	_, _ = fmt.Fprintf(e.stderr, "The container at %s was formatted but is not open.\n", path)
 	return cause
+}
+
+// remainingSteps is what create still had to do to a formatted container
+// when it stopped: attach it, open it and make its filesystem.
+type remainingSteps struct {
+	path   string
+	key    keySource
+	name   string
+	fstype filesystem.Type
+	label  string
+}
+
+// report writes the steps as shell commands that give the result create
+// would have given. mkfs runs only after a successful open: when the name is
+// already in use, /dev/mapper/<name> is another volume.
+func (r remainingSteps) report(w io.Writer) {
+	open := "luks2 open "
+	if r.key.path != "" {
+		open += "--key-file " + shellQuote(r.key.path) + " "
+	}
+	_, _ = fmt.Fprintln(w, "It has no filesystem yet. To finish by hand, run as root in one shell:")
+	_, _ = fmt.Fprintln(w, "  1. Attach a loop device:")
+	_, _ = fmt.Fprintf(w, "       dev=$(losetup -f --show %s)\n", shellQuote(r.path))
+	_, _ = fmt.Fprintf(w, "  2. Open the volume, then make the %s filesystem:\n", r.fstype)
+	_, _ = fmt.Fprintf(w, "       %s\"$dev\" %s &&\n", open, r.name)
+	_, _ = fmt.Fprintf(w, "       %s /dev/mapper/%s\n", r.mkfs(), r.name)
+	_, _ = fmt.Fprintf(w, "If the name %s is already in use, put another name in both commands of step 2.\n", r.name)
+}
+
+// mkfs returns the command filesystem.Make runs for the filesystem and
+// label, up to the device.
+func (r remainingSteps) mkfs() string {
+	cmd, labelFlag := "mkfs."+string(r.fstype), " -L "
+	if r.fstype == filesystem.FAT32 {
+		cmd, labelFlag = "mkfs.fat -F 32", " -n "
+	}
+	if r.label != "" {
+		cmd += labelFlag + shellQuote(r.label)
+	}
+	return cmd + " --"
+}
+
+// shellQuote quotes s as one word of a POSIX shell command.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // promptLabel asks for an optional volume label, only when the credential

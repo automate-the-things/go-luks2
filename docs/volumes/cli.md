@@ -1,6 +1,6 @@
 # Volumes — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27 against 0d118cf3
+> **Status: NORMATIVE** · Last verified: 2026-12-29 against 14e1cf3c
 > Conflicts with this document are defects. Fix them here first.
 
 `luks2` creates, opens, mounts and closes LUKS2 volumes. It is a thin layer
@@ -48,6 +48,13 @@ other is a defect in whichever is behind.
   verb use the shared option parser. `mount` and `wipe` refuse a surplus
   positional argument; every other verb ignores it, and the verbs that do no
   option parsing also ignore an option given after their required arguments.
+- `info`, `keyslots`, `header show`, `header secondary` and `token list`,
+  `show`, `remove`, `free`, `exists` and `count` refuse an option given in place
+  of `<device>` as a usage error (exit 1) that names the option. Give a device
+  whose name starts with a dash as `./-name`. `close` refuses an option in place
+  of `<name>`, and `unmount` one in place of `<mountpoint>`, in the same way. A
+  mountpoint that starts with a dash is also given as `./-name`; a mapping name
+  cannot start with one.
 - The exit status is 0 on success and, on failure, one of the codes in
   [Exit status](#exit-status).
 - The destructive commands, `wipe`, `header restore` and `create` on a block
@@ -70,7 +77,9 @@ one table; the other command documents link here.
 
 An error is matched through whatever wraps it, and the first row that matches
 wins, in the order 2, 3, 4, 5. `dmcrypt.ErrStillLive` and `dmcrypt.ErrNotActive`
-have no row and exit 1. Running `luks2` with no command, or with an
+have no row and exit 1. When an activation fails and its cleanup fails too,
+`ErrStillLive` is reported together with the first failure, and that failure's
+row gives the status: 2 for `ErrPermissionDenied`, for example. Running `luks2` with no command, or with an
 unknown command, prints the usage and exits 1; a group such as `header`,
 `token` or `recovery` given no verb or an unknown verb prints the group's
 usage and exits 1. The table is
@@ -166,10 +175,13 @@ is still the file this run created) and the command exits with the failure's
 status.
 
 If step 5 or 6 fails, the command prints the error on stderr, keeps the
-formatted container and exits with the failure's status. After a failed step 5
-it prints the `losetup -f --show` command that attaches the file by hand. After
-a failed step 6 it detaches the loop device from step 5, and prints a
-`losetup -d` command only when that detach fails. A failed step 6 normally
+formatted container and exits with the failure's status. After a failed
+step 6 it first detaches the loop device from step 5, and prints a `losetup -d`
+command only when that detach fails. After either failure it then prints, on
+stderr, the commands for every step that is left: `losetup -f --show` to attach
+the file, `luks2 open` (with the `--key-file` you gave), and the `mkfs` command
+with the label. Run them as root in one shell; if `luks-auto` is already in use,
+put another name in the last two. A failed step 6 normally
 leaves no mapping, but if the error says the mapping may still be live, close
 `luks-auto` yourself. The name is always `luks-auto`, so creating a second file
 volume while one is open stops here.
@@ -296,12 +308,12 @@ that needs a seccomp profile allowing the keyring syscalls; see
 |---|---|
 | `master key verification failed` | A keyslot was tried and the key did not match, or the passphrase opens only an unbound keyslot. Usually a wrong passphrase, but damaged key material looks the same. |
 | `no valid keyslots` | Nothing in the header can be tried. No passphrase will help. |
-| `mandatory requirement` | The header declares a feature this tool does not implement, such as `online-reencrypt-v2` from an interrupted `cryptsetup reencrypt`. Finish it with `cryptsetup reencrypt --resume-only <device>`. |
+| `mandatory requirement` | The header declares a feature `luks2 open` does not accept, such as `online-reencrypt-v2` from an interrupted reencryption. Finish it with `cryptsetup reencrypt --resume-only <device>`; if cryptsetup asks for a repair first, run `cryptsetup repair <device>` and then the resume again ([steps](user.md#finish-an-interrupted-key-rotation)). The CLI has no command for it. A Go program can finish an interrupted key rotation with `(*luks2.Volume).ResumeReencrypt`, which refuses any other kind of reencryption with `ErrUnsupported`. |
 | `select the segment to activate` | The header does not have exactly one segment, that segment is not a crypt segment, or its dm-integrity combination is unsupported or, in FIPS mode, not approved. |
 | `identify the device to map` | `<device>` is a file; attach a loop device first. |
 | `invalid keyslot`, `invalid LUKS header` | The header or a keyslot is malformed. The passphrase may be correct. |
 | `mapping is already active` | `<name>` is in use; close it or pick another. |
-| `could not resolve the session keyring`, `could not search the session keyring`, `could not add the volume key to the session keyring` | The keyring syscalls are blocked or unsupported, the key quota is exhausted, or the kernel refused the operation; the text before `could not` names which. The message ends with the remedy. |
+| `could not resolve the session keyring`, `could not search the session keyring`, `could not add the volume key to the session keyring` | The keyring syscalls are blocked or unsupported, the key quota is exhausted, or the kernel refused the operation; the kernel error after the colon and the remedy that ends the message tell which. |
 | `may still be live` | The open failed and its cleanup did not finish; run `luks2 close <name>`. If the message names `<name>_dif`, run `dmsetup remove <name>_dif`. |
 
 ## close
@@ -329,6 +341,7 @@ If `close` fails because the dm-integrity device `<name>_dif` could not be
 removed, `/dev/mapper/<name>` is already gone; run `dmsetup remove <name>_dif`.
 
 A name with no mapping fails with `mapping is not active` (`dmcrypt.ErrNotActive`).
+An option given in place of `<name>` is a usage error (exit 1).
 
 ## mount
 
@@ -336,7 +349,7 @@ A name with no mapping fails with `mapping is not active` (`dmcrypt.ErrNotActive
 luks2 mount [--type | -t <fstype>] [--allow-suid] [--allow-dev] <name> <mountpoint>
 ```
 
-Mounts `/dev/mapper/<name>` on `<mountpoint>` (made absolute first) with
+Mounts `/dev/mapper/<name>` on `<mountpoint>` with
 `nosuid,nodev`: the filesystem is untrusted content, so setuid files and device
 nodes on it are inert. `--allow-suid` and `--allow-dev` each lift one of the
 two. The type is
@@ -350,6 +363,11 @@ sudo luks2 mount backup /mnt/backup          # detects ext4, xfs, vfat, ...
 sudo luks2 mount -t xfs data /mnt/data
 ```
 
+`mount` and `unmount` make `<mountpoint>` absolute and resolve its symbolic
+links, because the kernel lists a mount under its resolved path. Their messages
+print the resolved path, not the one you typed. A path that cannot be resolved,
+such as a mountpoint that does not exist yet, is only made absolute.
+
 A missing mountpoint is created with mode 0750. The command refuses a
 mountpoint that is already a mount point, and fails if no mapping named
 `<name>` exists. An empty `--type`, or `--type` and `-t` naming different
@@ -361,11 +379,13 @@ types, is a usage error.
 luks2 unmount <mountpoint>
 ```
 
-Unmounts `<mountpoint>` (made absolute first, as `mount` does) with no flags.
-It refuses a path that `/proc/mounts`
-does not list as a mount point (`Not mounted: <mountpoint>`, exit 1). If the
+Unmounts `<mountpoint>` with no flags. The path is resolved as for
+[mount](#mount), so a symbolic link to a mount point works. If `/proc/mounts`
+does not list the resolved path as a mount point, the command prints
+`Not mounted: <resolved path>` and exits 1. If the
 kernel says the mount is busy, the command fails with `unmount syscall
-failed`; find the holder with `fuser -mv <mountpoint>`.
+failed`; find the holder with `fuser -mv <mountpoint>`. An option given in place
+of `<mountpoint>` is a usage error (exit 1).
 
 ```bash
 sudo luks2 unmount /mnt/backup
@@ -379,7 +399,8 @@ luks2 info <device>
 ```
 
 Prints a summary from the current header: of the two copies, the valid one with the higher sequence id, as cryptsetup chooses. Works on a block device, a loop
-device or a container file.
+device or a container file. An option given in place of `<device>` is a usage
+error (exit 1).
 
 ```
 $ luks2 info /srv/data.luks
@@ -461,7 +482,10 @@ A credential that opens an existing keyslot may be 1 byte to 8 MiB, as with
 cryptsetup, so a 4 KiB key file or a short legacy passphrase works. A new
 passphrase (`create`, and the new credential of `addkey` and `changekey`) must
 be 8 to 512 bytes. A key file, or a piped line, over 8 MiB is refused while it
-is read, with `key material is too large`.
+is read, with `key material is too large`. Without `CAP_IPC_LOCK`, which root
+normally holds, the credential must also fit `RLIMIT_MEMLOCK` while it is read:
+at the common 8 MiB limit, one over 4 MiB fails with
+`locked-memory budget exhausted` and exits 3.
 
 ### Confirmation
 

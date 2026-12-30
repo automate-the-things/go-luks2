@@ -857,6 +857,191 @@ func TestReencryptCheckpointReproducesEachFixture(t *testing.T) {
 	}
 }
 
+// TestReencryptWithResilienceMovesAChecksumRunToJournal: the reencrypt
+// keyslot is rewritten with journal resilience over the same area, with
+// no hash or block size, and m is left as it was.
+func TestReencryptWithResilienceMovesAChecksumRunToJournal(t *testing.T) {
+	m := parseReencryptFixture(t, reencryptChecksumForward)
+	s := reencryptStateOf(t, m)
+	before := encodeReencryptFixture(t, m)
+	out, err := ReencryptWithResilience(m, s, ReencryptResilienceJournal)
+	if err != nil {
+		t.Fatalf("ReencryptWithResilience: %v", err)
+	}
+	if !bytes.Equal(encodeReencryptFixture(t, m), before) {
+		t.Fatal("the resilience change modified its input")
+	}
+	got := reencryptStateOf(t, out)
+	k := got.Keyslot
+	if k.Resilience != ReencryptResilienceJournal || k.Hash != "" || k.SectorSize != 0 {
+		t.Fatalf("keyslot = %+v, want journal with no hash or block", k)
+	}
+	if k.Mode != s.Keyslot.Mode || k.Direction != s.Keyslot.Direction || got.KeyslotID != s.KeyslotID {
+		t.Fatalf("keyslot %s %+v lost the run's mode or direction", got.KeyslotID, k)
+	}
+	oa, na := m.Keyslots[s.KeyslotID].Area, out.Keyslots[s.KeyslotID].Area
+	if oa.Offset != na.Offset || oa.Size != na.Size || !reflect.DeepEqual(m.Keyslots[s.KeyslotID].Priority, out.Keyslots[s.KeyslotID].Priority) {
+		t.Fatal("the resilience change moved the area or changed the priority")
+	}
+}
+
+// TestReencryptWithResilienceKeepsUnknownMembers: a member this package does
+// not model survives the change on every object, the reencrypt keyslot and its
+// area included, and only the old mode's own fields go.
+func TestReencryptWithResilienceKeepsUnknownMembers(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(encodeReencryptFixture(t, parseReencryptFixture(t, reencryptChecksumForward)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	marked := 0
+	mark := func(v any) {
+		if o, ok := v.(map[string]any); ok {
+			o["x_vendor"] = "keep"
+			marked++
+		}
+	}
+	mark(doc["config"])
+	mark(doc["config"].(map[string]any)["requirements"])
+	for _, table := range []string{"keyslots", "digests", "segments", "tokens"} {
+		objects, _ := doc[table].(map[string]any)
+		for _, o := range objects {
+			mark(o)
+			for _, member := range []string{"area", "kdf", "af"} {
+				mark(o.(map[string]any)[member])
+			}
+		}
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Metadata{}
+	if err := json.Unmarshal(raw, m); err != nil {
+		t.Fatal(err)
+	}
+	s := reencryptStateOf(t, m)
+	for _, to := range []string{ReencryptResilienceJournal, ReencryptResilienceNone} {
+		out, err := ReencryptWithResilience(m, s, to)
+		if err != nil {
+			t.Fatalf("%s: %v", to, err)
+		}
+		got := encodeReencryptFixture(t, out)
+		if n := bytes.Count(got, []byte(`"x_vendor":"keep"`)); n != marked {
+			t.Errorf("%s: %d of %d unknown members kept", to, n, marked)
+		}
+		var after map[string]any
+		if err := json.Unmarshal(got, &after); err != nil {
+			t.Fatal(err)
+		}
+		want := doc["keyslots"].(map[string]any)[s.KeyslotID].(map[string]any)["area"].(map[string]any)
+		area := after["keyslots"].(map[string]any)[s.KeyslotID].(map[string]any)["area"].(map[string]any)
+		for _, gone := range []string{"hash", "sector_size"} {
+			if _, there := area[gone]; there {
+				t.Errorf("%s: the area keeps the checksum field %s", to, gone)
+			}
+			delete(want, gone)
+		}
+		want["type"] = to
+		if !reflect.DeepEqual(area, want) {
+			t.Errorf("%s: area = %v, want %v", to, area, want)
+		}
+	}
+}
+
+// TestReencryptCopyKeepsUnknownMemberBytes: the copy a checkpoint is built
+// from writes a carried member as it was read, <, > and & included, and
+// shares no memory with its source.
+func TestReencryptCopyKeepsUnknownMemberBytes(t *testing.T) {
+	const member = `"x<y>":{"s":"a<b>c&d","e":"\u003c","n":1.50e0}`
+	const doc = `{"keyslots":{},"tokens":{},"segments":{"0":{"type":"linear","offset":"0","size":"512",` + member + `}},` +
+		`"digests":{"0":{"type":"pbkdf2","keyslots":[],"segments":[],"hash":"sha256","iterations":1000,"salt":"","digest":"",` + member + `}},` +
+		`"config":{"json_size":"12288","keyslots_size":"0",` + member + `},` + member + `}`
+	m := &Metadata{}
+	if err := json.Unmarshal([]byte(doc), m); err != nil {
+		t.Fatal(err)
+	}
+	m.DroppedNullEntries = []DroppedEntry{{Kind: "token", ID: "3"}}
+	want := encodeReencryptFixture(t, m)
+	if n := bytes.Count(want, []byte(member)); n != 4 {
+		t.Fatalf("the source carries %d of 4 members\n%s", n, want)
+	}
+
+	out, err := cloneReencryptMetadata(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := encodeReencryptFixture(t, out); !bytes.Equal(got, want) {
+		t.Errorf("the copy encodes as\n%s\nwant\n%s", got, want)
+	}
+	digest, err := cloneDigest(m.Digests["0"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := MarshalCanonicalJSON(digest); err != nil || !bytes.Contains(got, []byte(member)) {
+		t.Errorf("the digest copy encodes as %s, %v; want it to contain %s", got, err, member)
+	}
+
+	for _, unknown := range []unknownFields{
+		out.unknown, out.Config.unknown, out.Segments["0"].unknown, out.Digests["0"].unknown, digest.unknown,
+	} {
+		for _, raw := range unknown {
+			for i := range raw {
+				raw[i] = 'X'
+			}
+		}
+	}
+	out.DroppedNullEntries[0].ID = "9"
+	if got := encodeReencryptFixture(t, m); !bytes.Equal(got, want) {
+		t.Errorf("writing to the copy changed the source\n%s", got)
+	}
+	if got := m.DroppedNullEntries[0].ID; got != "3" {
+		t.Errorf("writing to the copy changed the source's dropped entry to %q", got)
+	}
+}
+
+// TestSegmentFlagEditsKeepOtherFlagBytes: adding or removing a flag writes
+// the other flags without escaping them.
+func TestSegmentFlagEditsKeepOtherFlagBytes(t *testing.T) {
+	seg := &Segment{unknown: unknownFields{"flags": json.RawMessage(`["a<b>c&d"]`)}}
+	if err := addSegmentFlag(seg, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(seg.unknown["flags"]), `["a<b>c&d","x"]`; got != want {
+		t.Errorf("after the add: flags = %s, want %s", got, want)
+	}
+	removeSegmentFlag(seg, "x")
+	if got, want := string(seg.unknown["flags"]), `["a<b>c&d"]`; got != want {
+		t.Errorf("after the removal: flags = %s, want %s", got, want)
+	}
+}
+
+func TestReencryptWithResilienceRefusals(t *testing.T) {
+	m := parseReencryptFixture(t, reencryptChecksumForward)
+	s := reencryptStateOf(t, m)
+	if _, err := ReencryptWithResilience(nil, s, ReencryptResilienceJournal); err == nil {
+		t.Error("nil metadata accepted")
+	}
+	if _, err := ReencryptWithResilience(m, s, ReencryptResilienceChecksum); err == nil {
+		t.Error("a move to checksum accepted")
+	}
+	shift := parseReencryptFixture(t, reencryptDatashiftBackward)
+	if _, err := ReencryptWithResilience(shift, reencryptStateOf(t, shift), ReencryptResilienceJournal); err == nil {
+		t.Error("a datashift run changed its resilience")
+	}
+	for name, mutate := range map[string]func(*Keyslot){
+		"no area":    func(k *Keyslot) { k.Area = nil },
+		"bad offset": func(k *Keyslot) { k.Area.Offset = "x" },
+		"bad size":   func(k *Keyslot) { k.Area.Size = "-1" },
+	} {
+		c := parseReencryptFixture(t, reencryptChecksumForward)
+		cs := reencryptStateOf(t, c)
+		mutate(c.Keyslots[cs.KeyslotID])
+		if _, err := ReencryptWithResilience(c, cs, ReencryptResilienceNone); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestReencryptCheckpointRefusesMissingDigests(t *testing.T) {
 	tests := []struct {
 		name    string

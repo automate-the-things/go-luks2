@@ -6,6 +6,8 @@ package luks2
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -13,6 +15,7 @@ import (
 
 	"github.com/jeremyhahn/go-luks2/internal/device"
 	"github.com/jeremyhahn/go-luks2/internal/errs"
+	"github.com/jeremyhahn/go-luks2/internal/header"
 	"github.com/jeremyhahn/go-luks2/internal/secret"
 	"github.com/jeremyhahn/go-luks2/internal/volkey"
 )
@@ -30,16 +33,23 @@ type Enrollment struct {
 // alongside the keyslot it went to.
 //
 // It is built on the internals AddRecoveryKey also uses:
-// addKeyslotWithMasterKey for the keyslot, which re-verifies key against the
+// addKeyslotWithMasterKeyAndPriority for the keyslot, which re-verifies key against the
 // header's digests under THIS call's own exclusive lock (the
 // header may have changed since Unlock), and importTokenLocked for the
 // token. key is only ever borrowed; a clone of its bytes is what
-// addKeyslotWithMasterKey consumes, so the caller's Key is unchanged and
+// addKeyslotWithMasterKeyAndPriority consumes, so the caller's Key is unchanged and
 // still theirs to Destroy.
 //
 // If the token write fails, the keyslot is rolled back, as AddRecoveryKey
 // does: a keyslot nothing describes is a live credential indistinguishable from one still in
-// use.
+// use. The same holds for a keyslot that does not open when it is read back. If
+// the rollback fails too, errors.As finds an *OrphanedKeyslotError in the error:
+// it matches ErrOrphanedKeyslot and names the keyslot left on the device.
+//
+// The credential p returns is destroyed before Enroll returns, whether or not
+// it succeeds. An error from p.Passphrase is wrapped, so errors.Is and
+// errors.As still match it. A nil key or p is ErrInvalidArgument; a volume with
+// no free token slot is ErrNoSpace, found before any keyslot is written.
 //
 // The provider runs BEFORE mu and the device lock, and so do AddKeyslot's creation checks on kp and on the credential: a provider
 // that blocks on a FIDO2 touch or a helper process must not hold off
@@ -125,6 +135,7 @@ func (v *Volume) Enroll(ctx context.Context, key *Key, p KeyProvider, kp Keyslot
 
 	priority := onDiskPriority(kp.Priority)
 
+	before := maps.Clone(metadata.Keyslots)
 	var slot int
 	err = secret.Borrow(op, credential, func(raw []byte) error {
 		var ierr error
@@ -132,7 +143,7 @@ func (v *Volume) Enroll(ctx context.Context, key *Key, p KeyProvider, kp Keyslot
 		return ierr
 	})
 	if err != nil {
-		return Enrollment{}, errAt(op, v.path, err)
+		return Enrollment{}, errAt(op, v.path, nameOrphanedKeyslot(err, before, metadata.Keyslots))
 	}
 
 	info := keyslotInfoFromEntry(slot, metadata.Keyslots[strconv.Itoa(slot)])
@@ -165,6 +176,49 @@ func (v *Volume) Enroll(ctx context.Context, key *Key, p KeyProvider, kp Keyslot
 	return Enrollment{Keyslot: info, Token: tokenID}, nil
 }
 
+// nameOrphanedKeyslot gives a failed keyslot addition that matches
+// ErrOrphanedKeyslot an *OrphanedKeyslotError naming the slot, which is the one
+// in after that before lacks: a rollback that fails leaves it in the metadata
+// the addition wrote. The message is unchanged. Any other error, and one that
+// already carries an *OrphanedKeyslotError, is returned as it is.
+func nameOrphanedKeyslot(err error, before, after map[string]*header.Keyslot) error {
+	var typed *OrphanedKeyslotError
+	if !errors.Is(err, ErrOrphanedKeyslot) || errors.As(err, &typed) {
+		return err
+	}
+	for id := range after {
+		if _, existed := before[id]; existed {
+			continue
+		}
+		slot, aerr := strconv.Atoi(id)
+		if aerr != nil {
+			continue
+		}
+		// The addition's one error says both why the keyslot was given up
+		// and why it could not be removed.
+		named := &unverifiedKeyslotError{cause: err, orphan: &OrphanedKeyslotError{Keyslot: slot, Err: err, Cause: err}}
+		if e, ok := err.(*errs.Error); ok && e.Err != nil {
+			named.cause = e.Err
+			return &errs.Error{Kind: e.Kind, Detail: e.Detail, Err: named}
+		}
+		return named
+	}
+	return err
+}
+
+// unverifiedKeyslotError carries the *OrphanedKeyslotError of a keyslot that
+// failed its read-back. It keeps the cause's message, which already says why
+// the keyslot was given up and why it could not be removed; the text of
+// OrphanedKeyslotError would repeat it for each of the two.
+type unverifiedKeyslotError struct {
+	cause  error
+	orphan *OrphanedKeyslotError
+}
+
+func (e *unverifiedKeyslotError) Error() string { return e.cause.Error() }
+
+func (e *unverifiedKeyslotError) Unwrap() []error { return []error{e.cause, e.orphan} }
+
 // UnlockWithProvider opens the volume with a KeyProvider's credential, trying
 // only the keyslots p.Token().Keyslots names -- unlike
 // Unlock, which tries every keyslot bound to the data segment.
@@ -175,6 +229,15 @@ func (v *Volume) Enroll(ctx context.Context, key *Key, p KeyProvider, kp Keyslot
 // the token's order. A named token makes its ignore keyslots eligible, last;
 // only cryptsetup's scan of every token skips them, and this library never
 // chooses a token for the caller.
+//
+// Every keyslot the token names must exist and be bound to the data segment:
+// if one is not, the error is ErrKeyslotNotFound and none of them is tried. A
+// nil p, or a token that names no keyslot, is ErrInvalidArgument. ErrWrongKey
+// means the credential opened none of the keyslots.
+//
+// The credential p returns is destroyed before this returns, and an error from
+// p.Passphrase is wrapped, as in Enroll. The caller owns the returned Key and
+// must Destroy it.
 //
 // The provider runs BEFORE mu and the shared device lock, for the reasons
 // Enroll gives.

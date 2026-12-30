@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -57,6 +58,28 @@ func TestTokenCommandsRefuseABadTokenID(t *testing.T) {
 	}
 }
 
+// An option given where a single-token command expects its device is a usage
+// error that names the option, with or without the token id after it.
+func TestTokenCommandsRefuseAnOptionAsTheDevice(t *testing.T) {
+	for _, verb := range []string{"show", "remove", "exists"} {
+		for _, option := range []string{"--foo", "-x", "--foo=bar"} {
+			for _, args := range [][]string{{option, "0"}, {option}} {
+				e, _, _, stdout, stderr := newTestEnv(&bytes.Buffer{})
+				line := append([]string{"luks2", "token", verb}, args...)
+				if code := dispatch(context.Background(), e, line); code != 1 {
+					t.Errorf("%q: exit status = %d, want 1", line, code)
+				}
+				if want := "usage: token " + verb + ": unknown option " + option; !strings.Contains(stderr.String(), want) {
+					t.Errorf("%q: stderr = %q, want %q", line, stderr.String(), want)
+				}
+				if stdout.Len() != 0 {
+					t.Errorf("%q: stdout = %q, want none", line, stdout.String())
+				}
+			}
+		}
+	}
+}
+
 // TestRunTokenImportFailures covers the input side of import: a --file that
 // cannot be read, JSON that is not a token, and standard input past the bound.
 func TestRunTokenImportFailures(t *testing.T) {
@@ -81,6 +104,30 @@ func TestRunTokenImportFailures(t *testing.T) {
 			t.Fatal("want an error for standard input past the bound")
 		}
 	})
+}
+
+// JSON null is not a token object: a usage error, like any other input that
+// is not one. An object with no type is a token the library refuses.
+func TestTokenImportRefusesJSONNull(t *testing.T) {
+	path := newTestVolumeImage(t, "token-import-null.img")
+	for _, c := range []struct {
+		input string
+		usage bool
+	}{
+		{"null", true},
+		{" null\n", true},
+		{"[]", true},
+		{"{}", false},
+	} {
+		e, _, _, _, stderr := newTestEnv(bytes.NewBufferString(c.input))
+		code := dispatch(context.Background(), e, []string{"luks2", "token", "import", "--file", "-", path, "3"})
+		if code != 1 {
+			t.Errorf("input %q: exit status = %d, want 1", c.input, code)
+		}
+		if got := strings.Contains(stderr.String(), "usage: token import: invalid token JSON"); got != c.usage {
+			t.Errorf("input %q: stderr = %q, usage error = %v, want %v", c.input, stderr.String(), got, c.usage)
+		}
+	}
 }
 
 // TestRunTokenExportRefusesAnUncreatableFile points --file into a directory

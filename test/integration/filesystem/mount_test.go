@@ -20,7 +20,9 @@ import (
 	"github.com/jeremyhahn/go-luks2/test/internal/harness"
 )
 
-// Mount and MakeFilesystem resolve a mapping name through dmcrypt.Lookup before forwarding to pkg/filesystem.
+// harness.Mount and harness.MakeFilesystem resolve a mapping name through
+// dmcrypt.Lookup before forwarding to pkg/filesystem. filesystem.Mount takes the
+// device path itself.
 
 func TestMountUnmount(t *testing.T) {
 	harness.RequireRoot(t)
