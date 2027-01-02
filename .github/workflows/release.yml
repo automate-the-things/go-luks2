@@ -356,9 +356,11 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: false
-          # A dispatched per-push alpha (#635) is a pre-release. A dispatched
-          # final or rc tag is not, and a pushed tag publishes as before.
-          prerelease: ${{ github.event_name == 'workflow_dispatch' && endsWith(needs.verify.outputs.tag, '-alpha') }}
+          # A tag with a suffix (-alpha, -rc.N) is a pre-release, pushed or
+          # dispatched. Verify has refused a tag that is not a plain version.
+          prerelease: ${{ contains(needs.verify.outputs.tag, '-') }}
+          # A candidate stays a draft until it is checked and published by hand.
+          draft: ${{ contains(needs.verify.outputs.tag, '-rc.') }}
           body: ${{ steps.notes.outputs.notes }}
           files: |
             luks-${{ needs.verify.outputs.tag }}-linux-amd64

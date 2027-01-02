@@ -188,10 +188,13 @@ the rollback cannot complete, the error matches `dmcrypt.ErrStillLive`.
 
 ### Key rotation
 
-`(*Volume).Reencrypt(ctx, key, ReencryptParams)` rotates the volume key of an
-inactive volume in place (`pkg/luks2/reencryptvolume.go`). It takes the exclusive
-lock and claims the device with O_EXCL, so a mapped or mounted volume is
-refused with `ErrDeviceInUse`. Checked before anything is
+`(*Volume).Reencrypt(ctx, key, ReencryptParams)` rotates the volume key in
+place (`pkg/luks2/reencryptvolume.go`). It takes the exclusive lock. Without
+`ReencryptParams.Mapping` it also claims the device with O_EXCL, so a mapped or
+mounted volume is refused with `ErrDeviceInUse`. With `Mapping`, the name of the
+volume's active mapping, the volume stays open and mounted: `pkg/dmcrypt`
+suspends the mapping for each hot zone and reloads it with the finished part
+under the new key ([conditions of use](api.md#rotating-an-open-volume)). Checked before anything is
 written: the volume has exactly one segment and is not already in
 reencryption, the new cipher is one `Format` writes (in FIPS mode only
 `aes-xts-plain64`), and `ReencryptParams.Keyslots` names every keyslot bound to
@@ -212,9 +215,9 @@ The online-key-rotation row in [SPEC.md](../SPEC.md#features) asks for more
 than main does. Main already changes the cipher and the key size
 (`ReencryptParams.Cipher` and `KeySize`, the volume's current values by
 default; a new cipher given without a key size takes the smallest size `Format`
-writes for it) and refuses only an authenticated volume. The row still asks for the
-rotation to run on an open, mounted volume, and for the same operation to
-change the integrity mode, so retiring an algorithm is a rotation, never a new
+writes for it), runs on an open, mounted volume (`ReencryptParams.Mapping`) and
+refuses only an authenticated volume. The row still asks for the same operation
+to change the integrity mode, so retiring an algorithm is a rotation, never a new
 volume. Selection follows go-xkms's
 [cryptographic agility contract](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-agility/engineering.md).
 
@@ -411,7 +414,7 @@ gets `*FIPSImportRequiredError` naming `MigrateToFIPS`. Full detail:
 
 No TPM, HSM or KMS code: hardware-backed keys come in through
 `Volume.UnlockWithVolumeKey` or a `KeyProvider`. No LUKS1 opening, no
-reencryption of an open volume and none that moves the data (encrypting a
+reencryption that moves the data (encrypting a
 plain device, decrypting, or the `datashift` modes), and no dm-integrity beyond
 the authenticated LUKS2 segment
 (standalone `integritysetup` volumes, journal encryption or integrity, and
@@ -423,5 +426,5 @@ with cryptsetup itself on the same container:
 | Not provided | Reason |
 |---|---|
 | Resize (`cryptsetup resize`) | A mapping's size is fixed when `dmcrypt.Activate` loads its table, and `pkg/dmcrypt` has no call that reloads a live mapping at a new size |
-| Suspend and resume (`luksSuspend`/`luksResume`) | `pkg/dmcrypt` has no suspend or resume call. Suspending wipes the key from the kernel and resuming asks for a credential again, and no consumer of this library needs that cycle |
+| Suspend and resume (`luksSuspend`/`luksResume`) | `pkg/dmcrypt` exports no suspend or resume call. A key rotation of an open volume suspends the mapping for each hot zone and resumes it, with the keys left in the kernel; that is not `luksSuspend`. There, suspending wipes the key from the kernel and resuming asks for a credential again, and no consumer of this library needs that cycle |
 | KDF benchmark (`cryptsetup benchmark`) | PBKDF2 is calibrated internally, against `KDFParams.IterTime`, each time a keyslot is written without an iteration count. Argon2 costs are set, not measured. Nothing reports throughput as a separate result |
