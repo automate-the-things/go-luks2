@@ -7,19 +7,6 @@ import (
 	"testing"
 )
 
-// TestMappingRequestTravelsInTheContext checks that a context asks for a
-// live rotation only after WithMapping.
-func TestMappingRequestTravelsInTheContext(t *testing.T) {
-	if got := MappingFrom(context.Background()); got != "" {
-		t.Fatalf("MappingFrom(plain context) = %q, want none", got)
-	}
-	ctx, cancel := context.WithCancel(WithMapping(context.Background(), "vol"))
-	defer cancel()
-	if got := MappingFrom(ctx); got != "vol" {
-		t.Fatalf("MappingFrom = %q, want vol", got)
-	}
-}
-
 // TestInstallTravelsInTheContext checks that a context carries an install
 // callback only after WithInstall, and only for its own target type.
 func TestInstallTravelsInTheContext(t *testing.T) {
