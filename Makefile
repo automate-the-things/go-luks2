@@ -2219,6 +2219,7 @@ RELEASE_REMOTE ?= dev
 .PHONY: release release-alpha release-candidate deps-latest
 
 # changelog-assemble folds changelog.d fragments into a new CHANGELOG.md section; review and commit it before the release target.
+# surfacecompat goes first and writes nothing when it refuses: it records the public surfaces as this release, moves the approved breaks to the released part and prints their notes.
 changelog-assemble: export ASM_VERSION := $(value VERSION)
 changelog-assemble: ## Fold changelog.d fragments into a CHANGELOG.md section (VERSION=vX.Y.Z-alpha or vX.Y.Z-rc.N)
 	@test -n "$$ASM_VERSION" || { echo 'ERROR: state the version explicitly: make changelog-assemble VERSION=vX.Y.Z[-alpha|-rc.N] (the same VERSION the release target will take)'; exit 1; }
@@ -2227,8 +2228,10 @@ changelog-assemble: ## Fold changelog.d fragments into a CHANGELOG.md section (V
 	ver="$${ASM_VERSION#v}"; \
 	frags=$$(ls changelog.d/*.md | grep -v '/README\.md$$' || true); \
 	test -n "$$frags" || { echo 'ERROR: changelog.d holds only README.md; nothing to assemble'; exit 1; }; \
+	breaks=$$($(GO) run ./test/tools/surfacecompat release "$$ver"); \
 	{ \
 	  printf '## [%s] - %s\n\n' "$$ver" "$$(date -u +%Y-%m-%d)"; \
+	  test -z "$$breaks" || printf '%s\n\n' "$$breaks"; \
 	  for f in $$frags; do cat "$$f"; printf '\n'; done; \
 	} > .changelog-section; \
 	awk 'NR==FNR { sec = sec $$0 "\n"; next } \
@@ -2239,7 +2242,7 @@ changelog-assemble: ## Fold changelog.d fragments into a CHANGELOG.md section (V
 	rm -f .changelog-section; \
 	rm -f $$frags; \
 	echo "Assembled $$(echo "$$frags" | wc -w) fragment(s) into CHANGELOG.md as [$$ver]."; \
-	echo "Review the diff, then commit CHANGELOG.md and the fragment deletions together."
+	echo "Review the diff, then commit CHANGELOG.md, docs/public-surface-stability and the fragment deletions together."
 
 # RELEASE_RECIPE holds every guard and write; each release target expands it with its own REL_TARGET kind.
 define RELEASE_RECIPE
@@ -2272,6 +2275,12 @@ define RELEASE_RECIPE
 	@# grep's verdict and the check silently never fires -- measured.
 	@frags=$$(ls changelog.d/*.md 2>/dev/null | grep -v '/README\.md$$' || true); \
 	test -z "$$frags" || { echo "ERROR: changelog.d still holds unassembled fragments:"; echo "$$frags" | sed 's/^/  /'; echo "Tagging now would publish a release whose CHANGELOG omits them. Run: make changelog-assemble VERSION=$$REL_VERSION, review, commit, then make $$REL_TARGET."; exit 1; }
+	@# "breaks":[] with the white space gone; a list that cannot be read, or reads otherwise, is refused.
+	@list=$$(tr -d '[:space:]' < docs/public-surface-stability/approved-breaks.json) || list=; \
+	case "$$list" in \
+	  *'"breaks":[]'*) ;; \
+	  *) echo "ERROR: docs/public-surface-stability/approved-breaks.json still holds approved breaks under \"breaks\", or cannot be read. Tagging now would publish a release whose notes omit them. Run: make changelog-assemble VERSION=$$REL_VERSION, review, commit, then make $$REL_TARGET."; exit 1 ;; \
+	esac
 	@ver="## [$${REL_VERSION#v}]"; awk -v ver="$$ver" 'index($$0, ver) == 1 { f = 1 } END { exit f ? 0 : 1 }' CHANGELOG.md || { echo "ERROR: CHANGELOG.md has no \"$$ver\" section heading. Matched LITERALLY and anchored at the line start — an unanchored prose mention does not count, and neither does a near-miss heading"; exit 1; }
 	@# Idempotent: when VERSION already reads this release (the rc.1 case, where
 	@# the file was bumped ahead of the tag) there is nothing to commit, and an

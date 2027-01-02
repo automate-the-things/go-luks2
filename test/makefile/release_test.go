@@ -20,6 +20,12 @@ shift
 exec git "$@"
 `
 
+// The list of approved breaks and its directory.
+const (
+	surfaceDir     = "docs/public-surface-stability"
+	approvedBreaks = surfaceDir + "/approved-breaks.json"
+)
+
 // gitEnv is base with a test identity and without the host's git configuration.
 func gitEnv(base []string) []string {
 	return append(base,
@@ -67,7 +73,7 @@ func releaseFixture(t *testing.T, version string, sections ...string) (work, rem
 	base := t.TempDir()
 	work = filepath.Join(base, "work")
 	remote = filepath.Join(base, "remote.git")
-	for _, d := range []string{work, filepath.Join(work, "changelog.d")} {
+	for _, d := range []string{work, filepath.Join(work, "changelog.d"), filepath.Join(work, surfaceDir)} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -98,6 +104,7 @@ func releaseFixture(t *testing.T, version string, sections ...string) (work, rem
 		"VERSION":               version + "\n",
 		"CHANGELOG.md":          changelog,
 		"changelog.d/README.md": "fragments\n",
+		approvedBreaks:          "{\n  \"frozen\": false,\n  \"breaks\": [],\n  \"released\": []\n}\n",
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(work, name), []byte(body), 0o600); err != nil {
@@ -603,4 +610,173 @@ func TestReleaseFixtureLeavesNoGitRunning(t *testing.T) {
 	if starts == 0 {
 		t.Fatal("the trace2 log records no git at all; it cannot show that none ran maintenance")
 	}
+}
+
+// writeFixture writes files, by path below work.
+func writeFixture(t *testing.T, work string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		file := filepath.Join(work, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// readFixture returns the file at name below work.
+func readFixture(t *testing.T, work, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(work, filepath.FromSlash(name))) // #nosec G304 -- fixture path
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// assembleFixture is releaseFixture at release 1.0.0 with two fragments, the
+// real surfacecompat and a frozen tree whose release had the function Open,
+// which is gone. breaks is the JSON of the approved breaks.
+func assembleFixture(t *testing.T, breaks string) (work, agentGit string) {
+	t.Helper()
+	work, _, agentGit = releaseFixture(t, "1.0.0", "1.0.0")
+	tool := filepath.Join(repoRoot(t), "test/tools/surfacecompat")
+	sources, err := filepath.Glob(filepath.Join(tool, "*.go"))
+	if err != nil || len(sources) == 0 {
+		t.Fatalf("no source of surfacecompat: %v", err)
+	}
+	files := map[string]string{
+		"changelog.d/a.md":                                "### Fixed\n\n- **a**: one.\n",
+		"changelog.d/b.md":                                "### Added\n\n- **b**: two.\n",
+		"test/tools/apidump/surface/luks2.tsv":            "func\tClose\tvolume.go\n",
+		"internal/cli/testdata/surface/luks2-cli.tsv":     "verb\topen\n",
+		"pkg/luks2/testdata/tokens/systemd-recovery.json": "token\n",
+		approvedBreaks:                                    `{"frozen": true, "breaks": ` + breaks + `, "released": []}`,
+		surfaceDir + "/released.json": `{"release": "1.0.0", "listings": {
+			"test/tools/apidump/surface/luks2.tsv": ["func\tClose", "func\tOpen"],
+			"internal/cli/testdata/surface/luks2-cli.tsv": ["verb\topen"]},
+			"goldens": ["` + strings.Repeat("0", 64) + `  pkg/luks2/testdata/tokens/gone.json"]}`,
+	}
+	for _, src := range sources {
+		if !strings.HasSuffix(src, "_test.go") {
+			files["test/tools/surfacecompat/"+filepath.Base(src)] = readFixture(t, tool, filepath.Base(src))
+		}
+	}
+	writeFixture(t, work, files)
+	gitIn(t, work, "add", ".")
+	gitIn(t, work, "commit", "-q", "-m", "breaks")
+	return work, agentGit
+}
+
+// approvedEntries approves the two breaks of assembleFixture for release 1.1.0.
+const approvedEntries = `[
+	{"surface": "test/tools/apidump/surface/luks2.tsv", "change": "removed: func Open", "release": "1.1.0",
+	 "reason": "it leaked a key", "replacement": "OpenVolume", "approval": "#7"},
+	{"surface": "pkg/luks2/testdata/tokens/gone.json", "change": "removed", "release": "1.1.0",
+	 "reason": "it named the slot", "replacement": "the type systemd-recovery", "approval": "#8"}]`
+
+// TestChangelogAssembleWritesTheApprovedBreaks: the section names each approved
+// break, and the list and the record are those of the new release.
+func TestChangelogAssembleWritesTheApprovedBreaks(t *testing.T) {
+	const fragments = "### Fixed\n\n- **a**: one.\n\n### Added\n\n- **b**: two.\n\n"
+	const before = "# Changelog\n\n"
+	const after = "## [1.0.0] - 2026-01-01\n\n- entry\n\n"
+	// section is the changelog's text between before and after, without the
+	// heading, whose date is the day of the test.
+	section := func(t *testing.T, work string) string {
+		t.Helper()
+		log := readFixture(t, work, "CHANGELOG.md")
+		body, hasBefore := strings.CutPrefix(log, before+"## [1.1.0] - ")
+		body, hasAfter := strings.CutSuffix(body, after)
+		_, body, hasHeading := strings.Cut(body, "\n\n")
+		if !hasBefore || !hasAfter || !hasHeading {
+			t.Fatalf("no new section above the old one:\n%s", log)
+		}
+		return body
+	}
+
+	t.Run("approved breaks", func(t *testing.T) {
+		work, agentGit := assembleFixture(t, approvedEntries)
+		if out, ok := runTarget(t, work, agentGit, "changelog-assemble", "VERSION=v1.1.0"); !ok {
+			t.Fatalf("make changelog-assemble failed:\n%s", out)
+		}
+		want := "### Changed — BREAKING: approved breaks of the public surfaces\n\n" +
+			"- **public-surface-stability**: `test/tools/apidump/surface/luks2.tsv`: `removed: func Open`. " +
+			"Reason: it leaked a key. Use instead: OpenVolume. Approval: #7.\n" +
+			"- **public-surface-stability**: `pkg/luks2/testdata/tokens/gone.json`: `removed`. " +
+			"Reason: it named the slot. Use instead: the type systemd-recovery. Approval: #8.\n\n" + fragments
+		if got := section(t, work); got != want {
+			t.Errorf("section:\n%s\nwant:\n%s", got, want)
+		}
+		var list struct {
+			Breaks, Released []struct{ Approval string }
+		}
+		if err := json.Unmarshal([]byte(readFixture(t, work, approvedBreaks)), &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Breaks) != 0 || len(list.Released) != 2 || list.Released[0].Approval != "#7" || list.Released[1].Approval != "#8" {
+			t.Errorf("the entries did not move: %+v", list)
+		}
+		if record := readFixture(t, work, surfaceDir+"/released.json"); !strings.Contains(record, `"release": "1.1.0"`) || strings.Contains(record, "Open") {
+			t.Errorf("the record is not that of 1.1.0:\n%s", record)
+		}
+		// What it wrote is what the release target takes.
+		gitIn(t, work, "add", ".")
+		gitIn(t, work, "commit", "-q", "-m", "assemble")
+		if out, ok := runRelease(t, work, agentGit, "v1.1.0"); !ok {
+			t.Errorf("make release refused the assembled tree:\n%s", out)
+		}
+	})
+	t.Run("no entry", func(t *testing.T) {
+		work, agentGit := assembleFixture(t, "[]")
+		writeFixture(t, work, map[string]string{approvedBreaks: `{"frozen": false, "breaks": [], "released": []}`})
+		if out, ok := runTarget(t, work, agentGit, "changelog-assemble", "VERSION=v1.1.0"); !ok {
+			t.Fatalf("make changelog-assemble failed:\n%s", out)
+		}
+		if got := section(t, work); got != fragments {
+			t.Errorf("section:\n%s\nwant the fragments alone:\n%s", got, fragments)
+		}
+	})
+	t.Run("break without an entry", func(t *testing.T) {
+		work, agentGit := assembleFixture(t, "[]")
+		out, ok := runTarget(t, work, agentGit, "changelog-assemble", "VERSION=v1.1.0")
+		if ok || !strings.Contains(out, "removed: func Open") {
+			t.Errorf("a break no entry names was assembled (ok=%v):\n%s", ok, out)
+		}
+		if got := gitIn(t, work, "status", "--porcelain"); got != "" {
+			t.Errorf("the refusal wrote the tree: %q", got)
+		}
+	})
+}
+
+// TestReleaseRefusesAnEntryNotMoved: no target tags a release whose notes omit
+// an approved break, or whose list cannot be read.
+func TestReleaseRefusesAnEntryNotMoved(t *testing.T) {
+	refused := func(t *testing.T, target, version, list string) {
+		t.Helper()
+		work, remote, agentGit := releaseFixture(t, "0.0.0", strings.TrimPrefix(version, "v"))
+		if list == "" {
+			gitIn(t, work, "rm", "-q", approvedBreaks)
+		} else {
+			writeFixture(t, work, map[string]string{approvedBreaks: list})
+			gitIn(t, work, "add", ".")
+		}
+		gitIn(t, work, "commit", "-q", "-m", "list")
+		out, ok := runTarget(t, work, agentGit, target, "VERSION="+version)
+		if ok || !strings.Contains(out, "still holds approved breaks") || !strings.Contains(out, "make changelog-assemble VERSION="+version) {
+			t.Errorf("make %s not refused (ok=%v):\n%s", target, ok, out)
+		}
+		if got := gitIn(t, work, "tag", "--list") + gitIn(t, remote, "tag", "--list"); got != "" {
+			t.Errorf("a tag was cut on a refusal: %q", got)
+		}
+	}
+	// A reason that quotes an empty list does not pass for one.
+	entry := `{"frozen": true, "breaks": [{"reason": "\"breaks\": []"}], "released": []}`
+	for _, tgt := range releaseTargets {
+		t.Run(tgt.target, func(t *testing.T) { refused(t, tgt.target, tgt.version, entry) })
+	}
+	t.Run("no list", func(t *testing.T) { refused(t, "release", "v1.0.0", "") })
+	t.Run("no breaks member", func(t *testing.T) { refused(t, "release", "v1.0.0", `{"frozen": true}`) })
 }
