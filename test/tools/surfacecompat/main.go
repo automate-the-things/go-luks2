@@ -14,9 +14,10 @@
 // golden again does not accept a break. It needs no tag and no network.
 //
 // It compares only when docs/public-surface-stability/approved-breaks.json
-// has "frozen" set to true. What counts as a break is in
-// docs/public-surface-stability/architecture.md. Every break is reported, one
-// a line as "<surface file>: <change>", and the command exits 1. A malformed
+// has "frozen" set to true, and accepts a break only when an entry of "breaks"
+// in that file names it. An entry that names no break fails. What counts as a break is in
+// docs/public-surface-stability/architecture.md. Every other break is reported,
+// one a line as "<surface file>: <change>", and the command exits 1. A malformed
 // command line exits 2.
 package main
 
@@ -41,7 +42,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "surfacecompat: %v: surfacecompat [ROOT]\n", ErrUsage)
 		return 2
 	}
-	release, err := Check(os.DirFS(root))
+	release, approved, err := CheckApproved(os.DirFS(root))
 	switch {
 	case errors.Is(err, ErrBroken):
 		fmt.Fprintf(stderr, "surfacecompat: %v\nrecording a listing or a golden again accepts no break; see docs/public-surface-stability/architecture.md\n", err)
@@ -51,6 +52,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	case release == "":
 		fmt.Fprintln(stdout, "surfacecompat: not frozen, nothing compared with a release")
+	case len(approved) > 0:
+		fmt.Fprintf(stdout, "surfacecompat: every public surface holds what %s had, except:\n", release)
+		for _, a := range approved {
+			fmt.Fprintf(stdout, "  approved (%s): %s\n", a.Approval, a.change())
+		}
 	default:
 		fmt.Fprintf(stdout, "surfacecompat: every public surface holds what %s had\n", release)
 	}
