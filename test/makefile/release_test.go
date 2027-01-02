@@ -490,31 +490,32 @@ func TestReleaseAlphaRefusesWhenThereIsNoAlphaTagToCountFrom(t *testing.T) {
 }
 
 // TestReleaseAlphaNeverDerivesAVersionAtOrBelowAnExistingTag: semver order, not
-// the alpha count alone, decides. An rc or a final release outranks the alpha of
-// the same X.Y.Z, and a higher tag of any kind outranks a lower alpha. Local and
-// remote-only tags both count. Every case is refused with nothing written.
+// the alpha count alone, decides. A final release outranks the alpha of the same
+// X.Y.Z and every lower alpha. Local and remote-only tags both count. Every case
+// is refused with nothing written, and the refusal names the first alpha above
+// the final release, the one the push job makes from the same tags.
 func TestReleaseAlphaNeverDerivesAVersionAtOrBelowAnExistingTag(t *testing.T) {
 	cases := []struct {
 		name       string
 		tags       []string
 		remoteOnly []string
 		blocker    string
+		above      string
 	}{
-		{"rc of the same X.Y.Z, local", []string{"v0.3.1-alpha", "v0.3.2-rc.1"}, nil, "v0.3.2-rc.1"},
-		{"final of the same X.Y.Z, remote only", []string{"v0.3.1-alpha", "v0.3.2"}, []string{"v0.3.2"}, "v0.3.2"},
-		{"rc of a higher X.Y.Z", []string{"v0.9.5-alpha", "v1.0.0-rc.3"}, nil, "v1.0.0-rc.3"},
-		{"final of a higher X.Y.Z, remote only", []string{"v0.9.5-alpha", "v1.2.0"}, []string{"v1.2.0"}, "v1.2.0"},
+		{"final of the same X.Y.Z, remote only", []string{"v0.3.1-alpha", "v0.3.2"}, []string{"v0.3.2"}, "v0.3.2", "v0.3.3-alpha"},
+		{"final of a higher X.Y.Z, remote only", []string{"v0.9.5-alpha", "v1.2.0"}, []string{"v1.2.0"}, "v1.2.0", "v1.2.1-alpha"},
+		{"final with its candidate", []string{"v1.0.9-alpha", "v1.1.0-rc.1", "v1.1.0"}, nil, "v1.1.0", "v1.1.1-alpha"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			work, remote, agentGit := releaseFixture(t, "0.0.0", "0.3.2-alpha", "0.9.6-alpha")
+			work, remote, agentGit := releaseFixture(t, "0.0.0", "0.3.2-alpha", "0.9.6-alpha", "1.0.10-alpha")
 			tagFixture(t, work, c.tags, c.remoteOnly)
 			head := gitIn(t, work, "rev-parse", "HEAD")
 			out, ok := runTarget(t, work, agentGit, "release-alpha")
 			if ok {
 				t.Fatalf("make release-alpha succeeded; want refusal:\n%s", out)
 			}
-			for _, want := range []string{"does not outrank the existing tag " + c.blocker, "state the version explicitly: make release-alpha VERSION=vX.Y.Z-alpha"} {
+			for _, want := range []string{"does not outrank the existing tag " + c.blocker + " ", "The next alpha above it is " + c.above + ".", "state the version explicitly: make release-alpha VERSION=vX.Y.Z-alpha"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("refusal does not say %q:\n%s", want, out)
 				}
@@ -524,6 +525,37 @@ func TestReleaseAlphaNeverDerivesAVersionAtOrBelowAnExistingTag(t *testing.T) {
 			}
 			if got := remoteTags(t, remote); !slices.Equal(got, slices.Sorted(slices.Values(c.tags))) {
 				t.Errorf("remote tags changed on a refusal: %q", got)
+			}
+		})
+	}
+}
+
+// TestReleaseAlphaLeavesCandidatesOut: a release candidate, local or on the
+// remote only, neither moves the alpha line nor stops it, as in the push job.
+func TestReleaseAlphaLeavesCandidatesOut(t *testing.T) {
+	cases := []struct {
+		name       string
+		tags       []string
+		remoteOnly []string
+		want       string
+	}{
+		{"candidate above the alphas", []string{"v1.0.9-alpha", "v1.1.0-rc.1"}, nil, "v1.0.10-alpha"},
+		{"candidate of the same X.Y.Z", []string{"v0.3.1-alpha", "v0.3.2-rc.1"}, nil, "v0.3.2-alpha"},
+		{"candidate of a higher X.Y.Z, remote only", []string{"v0.9.5-alpha", "v1.0.0-rc.3"}, []string{"v1.0.0-rc.3"}, "v0.9.6-alpha"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			work, remote, agentGit := releaseFixture(t, "1.1.0-rc.1", strings.TrimPrefix(c.want, "v"))
+			tagFixture(t, work, c.tags, c.remoteOnly)
+			out, ok := runTarget(t, work, agentGit, "release-alpha")
+			if !ok {
+				t.Fatalf("make release-alpha failed:\n%s", out)
+			}
+			if want := "Next alpha: " + c.want + " "; !strings.Contains(out, want) {
+				t.Errorf("output does not announce %q:\n%s", want, out)
+			}
+			if got, want := remoteTags(t, remote), slices.Sorted(slices.Values(append(c.tags, c.want))); !slices.Equal(got, want) {
+				t.Errorf("remote tags = %q, want %q", got, want)
 			}
 		})
 	}

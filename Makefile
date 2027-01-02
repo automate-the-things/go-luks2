@@ -2284,7 +2284,7 @@ define RELEASE_RECIPE
 	@echo "Released $$REL_VERSION (signed, annotated, single tag pushed)"
 endef
 
-# release-alpha with no VERSION derives the next alpha from local and remote tags, refusing when it would not be above every existing tag, then runs RELEASE_RECIPE in a nested make.
+# release-alpha with no VERSION derives the next alpha from local and remote tags, leaving release candidates out and refusing when it would not be above every stable tag, then runs RELEASE_RECIPE in a nested make.
 define ALPHA_DERIVE
 	@test -n "$$REL_REMOTE" || { echo 'ERROR: RELEASE_REMOTE is empty — set it to the git remote that serves this module'; exit 1; }
 	@git remote get-url "$$REL_REMOTE" >/dev/null 2>&1 || { echo "ERROR: no git remote named $$REL_REMOTE. Set RELEASE_REMOTE; the next alpha cannot be derived without its tags"; exit 1; }
@@ -2298,12 +2298,11 @@ define ALPHA_DERIVE
 	test -n "$$latest" || { echo "ERROR: no vX.Y.Z-alpha tag exists, locally or on $$REL_REMOTE, to count from. Nothing to derive: state the version explicitly: make $$REL_TARGET VERSION=$$REL_SHAPE"; exit 1; }; \
 	oldifs="$$IFS"; IFS=.; set -- $$latest; IFS="$$oldifs"; \
 	next="$$1.$$2.$$(( $$3 + 1 ))"; \
-	top=$$(printf '%s\n' "$$tags" | grep -E "^v$$core(-alpha|-rc\.[1-9][0-9]*)?$$" | sed 's/^v//; s/-.*$$//' | byver || true); \
+	top=$$(printf '%s\n' "$$tags" | grep -E "^v$$core$$" | sed 's/^v//' | byver || true); \
 	hi=$$(printf '%s\n%s\n' "$$top" "$$next" | byver); \
 	if test "$$hi" != "$$next" || test "$$top" = "$$next"; then \
-	  topre=$$(printf '%s' "$$top" | sed 's/\./\\./g'); \
-	  blocker=$$(printf '%s\n' "$$tags" | grep -E "^v$$topre(-|$$)" | sort -V | tail -n 1); \
-	  echo "ERROR: the next alpha after v$$latest-alpha would be v$$next-alpha, which does not outrank the existing tag $$blocker (an rc or a final release outranks the alpha of the same X.Y.Z). To choose a version above it, state the version explicitly: make $$REL_TARGET VERSION=$$REL_SHAPE"; exit 1; \
+	  oldifs="$$IFS"; IFS=.; set -- $$top; IFS="$$oldifs"; \
+	  echo "ERROR: the next alpha after v$$latest-alpha would be v$$next-alpha, which does not outrank the existing tag v$$top (a final release outranks the alpha of the same X.Y.Z). The next alpha above it is v$$1.$$2.$$(( $$3 + 1 ))-alpha. To choose a version above it, state the version explicitly: make $$REL_TARGET VERSION=$$REL_SHAPE"; exit 1; \
 	fi; \
 	v="v$$next-alpha"; \
 	echo "Next alpha: $$v (PATCH + 1 on the highest alpha tag, v$$latest-alpha; tags read from the checkout and $$REL_REMOTE)"; \

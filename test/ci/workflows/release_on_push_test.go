@@ -210,6 +210,9 @@ func TestReleaseOnPushBumpsTagsAndDispatches(t *testing.T) {
 		{"final release", []string{"v1.0.3-rc.1", "v1.0.3"}, "v1.0.4-alpha"},
 		{"numeric, not lexical", []string{"v1.0.9", "v1.0.10-alpha"}, "v1.0.11-alpha"},
 		{"a lower tag pushed last", []string{"v2.1.0-alpha", "v1.9.9"}, "v2.1.1-alpha"},
+		{"a candidate above the alphas", []string{"v1.0.9-alpha", "v1.1.0-rc.1"}, "v1.0.10-alpha"},
+		{"several candidates above the alphas", []string{"v1.0.9-alpha", "v1.1.0-rc.9 v1.1.0-rc.10", "v1.2.0-rc.1"}, "v1.0.10-alpha"},
+		{"a stable version after its candidate", []string{"v1.0.9-alpha", "v1.1.0-rc.1", "v1.1.0"}, "v1.1.1-alpha"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work, origin, head := releaseRepo(t, tc.tags...)
@@ -235,22 +238,55 @@ func TestReleaseOnPushBumpsTagsAndDispatches(t *testing.T) {
 			}
 		})
 	}
+	t.Run("only candidates", func(t *testing.T) {
+		work, origin, head := releaseRepo(t, "v1.1.0-rc.1", "v1.1.0-rc.2")
+		env, rec := fakeGH(t)
+		env = append(env, sshSigning(t, "")...)
+		rc, out := runIn(t, work, script, append(env, "HEAD_SHA="+head)...)
+		if rc == 0 {
+			t.Fatalf("want a failure: there is no tag to count from\n%s", out)
+		}
+		if want := "::error::every v* tag is a release candidate"; !strings.Contains(out, want) {
+			t.Errorf("the job must say %q:\n%s", want, out)
+		}
+		if tags := git(t, origin, "tag", "--list"); tags != "v1.1.0-rc.1\nv1.1.0-rc.2" {
+			t.Errorf("origin's tags changed: %q", tags)
+		}
+		if calls := ghCalls(t, rec); calls != "" {
+			t.Errorf("gh was called: %q", calls)
+		}
+	})
 }
 
 func TestReleaseOnPushStopsOnATaggedCommit(t *testing.T) {
 	script := runScript(t, stepBlock(t, job(t, releaseOnPush(t), "tag"), releaseOnPushStep))
-	work, origin, head := releaseRepo(t, "v1.0.3-rc.1")
-	git(t, work, "tag", "-a", "v1.0.3", "-m", "hand", head)
-	git(t, work, "push", "-q", "origin", "v1.0.3")
-	env, rec := fakeGH(t)
-	if rc, out := runIn(t, work, script, append(env, "HEAD_SHA="+head)...); rc != 0 {
-		t.Fatalf("a commit a hand tag names must stop with success; rc %d\n%s", rc, out)
-	}
-	if tags := git(t, origin, "tag", "--list"); tags != "v1.0.3\nv1.0.3-rc.1" {
-		t.Errorf("origin's tags changed: %q", tags)
-	}
-	if calls := ghCalls(t, rec); calls != "" {
-		t.Errorf("gh was called: %q", calls)
+	for _, tc := range []struct {
+		name, earlier, tag string
+	}{
+		{"a stable version", "v1.0.3-rc.1", "v1.0.3"},
+		{"a candidate", "v1.0.9-alpha", "v1.1.0-rc.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, origin, head := releaseRepo(t, tc.earlier)
+			git(t, work, "tag", "-a", tc.tag, "-m", "hand", head)
+			git(t, work, "push", "-q", "origin", tc.tag)
+			before := git(t, origin, "tag", "--list")
+			env, rec := fakeGH(t)
+			env = append(env, sshSigning(t, "")...)
+			rc, out := runIn(t, work, script, append(env, "HEAD_SHA="+head)...)
+			if rc != 0 {
+				t.Fatalf("a commit a hand tag names must stop with success; rc %d\n%s", rc, out)
+			}
+			if want := "is already tagged (" + tc.tag; !strings.Contains(out, want) {
+				t.Errorf("the job must say %q:\n%s", want, out)
+			}
+			if tags := git(t, origin, "tag", "--list"); tags != before {
+				t.Errorf("origin's tags changed from %q to %q", before, tags)
+			}
+			if calls := ghCalls(t, rec); calls != "" {
+				t.Errorf("gh was called: %q", calls)
+			}
+		})
 	}
 }
 
@@ -319,6 +355,21 @@ func TestReleaseOnPushFollowsCommitOrder(t *testing.T) {
 		}
 		if calls := ghCalls(t, rec); calls != "" {
 			t.Errorf("gh was called: %q", calls)
+		}
+	})
+	t.Run("older than a candidate, newer than the last alpha", func(t *testing.T) {
+		work, origin, _ := releaseRepo(t, "v1.0.9-alpha", "", "v1.1.0-rc.1")
+		between := git(t, work, "rev-parse", "HEAD~2")
+		env, rec := fakeGH(t)
+		env = append(env, sshSigning(t, "")...)
+		if rc, out := runIn(t, work, script, append(env, "HEAD_SHA="+between)...); rc != 0 {
+			t.Fatalf("rc %d\n%s", rc, out)
+		}
+		if tags := git(t, origin, "tag", "--list", "*-alpha", "--points-at", between); tags != "v1.0.10-alpha" {
+			t.Errorf("the commit below the candidate has alpha tags %q, want v1.0.10-alpha", tags)
+		}
+		if got, want := ghCalls(t, rec), "workflow run release.yml --ref v1.0.10-alpha"; got != want {
+			t.Errorf("gh called with %q, want %q", got, want)
 		}
 	})
 	t.Run("a dropped run is covered by the next", func(t *testing.T) {
@@ -596,12 +647,17 @@ func TestReleaseVerifyTagAgainstVersion(t *testing.T) {
 		{"workflow_dispatch", "v1.0.3-alpha", "1.0.3-alpha", true},
 		{"workflow_dispatch", "v2.0.0-alpha", "1.10.0", true},
 		{"workflow_dispatch", "v1.0.10-alpha", "1.0.9", true},
-		{"workflow_dispatch", "v1.0.3-alpha", "1.0.3-rc.1", false},
 		{"workflow_dispatch", "v1.0.3-alpha", "1.0.3", false},
-		{"workflow_dispatch", "v1.0.2-alpha", "1.0.3-rc.1", false},
+		{"workflow_dispatch", "v1.0.10-alpha", "1.1.0", false},
 		{"workflow_dispatch", "v1.0.9-alpha", "1.0.10", false},
 		{"workflow_dispatch", "v1.0.04-alpha", "1.0.3", false},
 		{"workflow_dispatch", "v1.0.4-alpha", "1.0.3-beta", false},
+		// A candidate in VERSION is no floor for a dispatched alpha.
+		{"workflow_dispatch", "v1.0.10-alpha", "1.1.0-rc.1", true},
+		{"workflow_dispatch", "v1.0.3-alpha", "1.0.3-rc.1", true},
+		{"workflow_dispatch", "v1.0.2-alpha", "1.0.3-rc.1", true},
+		{"workflow_dispatch", "v1.0.10-alpha", "1.1.0-rc.0", false},
+		{"push", "v1.0.10-alpha", "1.1.0-rc.1", false},
 		// A dispatched tag that is not an alpha: equal to VERSION.
 		{"workflow_dispatch", "v1.0.4-rc.1", "1.0.3", false},
 		{"workflow_dispatch", "v1.0.3", "1.0.3", true},
