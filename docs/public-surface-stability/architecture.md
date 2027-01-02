@@ -152,10 +152,13 @@ aliases, no upgrade path. The cleanest API wins.
   `approved-breaks.json` beside this page, in the change that makes the break,
   with the surface, the exact change, the release, the reason, what to use
   instead and the reference of the approval. A guard accepts exactly that
-  change, an entry that matches no difference fails the build, the project
-  owner approves each change to the list, and recording a listing or a golden
-  again accepts no break ([the entries](#approved-breaks)). The release
-  notes are written from the entries ([at a release](#at-a-release));
+  change, until its release an entry that matches no difference fails the
+  build, the project owner approves each change to the list, and recording a
+  listing or a golden again accepts no break ([the entries](#approved-breaks)).
+  After its release an entry stays in the released part of the list
+  (`released`), as the record for the guards that compare with older releases.
+  The release notes are written from the entries
+  ([at a release](#at-a-release));
 - when a draft standard a surface follows changes, the new form is added beside
   the old one, and both are written and tested until the old one may go.
 
@@ -351,8 +354,8 @@ its approval.
 These fail the build:
 
 - a break no entry names;
-- an entry that names no break, in a tree that is not frozen too, so the list
-  cannot be filled in advance;
+- an entry of `breaks` that names no break, in a tree that is not frozen too, so
+  the list cannot be filled in advance;
 - an entry with a missing, empty or unknown field, or one listed twice;
 - an entry whose `surface` is not in `released.json`.
 
@@ -363,8 +366,7 @@ These fail the build:
 
 1. writes `released.json` from the tree, as the record of that version;
 2. moves every entry from `breaks` to `released`, because the difference it
-   names ends with the new record. After its release an entry stays in
-   `released`, where it accepts no break;
+   names ends with the new record;
 3. prints one line per entry. They come first in the new section of
    `CHANGELOG.md`, under the heading `Changed — BREAKING: approved breaks of the
    public surfaces`, and give the surface, the change, the reason, what to use
