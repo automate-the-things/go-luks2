@@ -367,6 +367,24 @@ func TestOnlineRotationLoadsInAPrivateKeyring(t *testing.T) {
 	}
 }
 
+// TestOnlineRotationCheckRefusesANameActivateRefuses: the check a rotation
+// runs before its first write refuses an invalid mapping name.
+func TestOnlineRotationCheckRefusesANameActivateRefuses(t *testing.T) {
+	f, _ := liveFakes(t, "vol")
+	target := layoutTarget(liveLayout(t))
+	for _, name := range []string{"bad/name", "has space", "..", strings.Repeat("n", MaxNameLength+1)} {
+		if err := ValidateName(name); !errors.Is(err, ErrInvalidName) {
+			t.Fatalf("ValidateName(%q) = %v, want ErrInvalidName", name, err)
+		}
+		if err := reencryptlive.Check(context.Background(), name, liveHeaderUUID, target); !errors.Is(err, ErrInvalidName) {
+			t.Fatalf("Check(%q) = %v, want ErrInvalidName", name, err)
+		}
+	}
+	if len(f.suspended) != 0 || len(f.loaded) != 0 {
+		t.Fatalf("Check suspended %d / loaded %d", len(f.suspended), len(f.loaded))
+	}
+}
+
 func TestOnlineRotationCheckerRegistered(t *testing.T) {
 	prev := reencryptlive.SetChecker(nil)
 	reencryptlive.SetChecker(prev)

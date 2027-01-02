@@ -14,9 +14,12 @@ import (
 	"github.com/jeremyhahn/go-luks2/internal/errs"
 )
 
-// blkidNothingFound and blkidAmbivalent are the exit statuses blkid(8) gives
-// a low-level probe (-p) that identified nothing, and one that found more
-// than one signature it cannot choose between.
+// blkidNothingFound and blkidAmbivalent are exit statuses blkid(8) documents
+// for a low-level probe (-p): it identified nothing, and it found more than
+// one signature it cannot choose between.
+//
+// blkidNothingFound does not mean the device is empty. blkid from util-linux
+// 2.41.5 also exits 2, with no output, when it finds more than one signature.
 const (
 	blkidNothingFound = 2
 	blkidAmbivalent   = 8
@@ -36,7 +39,9 @@ func probeOutputRunner(ctx context.Context, name string, args ...string) ([]byte
 // It refuses rather than guesses. Nothing identified, more than one
 // signature, or a signature that is not a filesystem (another LUKS
 // container, swap, a RAID or LVM member) is an error matching
-// ErrNotDetected, naming what was found.
+// ErrNotDetected. The error names what was found when blkid reports it; blkid
+// can fail to tell an empty device from one with more than one signature, and
+// the error then says that it may be either.
 //
 // The Type is blkid's own name for the filesystem and need not be one in
 // Supported(): ext2 and btrfs are reported as such, and a member of a ZFS
@@ -61,7 +66,7 @@ func probeFilesystem(ctx context.Context, run commandRunner, devicePath string) 
 	if err != nil {
 		switch exitStatus(err) {
 		case blkidNothingFound:
-			return "", &Error{Kind: ErrNotDetected, Detail: devicePath + " carries no signature blkid recognizes; make a filesystem on it first, or name the type explicitly"}
+			return "", &Error{Kind: ErrNotDetected, Detail: devicePath + " may be empty or may carry more than one signature: blkid identified no filesystem on it; list its signatures with wipefs --no-act, which changes nothing, or name the type explicitly"}
 		case blkidAmbivalent:
 			return "", &Error{Kind: ErrNotDetected, Detail: devicePath + " carries more than one filesystem signature, and blkid cannot tell which is current; name the type explicitly"}
 		default:

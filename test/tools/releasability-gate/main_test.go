@@ -389,6 +389,32 @@ func TestRun_AStripAtPublishFileNotExportIgnoredFails(t *testing.T) {
 	}
 }
 
+// TestGateFailsOnAnExportedCallOfAStrippedWorkflow: a published workflow that
+// calls one the archive leaves out is a finding, named with its caller; the same
+// call of a published workflow is none.
+func TestGateFailsOnAnExportedCallOfAStrippedWorkflow(t *testing.T) {
+	tree := func(called string) indexReader {
+		return entriesOf(map[string]string{
+			".github/workflows/ci.yml":         "jobs:\n  call:\n    uses: ./.github/workflows/" + called + "\n",
+			".github/workflows/codeql.yml":     "on: workflow_call\n",
+			".github/workflows/signatures.yml": "on: workflow_call\n",
+		})
+	}
+	code, stdout, stderr := runGate(".", tree("codeql.yml"))
+	if code != exitDirty {
+		t.Fatalf("exit = %d, want %d; stderr %q", code, exitDirty, stderr)
+	}
+	if !strings.Contains(stderr, ".github/workflows/ci.yml: line 3 calls ./.github/workflows/codeql.yml, which is stripped at publish") {
+		t.Errorf("report does not name the caller and the stripped workflow:\n%s", stderr)
+	}
+	if stdout != "" {
+		t.Errorf("a failing gate printed a verdict: %q", stdout)
+	}
+	if code, _, stderr := runGate(".", tree("signatures.yml")); code != exitClean {
+		t.Errorf("a call of a published workflow: exit = %d, want %d; stderr:\n%s", code, exitClean, stderr)
+	}
+}
+
 // TestRun_TrackedAgentFilesPassARealIndex: tracked agent files pass and are listed as stripped; a script beside them fails, as does each once not export-ignored.
 func TestRun_TrackedAgentFilesPassARealIndex(t *testing.T) {
 	attributes, err := os.ReadFile(filepath.Join(moduleRoot(t), labstrings.GitAttributes)) // #nosec G304 -- this module's own .gitattributes

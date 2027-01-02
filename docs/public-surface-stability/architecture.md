@@ -155,8 +155,10 @@ aliases, no upgrade path. The cleanest API wins.
   difference fails the build; then it stays in the released part of the list as
   the record, for the guards that compare with older releases. The project
   owner approves each entry, and recording a
-  listing or a golden again accepts no break. The list is planned
-  ([#838](../../../../issues/838));
+  listing or a golden again accepts no break. The list,
+  `approved-breaks.json`, and the comparison with the last release are in
+  place; reading its entries is planned
+  ([#838](../../../../issues/838)), and until then no entry accepts a break;
 - when a draft standard a surface follows changes, the new form is added beside
   the old one, and both are written and tested until the old one may go.
 
@@ -225,6 +227,34 @@ Each guard fails the build on an incompatible change.
   deliberate change: it reruns the tests with `LUKS2_SURFACE_UPDATE=1`, which
   rewrites the listing and every golden from the tree. Commit the diff with
   the change, under the same rule as an API listing diff.
+- **The comparison with the last release.** The guards above hold the code to
+  the files in the tree. `test/tools/surfacecompat`, the last step of
+  `make api-diff`, holds those files to what the last release had, so
+  `make api-baseline` accepts no break. It reads two files beside this page and
+  needs no tag and no network:
+
+  - `approved-breaks.json`: while `frozen` is `false`, as today, nothing is
+    compared with a release. It becomes `true` with the platform's production
+    release of version 1, on the project owner's word.
+  - `released.json`: the release it records (`release`), the lines of each
+    listing (`listings`; an API line without its file column) and the SHA-256
+    of each golden and release volume (`goldens`, as the lines `sha256sum`
+    writes). A frozen tree without it
+    fails. An automatic alpha does not write it. The `v1.0.3-rc.1` record holds
+    the listings, goldens and volumes of the tree at the time the record was
+    added, as that release had no listings.
+
+  | Surface file | A break | Not a break |
+  |---|---|---|
+  | `test/tools/apidump/surface/*.tsv` | a line gone or changed; an `ifacemethods` line that gains a name, because an implementation outside the module no longer satisfies the interface | an added line or file; a `fields` line that only gains names; a declaration moved to another file |
+  | `internal/cli/testdata/surface/luks2-cli.tsv` | a line gone or changed | an added line |
+  | the other goldens there, except `text-*.golden` | rewritten or removed | an added file |
+  | `pkg/*/testdata/tokens/`, `pkg/*/testdata/releases/` | rewritten or removed | an added file |
+
+  The `text-*.golden` files are text for people and are not compared. Each
+  break is one line that names the file and the change:
+  `test/tools/apidump/surface/luks2.tsv: removed: func Open`, `changed:
+  <old line> => <new line>`, or `rewritten: sha256 <old> => <new>`.
 - **The two-way interop matrix.** `test/integration/interop/compatmatrix_test.go`
   (`TestCompatMatrix`, `TestCompatCryptsetupFormats`,
   `TestCompatLibraryFormats`) formats volumes with each tool and opens and

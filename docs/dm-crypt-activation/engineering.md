@@ -1,6 +1,6 @@
 # dm-crypt activation — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27 against 1e5abf54
 > Conflicts with this document are defects. Fix them here first.
 
 Design and boundaries: [architecture.md](architecture.md).
@@ -43,7 +43,7 @@ cause it can act on and fall back to either umbrella.
 ## Invariants
 
 - Every entry point (`Activate`, `Deactivate`, `Lookup`, `CheckKeyring`)
-  refuses a cancelled context first. `Activate`, `Deactivate` and `Lookup`
+  refuses a canceled context first. `Activate`, `Deactivate` and `Lookup`
   then run `ValidateName`; an invalid name never reaches device-mapper.
 - `Activate` never writes key bytes into the dm-crypt table, and never holds
   them in a plain `[]byte` or string. The key is borrowed from its enclave at
@@ -55,7 +55,7 @@ cause it can act on and fall back to either umbrella.
   names it; or the error matches `ErrStillLive`, because the removal could not
   be confirmed. The rollback never removes a target it did not create (matching
   dm UUID and device number).
-- The rollback is not cancellable. A cancelled caller still gets it.
+- The rollback cannot be canceled. A canceled caller still gets it.
 - The keyring entry is released before the key borrow closes, on every path
   including a panic. A failed release fails the activation, even when the load
   and resume succeeded, and the mapping is rolled back.
@@ -66,8 +66,8 @@ cause it can act on and fall back to either umbrella.
 - `Deactivate` on a name with no target is `ErrNotActive`, not success.
   Removal itself is not idempotent.
 - Two concurrent `Activate` calls for one name: the kernel's refusal of the
-  second create is `ErrActive`, and the loser does not roll back (it created
-  nothing).
+  second create is `ErrActive`, and the loser never removes the winner's
+  mapping. It rolls back only a `<name>_dif` it created itself.
 - A dm UUID is `CRYPT-LUKS2-<header uuid, dashes removed>-<name>`, cut to 128
   bytes. It is cut once, at creation, because the kernel cuts it and every
   later identity check compares against the stored value.
@@ -111,11 +111,11 @@ out.
 | Sentinel | Returned when | Caller can |
 |---|---|---|
 | `ErrInvalidName` | `ValidateName` refuses the name | Fix the name |
-| `ErrActive` | `Activate` found the name in use, or lost the create race | Pick another name, or `Lookup` and reuse |
+| `ErrActive` | `Activate` found the name in use, lost the create race, or found `<name>_dif` in use for an authenticated volume | Pick another name, or `Lookup` and reuse; the detail gives the name that is taken |
 | `ErrNotActive` | `Deactivate` or `Lookup` found no target under the name | Treat as already closed |
 | `ErrBusy` | `Deactivate` could not remove a target something holds open, after the retry budget | Find and release the holder; `dmsetup remove --deferred` |
 | `ErrStillLive` | `Activate` failed after its create and could not confirm the removal, or `Deactivate` could not remove `<name>_dif` | Close the name the message gives: `Deactivate(<name>)`, or `dmsetup remove <name>_dif` for a leftover integrity device; a plaintext mapping may exist |
-| `ErrNodeUnverified` | No `/dev` node could be made or confirmed to name the new target | Treat as a failed activation (it was rolled back) |
+| `ErrNodeUnverified` | The entry at a node path is neither a symlink nor a block device, so it is not replaced, or `/dev/mapper/<name>` does not name the new target after it was made. A node that cannot be created is `ErrPermissionDenied` or `luks2.ErrIO` | Treat as a failed activation (it was rolled back) |
 | `ErrDeviceChanged` | The target was replaced between create and load/resume, or an authenticated volume's path no longer names its device; a removed target is `luks2.ErrIO` | Retry the whole activation |
 | `ErrPermissionDenied` | The process lacks the privilege for device-mapper; a refused keyring is `ErrKeyringBlocked` (CLI exit 1) | Run as root |
 | `ErrIntegerOverflow` | A negative sector size reached a narrowing conversion | Treat as a corrupt descriptor |
@@ -149,21 +149,26 @@ unverifiable node, an inspection error during rollback (reported as
 `ErrStillLive`, not as success), and an identity the caller cannot establish
 before a `Deactivate` removal.
 
-`luks2.ErrDeviceInUse`, `luks2.ErrDeviceCacheStale` and the other shared
-device kinds are not raised by this package.
+Of the device kinds shared with `pkg/luks2`, this package raises only
+`ErrPermissionDenied` and `ErrDeviceChanged`. `luks2.ErrDeviceInUse`,
+`luks2.ErrDeviceCacheStale` and the others can come only from the `pkg/luks2`
+calls that read the header and describe the target.
 
 ## Configuration
 
 None. There are no options, environment variables or files. The retry budget
 for a transient device-mapper hold is a constant of `internal/dm` (3 seconds,
-20 ms initial delay, backing off).
+20 ms initial delay, backing off). So is the wait for udev to make
+`/dev/mapper/<name>` (3 seconds, checked every 100 ms), after which `Activate`
+makes the entry itself.
 
 ## Persistence
 
 None for activation: the mapping lives in the kernel; the keyring entry lives
 from table load to resume. `pkg/dmcrypt/formatintegrity.go` does write the
-medium: `Volume.Format` of an authenticated segment has it write the
-dm-integrity superblock and zero the data area.
+medium: `Volume.Format` of an authenticated segment has it zero the superblock
+sectors, load a dm-integrity table so that the kernel writes a new superblock,
+and write zeros over the data area through a temporary mapping.
 
 ## Test strategy
 
@@ -174,9 +179,13 @@ dm-integrity superblock and zero the data area.
   dm-integrity load and superblock read, so the stacked order, both
   rollbacks and the teardown order are unit-tested too.
 - `TestCompatIntegrityVolumeOpensOverDmIntegrity` (interop suite) formats
-  with `cryptsetup --integrity hmac-sha256` at 256- and 512-bit keys, reads
+  with cryptsetup (`hmac-sha256` at 256- and 512-bit keys, `hmac-sha512` at
+  512, and `aead` over `aes-gcm-random` at 256), reads
   back through this package what cryptsetup wrote and the reverse, and
   compares both `dmsetup table` lines with cryptsetup's own open.
+  `TestCompatOurIntegrityVolumeOpensInCryptsetup` opens in cryptsetup what
+  this module formatted and wrote, compares the same tables, and requires a
+  flipped byte on the medium to read back as an I/O error.
 - `errorshape_test.go` pins that `Error` is the module error shape and that
   the sentinels carry a `dmcrypt: ` prefix, or `luks2: ` for the shared ones.
 - The real-kernel tests need root and live in `test/integration/dmcrypt`.
@@ -193,4 +202,5 @@ dm-integrity superblock and zero the data area.
 ## Observability
 
 None. This package does not log. Failures are typed errors; the detail text
-names the target and the remedy.
+says what failed, and gives the remedy for a held target, a target that may
+still be live and a keyring failure.

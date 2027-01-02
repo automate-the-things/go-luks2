@@ -62,6 +62,9 @@ which can describe a device as it was before the last `Make`. `Detect` refuses
 rather than guesses: nothing found, more than one signature, or a signature
 that is not a filesystem (a LUKS container, swap, a RAID or LVM member) is
 `ErrNotDetected`. `Mount` with no type runs the same probe, so it inherits that.
+`blkid` can exit 2 with no output both for an empty device and for one with more
+than one signature. The error then says that the device may be either, and points
+to `wipefs --no-act`, which lists the signatures and changes nothing.
 
 ## Data flow
 

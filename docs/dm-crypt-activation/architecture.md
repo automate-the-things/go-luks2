@@ -224,8 +224,12 @@ that thread's credentials.
 - No inline-key fallback, and no activation without root.
 - No multi-segment layouts: `Target` maps the one segment the header
   describes.
-- No standalone dm-integrity (integritysetup), no integrity journal
-  options, and no online reencryption.
+- No standalone dm-integrity (integritysetup) and no integrity journal
+  options.
+- No exported call that suspends or reloads a mapping. Importing the package
+  registers the driver that does so for a key rotation of an open volume, which
+  a caller asks for with `luks2.ReencryptParams.Mapping`
+  ([volumes](../volumes/architecture.md#key-rotation)).
 - No logging. Failures are typed errors returned to the caller.
 
 The same kernel-keyring behavior is described from the volume side in

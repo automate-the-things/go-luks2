@@ -655,8 +655,8 @@ does not stop a `core_pattern` that pipes to a handler; the dumpable flag does.
 
 ## Offline reencryption data path
 
-The rotation runs offline, on an inactive device only (see **Open volumes**
-below). `pkg/luks2/reencrypt.go` rewrites a volume from an old volume key to a new
+The rotation runs on an inactive device, or over the active mapping that
+`ReencryptParams.Mapping` names (see **Open volumes** below). `pkg/luks2/reencrypt.go` rewrites a volume from an old volume key to a new
 one in place, following cryptsetup's `lib/luks2/luks2_reencrypt.c`. It is cut
 to key rotation: reencrypt mode, forward direction, checksum, journal or none
 resilience, data under one of the ciphers `Format` writes, reencryption
@@ -685,6 +685,7 @@ type ReencryptParams struct {
 	Resilience string                  // "" is journal; checksum; none
 	Keyslots   []ReencryptKeyslot      // every keyslot of the old key
 	Progress   func(ReencryptProgress) // after each hot zone; may be nil
+	Mapping    string                  // the active mapping; "" is an inactive volume
 }
 type ReencryptKeyslot struct { Slot int; Pass enclave.ByteAccess }
 type ReencryptProgress struct { Done, Total uint64 } // bytes of data
@@ -694,8 +695,9 @@ type ReencryptProgress struct { Done, Total uint64 } // bytes of data
 destroys both. `ResumeReencrypt` (cryptsetup `reencrypt --resume-only`)
 takes one passphrase, opens the old and the new key with it from the
 keyslots of the old and new digests, and runs to the end; only `Progress`
-may be set, since everything else is on the header. Both take the volume's
-exclusive device lock and an exclusive claim of the device for the whole run.
+and `Mapping` may be set, since everything else is on the header. Both take the
+volume's exclusive device lock for the whole run and, without a `Mapping`, an
+exclusive claim of the device.
 
 **Keyslot rebinding** (cryptsetup `src/utils_reencrypt.c`, `init_passphrase`
 and `_add_new_keyslot`). The rotation replaces the key under every keyslot
@@ -765,7 +767,8 @@ of the second kind, since the final header is written before that wipe.
 **Errors**. `ErrInvalidArgument`: a nil key or passphrase, no keyslots or an
 incomplete list, an unknown resilience, `Reencrypt` on a volume already in
 reencryption, `ResumeReencrypt` on one that is not, or with anything but
-`Progress` set.
+`Progress` and `Mapping` set; a `Mapping` that is not this volume's, or whose
+table is not the one the rotation expects.
 `ErrWrongKey`: a key that does not match the data segment's digest, a
 credential that does not open its slot, or a resume passphrase that does not
 open both keys. `ErrUnsupported`: datashift, backward, encrypt, decrypt, a data segment with integrity, a cipher or key size
@@ -773,16 +776,20 @@ open both keys. `ErrUnsupported`: datashift, backward, encrypt, decrypt, a data 
 segment. `ErrFIPSNotApproved`: a cipher or keyslot KDF that FIPS mode refuses.
 `ErrNoSpace`: no free keyslot, or no room in the header, for the new key's
 keyslots. `ErrInvalidHeader`: a data segment the device cannot hold, or
-recorded progress that does not fit it. `ErrDeviceInUse`: the volume is open.
+recorded progress that does not fit it. `ErrDeviceInUse`: the volume is open
+and no `Mapping` is set. The errors of a run with a `Mapping` are in
+[api.md](api.md#rotating-an-open-volume).
 
-**Open volumes**. Only an inactive device is rewritten: a mapped or mounted
-volume fails the exclusive claim with `ErrDeviceInUse` before anything is read
-or written. No exported field, option or method changes that. The engine for a
-mounted volume is in the tree, for this module's own tests; it is requested
-through `internal/reencryptlive.WithMapping` and offers no guarantee to
-callers.
+**Open volumes**. Without `ReencryptParams.Mapping` only an inactive device is
+rewritten: a mapped or mounted volume fails the exclusive claim with
+`ErrDeviceInUse` before anything is read or written. With it, `Reencrypt` and
+`ResumeReencrypt` rotate the volume over its active mapping while it stays
+mounted. The field is the only way to ask for that. The driver is
+`pkg/dmcrypt`'s, registered when the package is imported; a program without it
+gets `ErrUnsupported`. The conditions of use are in
+[api.md](api.md#rotating-an-open-volume).
 
-That engine follows cryptsetup's dm reload of the hot zone: before each zone
+The engine follows cryptsetup's dm reload of the hot zone: before each zone
 the mapping is suspended, the zone is rewritten, and a table mapping the
 finished prefix under the new key and the rest under the old is loaded and
 resumed. A mapping that is already suspended, or carries a pending inactive

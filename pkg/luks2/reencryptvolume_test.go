@@ -589,11 +589,12 @@ func TestReencryptStillRefused(t *testing.T) {
 	}
 }
 
-// TestPublicAPIOffersNoMountedRotation holds the public API to the feature
-// spec, which rotates an inactive volume only: a mapping is requested through
-// an internal package, never by an exported field or method.
-func TestPublicAPIOffersNoMountedRotation(t *testing.T) {
-	want := []string{"Cipher", "KeySize", "Resilience", "Keyslots", "Progress"}
+// TestReencryptParamsExportsExactFields holds ReencryptParams to its exact
+// exported fields, so an option joins the public API only on purpose: Mapping
+// is the one way to name an active mapping. WithTarget, which hands the driver
+// its target, stays out of Volume's exported methods.
+func TestReencryptParamsExportsExactFields(t *testing.T) {
+	want := []string{"Cipher", "KeySize", "Resilience", "Keyslots", "Progress", "Mapping"}
 	var got []string
 	for _, f := range reflect.VisibleFields(reflect.TypeFor[ReencryptParams]()) {
 		if f.IsExported() {

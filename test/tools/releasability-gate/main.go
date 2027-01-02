@@ -6,7 +6,8 @@
 // every entry in the git index of the checkout it is given -- the staged
 // content, not the working tree, because the index is what the next commit
 // carries -- and fails on a fleet address, hostname or owner path in any of
-// them, and on any tracked file the public release must not carry.
+// them, on any tracked file the public release must not carry, and on a
+// published workflow that calls a workflow or action the release leaves out.
 //
 // It is a command and not a test because it needs the git index, and this
 // module's package tests also run where there is none: the integration image
@@ -109,6 +110,8 @@ func run(args []string, read indexReader, p policy, stdout, stderr io.Writer) in
 	}
 	// The strip is mechanical only for a file the archive leaves out.
 	unpublishable = append(unpublishable, labstrings.NotExportIgnored(entries, p.strip)...)
+	// A published workflow whose call the archive leaves unresolved does not start.
+	unpublishable = append(unpublishable, labstrings.MissingWorkflowCalls(entries, p.strip)...)
 
 	if len(findings) > 0 || len(unpublishable) > 0 {
 		fmt.Fprint(stderr, "this tree cannot be published as it stands:\n\n")
