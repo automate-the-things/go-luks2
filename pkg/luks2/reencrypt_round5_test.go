@@ -308,7 +308,7 @@ func TestResumeRefusesACheckpointTooLargeBeforeSuspending(t *testing.T) {
 	first := &fakeLive{}
 	first.install(t)
 	v := rotOpen(t, f.path, onlineSys(crashSys("write the hot zone header", 1)))
-	if _, err := v.Reencrypt(onVol(), rotUnlock(t, v), ReencryptParams{Keyslots: rotSlot0(t)}); !errors.Is(err, errReencTestCrash) {
+	if _, err := v.Reencrypt(context.Background(), rotUnlock(t, v), ReencryptParams{Mapping: onVol, Keyslots: rotSlot0(t)}); !errors.Is(err, errReencTestCrash) {
 		t.Fatalf("Reencrypt: %v, want the injected crash", err)
 	}
 	reencTestFillHeader(t, f.path)
@@ -316,7 +316,7 @@ func TestResumeRefusesACheckpointTooLargeBeforeSuspending(t *testing.T) {
 	again := &fakeLive{}
 	again.install(t)
 	v2 := rotOpen(t, f.path, onlineSys(reencTestSys()))
-	_, err := v2.ResumeReencrypt(onVol(), txnPassphrase(t, conformancePassphrase), ReencryptParams{})
+	_, err := v2.ResumeReencrypt(context.Background(), txnPassphrase(t, conformancePassphrase), ReencryptParams{Mapping: onVol})
 	if err == nil || !strings.Contains(err.Error(), "does not fit the header's JSON area") {
 		t.Fatalf("ResumeReencrypt with no room for a checkpoint: %v", err)
 	}

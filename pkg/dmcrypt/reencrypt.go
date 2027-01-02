@@ -19,8 +19,8 @@ import (
 )
 
 // pkg/luks2's rotation engine drives a live mapping through this driver:
-// linking pkg/dmcrypt in registers it. Only this module can ask for such a
-// run (reencryptlive.WithMapping); the public API rotates inactive volumes.
+// linking pkg/dmcrypt in registers it. A caller asks for such a run with
+// luks2.ReencryptParams.Mapping.
 //
 // The driver checks a pending table (checkOwnLoad) and resumes it in two
 // ioctls, and the kernel offers no step that does both: a process with

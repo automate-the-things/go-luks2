@@ -63,6 +63,28 @@ type ReencryptParams struct {
 	// runs on the caller's goroutine with the volume lock held, so it must
 	// not call any Volume method: such a call deadlocks.
 	Progress func(ReencryptProgress)
+	// Mapping names the volume's active dm-crypt mapping, as
+	// dmcrypt.Activate takes it, and rotates the volume while it stays open
+	// and mounted. Empty rotates an inactive volume. A name Activate would
+	// refuse, or one that is not the volume's own active mapping, is refused
+	// before anything is written. So is ReencryptResilienceNone, with
+	// ErrUnsupported.
+	//
+	// The program must import pkg/dmcrypt, which registers the driver that
+	// suspends and reloads the mapping; without it the run is refused with
+	// ErrUnsupported before anything is written.
+	//
+	// Nothing but the mapping may use the backing device during the run. A
+	// checksum run cryptsetup started is recovered correctly only where the
+	// device writes each 512-byte sector whole. Neither is fully checked.
+	//
+	// A failure, or a crash, after a hot zone's data write leaves the mapping
+	// suspended: neither the old nor the new table maps a half-written zone
+	// right, so I/O to the volume waits, without a bound, until a
+	// ResumeReencrypt with the same Mapping recovers the zone, reloads the
+	// mapping and resumes it. No timer resumes it: that would expose the
+	// half-written zone.
+	Mapping string
 }
 
 // ReencryptKeyslot is one keyslot to rebind and the credential that opens
@@ -170,10 +192,13 @@ func reencryptFIPSCipher(mode fips.Mode, cipher string) error {
 // under a newly generated key, rebinds every keyslot of the current key to
 // the new one, and returns the new key. The run keeps cryptsetup's on-disk
 // reencryption state, so an interrupted run resumes with ResumeReencrypt or
-// with cryptsetup reencrypt --resume-only.
+// with cryptsetup reencrypt --resume-only, after cryptsetup repair <device>
+// when the run stopped inside its hot zone.
 //
-// The volume must be inactive: a mapped or mounted one is refused with
-// ErrDeviceInUse. Every parameter is checked before anything is written.
+// Without p.Mapping the volume must be inactive: a mapped or mounted one is
+// refused with ErrDeviceInUse. With p.Mapping the volume stays open, and
+// mounted, while its key is replaced. Every parameter is checked before
+// anything is written.
 //
 // A data segment that carries integrity (dm-integrity under dm-crypt) is
 // refused with ErrUnsupported before any header write: a sector rewrite
@@ -209,11 +234,10 @@ func (v *Volume) Reencrypt(ctx context.Context, key *Key, p ReencryptParams) (*K
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	// An offline run, the only one the public API can ask for, claims the
-	// device exclusively, so a mapped or mounted volume fails with
-	// ErrDeviceInUse; an online run shares the device with the mapping it
-	// names.
-	mapping := reencryptlive.MappingFrom(ctx)
+	// A run without a mapping claims the device exclusively, so a mapped or
+	// mounted volume fails with ErrDeviceInUse; an online run shares the
+	// device with the mapping it names.
+	mapping := p.Mapping
 	if mapping == "" {
 		claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
 		if err != nil {
@@ -402,13 +426,17 @@ func borrowPasses(op string, slots []ReencryptKeyslot, acc []reencryptRebind, fn
 // ResumeReencrypt continues an interrupted key rotation, whether this
 // package or cryptsetup started it. pass opens a keyslot of the old and of
 // the new volume key, as cryptsetup reencrypt --resume-only requires. Only
-// p.Progress may be set; the run's other parameters are the ones on disk.
+// p.Progress and p.Mapping may be set; the run's other parameters are the
+// ones on disk.
 //
-// The volume must be inactive, as for Reencrypt.
+// Without p.Mapping the volume must be inactive, as for Reencrypt. With it
+// the run continues over the active mapping, which an interrupted online run
+// may have left suspended. An online run whose mapping is gone, as after a
+// power cut, resumes without one.
 func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p ReencryptParams) (*Key, error) {
 	const op = "Volume.ResumeReencrypt"
 	if p.Cipher != "" || p.KeySize != 0 || p.Resilience != "" || len(p.Keyslots) != 0 {
-		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "a resumed rotation takes its parameters from the header; only Progress may be set"})
+		return nil, errAt(op, v.path, &errs.Error{Kind: ErrInvalidArgument, Detail: "a resumed rotation takes its parameters from the header; only Progress and Mapping may be set"})
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -430,11 +458,10 @@ func (v *Volume) ResumeReencrypt(ctx context.Context, pass enclave.ByteAccess, p
 	if err != nil {
 		return nil, errAt(op, v.path, err)
 	}
-	// An offline run, the only one the public API can ask for, claims the
-	// device exclusively, so a mapped or mounted volume fails with
-	// ErrDeviceInUse; an online run shares the device with the mapping it
-	// names.
-	mapping := reencryptlive.MappingFrom(ctx)
+	// A run without a mapping claims the device exclusively, so a mapped or
+	// mounted volume fails with ErrDeviceInUse; an online run shares the
+	// device with the mapping it names.
+	mapping := p.Mapping
 	if mapping == "" {
 		claimed, err := locked.Claim(ctx, "reencrypt the volume", os.O_RDWR|os.O_EXCL, v.sys.openFile)
 		if err != nil {
