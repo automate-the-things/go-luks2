@@ -152,10 +152,13 @@ aliases, no upgrade path. The cleanest API wins.
   `approved-breaks.json` beside this page, in the change that makes the break,
   with the surface, the exact change, the release, the reason, what to use
   instead and the reference of the approval. A guard accepts exactly that
-  change, an entry that matches no difference fails the build, the project
-  owner approves each change to the list, and recording a listing or a golden
-  again accepts no break ([the entries](#approved-breaks)). Writing the
-  release notes from the entries is planned ([#838](../../../../issues/838));
+  change, until its release an entry that matches no difference fails the
+  build, the project owner approves each change to the list, and recording a
+  listing or a golden again accepts no break ([the entries](#approved-breaks)).
+  After its release an entry stays in the released part of the list
+  (`released`), as the record for the guards that compare with older releases.
+  Moving the entries there at a release, and writing the release notes from
+  them, are planned ([#838](../../../../issues/838));
 - when a draft standard a surface follows changes, the new form is added beside
   the old one, and both are written and tested until the old one may go.
 
