@@ -79,8 +79,9 @@ func (d *digests) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// approvals is the list of approved breaks. An entry is not read here, so
-// none accepts a break.
+// approvals is the list of approved breaks: whether the surfaces are frozen,
+// the entries readApproved reads, and the entries of earlier releases, which
+// accept no break.
 type approvals struct {
 	Frozen   *bool             `json:"frozen"`
 	Breaks   []json.RawMessage `json:"breaks"`

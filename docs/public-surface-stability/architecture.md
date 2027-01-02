@@ -363,7 +363,8 @@ These fail the build:
 
 1. writes `released.json` from the tree, as the record of that version;
 2. moves every entry from `breaks` to `released`, because the difference it
-   names ends with the new record. The tool reads `breaks` only;
+   names ends with the new record. After its release an entry stays in
+   `released`, where it accepts no break;
 3. prints one line per entry. They come first in the new section of
    `CHANGELOG.md`, under the heading `Changed — BREAKING: approved breaks of the
    public surfaces`, and give the surface, the change, the reason, what to use
