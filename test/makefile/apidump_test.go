@@ -105,3 +105,15 @@ func TestAPIDumpHelpNamesOnlyWhatItPrints(t *testing.T) {
 	}
 	t.Fatal("Makefile has no api-dump target")
 }
+
+// TestAPIDiffRunsTheReleaseComparison wants the comparison with the last
+// release as the last step of api-diff: it holds the listings and goldens the
+// steps before it hold the code to.
+func TestAPIDiffRunsTheReleaseComparison(t *testing.T) {
+	recipe, _ := runMake(t, environ(inheritedMakeVars, nil), "-n", "api-diff")
+	lines := strings.Split(strings.TrimSpace(recipe), "\n")
+	last := lines[len(lines)-1]
+	if !strings.HasSuffix(strings.TrimSpace(last), " run ./test/tools/surfacecompat") {
+		t.Errorf("api-diff ends with %q, want the run of ./test/tools/surfacecompat:\n%s", last, recipe)
+	}
+}
