@@ -217,6 +217,10 @@ var runSizeExempt = map[string]runExemption{
 	// the name, so one exemption covers both.
 	"code-review.yml: Require a Codex approval of the head, or a no-review change": {
 		"code-review-template v5.16.0's step (31,656 characters) plus 2,000", 33656},
+	"code-review.yml: Review the head with codex as uid 1000": {
+		"code-review-template v5.24.0's step (21,104 characters) plus 2,000", 23104},
+	"code-review-claude.yml: Wait for the Codex verdict or its unavailable marker": {
+		"code-review-claude-template v1.3.9's step (21,960 characters) plus 2,000", 23960},
 }
 
 // stepNameAt returns the name of the step whose key is on line i (0-based):

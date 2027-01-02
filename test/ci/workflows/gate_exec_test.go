@@ -154,13 +154,13 @@ func TestCIGateScriptDecides(t *testing.T) {
 		results  map[string]string // overrides; every other job is success
 		env      map[string]string // preflight values over gateEnvDefaults
 		wantExit int
-		wantLine string
+		wantLine string // "" on a pass: the script exits 0 and prints no FAIL line
 	}
 	var cases []gateCase
 	for _, ft := range []string{"true", "false"} {
-		cases = append(cases, gateCase{name: "all success/FULL_TIER=" + ft, fullTier: ft, wantLine: "CI gate passed."})
+		cases = append(cases, gateCase{name: "all success/FULL_TIER=" + ft, fullTier: ft})
 	}
-	cases = append(cases, gateCase{name: "all success/NIGHTLY=true", fullTier: "true", nightly: "true", wantLine: "CI gate passed."})
+	cases = append(cases, gateCase{name: "all success/NIGHTLY=true", fullTier: "true", nightly: "true"})
 	// A docs-only PR excuses the image job's skip; integration and FIPS are the
 	// full tier (v1.67), which a docs-only PR never selects (ci:full turns the
 	// docs-only scope off).
@@ -169,7 +169,7 @@ func TestCIGateScriptDecides(t *testing.T) {
 		allCodeSkipped[j] = "skipped"
 	}
 	cases = append(cases,
-		gateCase{name: "code tier skipped/docs-only", fullTier: "false", results: allCodeSkipped, env: map[string]string{"DOCS_ONLY": "true"}, wantLine: "CI gate passed."},
+		gateCase{name: "code tier skipped/docs-only", fullTier: "false", results: allCodeSkipped, env: map[string]string{"DOCS_ONLY": "true"}},
 		gateCase{name: "code tier skipped/FULL_TIER=false", fullTier: "false", results: allCodeSkipped, wantExit: 1, wantLine: "FAIL " + codeTier[0] + " (skipped)"},
 		gateCase{name: "code tier skipped/FULL_TIER=true", fullTier: "true", results: allCodeSkipped, wantExit: 1, wantLine: "FAIL " + codeTier[0] + " (skipped)"},
 	)
@@ -269,9 +269,9 @@ func TestCIGateScriptDecides(t *testing.T) {
 		gateCase{name: "gitleaks=skipped/push", fullTier: "true", results: map[string]string{"gitleaks": "skipped"}, env: map[string]string{"DIFF_EVENT": "false"}, wantLine: "SKIP gitleaks (pull_request and merge_group only)"},
 		gateCase{name: "gitleaks=skipped/pull_request", fullTier: "false", results: map[string]string{"gitleaks": "skipped"}, wantExit: 1, wantLine: "FAIL gitleaks (skipped)"},
 		gateCase{name: "gitleaks=failure/push", fullTier: "true", results: map[string]string{"gitleaks": "failure"}, env: map[string]string{"DIFF_EVENT": "false"}, wantExit: 1, wantLine: "FAIL gitleaks (failure)"},
-		gateCase{name: "refused", fullTier: "false", env: map[string]string{"SCHEDULE_GUARD": "refused"}, wantExit: 1, wantLine: "FAIL preflight (refused: a workflow_dispatch off main or a PR from lane-ckpt/*; see its log)"},
-		gateCase{name: "schedule unreadable", fullTier: "true", nightly: "true", env: map[string]string{"SCHEDULE": "true", "SCHEDULE_GUARD": "unreadable"}, wantExit: 1, wantLine: "FAIL preflight (verdict 'unreadable': the guarded jobs skipped because the guard could not read the API; see its log)"},
-		gateCase{name: "schedule run", fullTier: "true", nightly: "true", env: map[string]string{"SCHEDULE": "true"}, wantLine: "CI gate passed."},
+		gateCase{name: "refused", fullTier: "false", env: map[string]string{"SCHEDULE_GUARD": "refused"}, wantExit: 1, wantLine: "FAIL schedule-guard (refused: a workflow_dispatch off main or a PR from lane-ckpt/*; see its log)"},
+		gateCase{name: "schedule unreadable", fullTier: "true", nightly: "true", env: map[string]string{"SCHEDULE": "true", "SCHEDULE_GUARD": "unreadable"}, wantExit: 1, wantLine: "FAIL schedule-guard (verdict 'unreadable': the bigdisk jobs skipped because the guard could not read the API; see its log)"},
+		gateCase{name: "schedule run", fullTier: "true", nightly: "true", env: map[string]string{"SCHEDULE": "true"}},
 	)
 	for _, ft := range []string{"", "TRUE", "1", "yes"} {
 		cases = append(cases, gateCase{name: "FULL_TIER=" + ft, fullTier: ft, wantExit: 1, wantLine: "FAIL FULL_TIER is '" + ft + "', neither true nor false"})
@@ -297,8 +297,14 @@ func TestCIGateScriptDecides(t *testing.T) {
 			if code != c.wantExit {
 				t.Errorf("exit %d, want %d; output:\n%s", code, c.wantExit, out)
 			}
-			if !containsLine(out, c.wantLine) {
+			if c.wantLine != "" && !containsLine(out, c.wantLine) {
 				t.Errorf("output lacks the line %q:\n%s", c.wantLine, out)
+			}
+			if c.wantLine == "" && c.wantExit != 0 {
+				t.Error("a refused case names no line it wants")
+			}
+			if c.wantExit == 0 && strings.Contains("\n"+out, "\nFAIL ") {
+				t.Errorf("the gate passed and printed a FAIL line:\n%s", out)
 			}
 		})
 	}

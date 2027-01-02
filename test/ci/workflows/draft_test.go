@@ -78,7 +78,7 @@ const (
 	// registry miss and hosted image jobs. go-luks2 has no merge queue skip
 	// term: Race, FIPS and Merged Tree, which take the image too, are never
 	// skipped by a merge queue proof. CI Gate reads it `once`.
-	toolchainJobIf = "${{ github.server_url == 'https://github.com' && " + guardRun + " && needs.preflight.outputs.toolchain_hit == 'false' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') }}"
+	toolchainJobIf = "${{ github.server_url == 'https://github.com' && " + guardRun + " && needs.preflight.outputs.toolchain_hit == 'false' && needs.preflight.outputs.docs_push != 'true' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') }}"
 	// integrationImageJobIf is the integration-image job's, its handover and
 	// merge queue terms removed: wherever the image job runs, and never on a
 	// draft. CI Gate reads it `code`.
@@ -295,14 +295,14 @@ func TestLintGatesJob(t *testing.T) {
 	}
 }
 
-// ciHeader is line 1 of ci.yml: ci-template v1.86.1's header, verbatim.
-const ciHeader = "# ci-template: v1.86.1 — canonical CI for all first-party Go repos."
+// ciHeader is line 1 of ci.yml: ci-template v1.89.2's header, verbatim.
+const ciHeader = "# ci-template: v1.89.2 — canonical CI for all first-party Go repos."
 
 // TestCIHeaderNamesTheTemplateVersion: line 1 names the template revision the
 // workflow is an instance of.
 func TestCIHeaderNamesTheTemplateVersion(t *testing.T) {
 	ci := readFile(t, ".github/workflows/ci.yml")
 	if first, _, _ := strings.Cut(ci, "\n"); first != ciHeader {
-		t.Errorf("ci.yml's first line is %q, want the v1.86.1 header %q", first, ciHeader)
+		t.Errorf("ci.yml's first line is %q, want the v1.89.2 header %q", first, ciHeader)
 	}
 }

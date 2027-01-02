@@ -802,18 +802,18 @@ func reviewRuns(fix map[string]string, head string, runs [][3]string) {
 // base and head) once; since v5.12.12 (ruling 1084) a twin whose "Codex review" job is queued or in progress
 // fails the gate at once, naming that run, whose own gate posts the head's
 // check. It never sleeps, and an API error still fails closed. Its timeout
-// is 10 minutes, since no wait is left to budget for.
+// is 25 minutes (v5.24.0): a slow path to GitHub, not a wait, is budgeted for.
 func TestGateNeverWaitsForATwinReview(t *testing.T) {
 	cr := codeReview(t)
-	if !strings.Contains(cr, "# code-review-template: v5.21.0 ") {
-		t.Errorf("%s: not template v5.21.0", codeReviewWorkflow)
+	if !strings.Contains(cr, "# code-review-template: v5.24.0 ") {
+		t.Errorf("%s: not template v5.24.0", codeReviewWorkflow)
 	}
 	gate := regexp.MustCompile(`(?ms)^  gate:\n.*?(?:^  [a-z]|\z)`).FindString(cr)
 	if gate == "" {
 		t.Fatalf("%s: no gate job", codeReviewWorkflow)
 	}
-	if !regexp.MustCompile(`(?m)^    timeout-minutes: 10$`).MatchString(gate) {
-		t.Errorf("gate: timeout-minutes is not 10")
+	if !regexp.MustCompile(`(?m)^    timeout-minutes: 25$`).MatchString(gate) {
+		t.Errorf("gate: timeout-minutes is not 25")
 	}
 	g := gateStep(t)
 	if strings.Contains(g, "sleep") {

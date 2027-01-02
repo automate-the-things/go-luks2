@@ -57,7 +57,7 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 		// No "make test" stage: it re-ran the default-tag unit suite the
 		// unit legs run (TestImageJobRunsNoSeparateMakeTest).
 		network := where.network
-		name := stage + " (toolchain image)"
+		name := stage // the template's step name is the stage
 		jobText, jobSteps := image, steps
 		if where.job == "lint" {
 			jobText, jobSteps = lint, lintSteps
@@ -82,8 +82,8 @@ func TestImageJobRunsEveryToolchainStageInTheImage(t *testing.T) {
 	// after a failed one, so one run reports every stage (ci-template v1.21).
 	// v1.24 may narrow a step further: off on a docs-only change, or on the
 	// full tier only; never wider. The template may close the line with its
-	// version marker (`# v1.78 (pilot)`, `# v1.84.0`).
-	keepsRunning := regexp.MustCompile(`\n        if: \$\{\{ !cancelled\(\) && env\.TOOLCHAIN_IMAGE != ''( && [^\n]*)? \}\}(   # v1\.[0-9]+(\.[0-9]+)?( \(pilot\))?)?\n`) //nolint:misspell // the Actions function's spelling, not prose
+	// version marker (`# v1.78 (pilot)`, `# v1.84.0`, `# v1.85.0: <note>`).
+	keepsRunning := regexp.MustCompile(`\n        if: \$\{\{ !cancelled\(\) && env\.TOOLCHAIN_IMAGE != ''( && [^\n]*)? \}\}(   # v1\.[0-9]+(\.[0-9]+)?( \(pilot\)|: [^\n]*)?)?\n`) //nolint:misspell // the Actions function's spelling, not prose
 	for _, jobText := range []string{image, lint} {
 		built := false
 		for _, block := range strings.Split(jobText, "\n      - ")[1:] {
@@ -413,7 +413,7 @@ func TestImageJobCarriesTheChecksThatLeftTheRunner(t *testing.T) {
 	for name, want := range map[string]string{
 		"Require the analysis tools at their pins (toolchain image)": `make ci-toolchain-run CMD="go run ./test/tools/require-tool golangci-lint $GOLANGCI_LINT_VERSION github.com/golangci/golangci-lint/v2/cmd/golangci-lint && go run ./test/tools/require-tool gosec $GOSEC_VERSION github.com/securego/gosec/v2/cmd/gosec && go run ./test/tools/require-tool govulncheck $GOVULNCHECK_VERSION golang.org/x/vuln/cmd/govulncheck"`,
 		"Linux binaries and 32-bit vet (toolchain image)":            `make ci-toolchain-run CMD="make build-linux vet-32bit" CI_OUT="luks-linux-amd64 luks-linux-arm64"`,
-		"Assert every build tag selects code (toolchain image)":      `make ci-toolchain-run CMD="make assert-build-tags GO_BUILD_TAGS='$GO_BUILD_TAGS'"`,
+		"Assert every build tag selects code":                        `make ci-toolchain-run CMD="make assert-build-tags GO_BUILD_TAGS='$GO_BUILD_TAGS'"`,
 	} {
 		if strings.TrimSpace(steps[name]) != want {
 			t.Errorf("step %q runs %q, want %q", name, steps[name], want)
@@ -426,9 +426,11 @@ func TestImageJobCarriesTheChecksThatLeftTheRunner(t *testing.T) {
 	if !strings.Contains(job(t, ci, "test-race"), "path: coverage.out") {
 		t.Error(`the Race job's uploads lack "path: coverage.out"`)
 	}
-	// Nothing goes to code scanning.
+	// Nothing goes to code scanning, and no step or value names a runner Go
+	// version. The template's comments may use these words, so they are dropped.
+	code := stripComments(ci)
 	for _, ban := range []string{"upload-sarif", "security-events", "GOSEC_EXTRA", "GO_VERSION"} {
-		if strings.Contains(readFile(t, ".github/workflows/ci.yml"), ban) {
+		if strings.Contains(code, ban) {
 			t.Errorf("ci.yml still carries %q", ban)
 		}
 	}
@@ -554,7 +556,7 @@ func TestSoakLoopsTheIntegrationSuite(t *testing.T) {
 	for _, want := range []string{
 		"SOAK_MINUTES: 30",
 		"SOAK_TARGET: integration-test",
-		"IT_PROJECT: go-luks2-ci-${{ github.run_id }}-${{ github.run_attempt }}-soak",
+		"IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-soak",
 	} {
 		if !regexp.MustCompile(`(?m)^      ` + regexp.QuoteMeta(want) + `(\s+#.*)?$`).MatchString(soak) {
 			t.Errorf("the soak job's env lacks %q", want)
@@ -582,10 +584,13 @@ func TestImageAndIntegrationJobsUseNoRunnerToolchain(t *testing.T) {
 			t.Errorf("%s installs a tool on the runner; the image carries it", name)
 		}
 		// Forge credentials, then LAN addresses, are masked before any other step; then stale stacks
-		// are reaped. A hosted job frees its disk in the background (v1.86.0) just before the reap.
-		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 4)
-		if len(named) > 2 && named[2][1] == "Free the hosted runner's disk in the background (v1.86.0)" {
-			named = append(named[:2], named[3:]...)
+		// are reaped. Between them a hosted job may free its disk in the background (v1.86.0) and
+		// the job may scope the host caches it uses (v1.85.0); neither touches a stack.
+		named := regexp.MustCompile(`(?m)^      - name: (.+)$`).FindAllStringSubmatch(j, 5)
+		for _, between := range []string{"Free the hosted runner's disk in the background (v1.86.0)", "Scope the host caches by trust class (v1.85.0)"} {
+			if len(named) > 2 && named[2][1] == between {
+				named = append(named[:2], named[3:]...)
+			}
 		}
 		if len(named) < 3 || named[0][1] != "Mask the forge credentials" || named[1][1] != "Mask the LAN addresses" || named[2][1] != "Reap stale CI stacks" {
 			t.Errorf("%s does not start by masking the credentials and the LAN addresses, then reaping: %v", name, named)
@@ -799,9 +804,10 @@ var toolchainJobs = []string{"lint", "image", "integration-image", "integration"
 
 // TestNoStepPrintsTheCredentials: ci-template v1.21.1 after a forge token
 // printed in a run. No step prints the credential file or the job
-// environment, and nothing traces the shell.
+// environment, and nothing traces the shell. Comment lines run nothing, and
+// the template's name what a step must not do, so they are dropped first.
 func TestNoStepPrintsTheCredentials(t *testing.T) {
-	ci := readFile(t, ".github/workflows/ci.yml")
+	ci := stripComments(readFile(t, ".github/workflows/ci.yml"))
 	for _, ban := range []*regexp.Regexp{
 		regexp.MustCompile(`(?m)^\s*(printenv|env)\s*($|[|>])`),
 		regexp.MustCompile(`(?m)\bset -[a-z]*x`),

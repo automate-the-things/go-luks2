@@ -92,7 +92,7 @@ func TestCIFailureIssueCallerShape(t *testing.T) {
 			t.Errorf("the failure-issue job lacks %q:\n%s", line, text)
 		}
 	}
-	if !regexp.MustCompile(`(?m)^    needs: \[[^\]]*\bci-gate\b[^\]]*\]$`).MatchString(text) {
+	if !regexp.MustCompile(`(?m)^    needs: \[[^\]]*\bci-gate\b[^\]]*\](\s+#.*)?$`).MatchString(text) {
 		t.Errorf("the failure-issue job does not need ci-gate:\n%s", text)
 	}
 	for _, key := range []string{"runs-on:", "steps:"} {
@@ -392,7 +392,13 @@ func TestEveryCIJobRunsOnTheSelectedPool(t *testing.T) {
 		if wait < free {
 			t.Errorf("job %s waits for the freed disk before it starts freeing it", id)
 		}
-		for _, image := range []string{"make docker-build", "ci-image-cache-pull", "actions/download-artifact"} {
+		heavy := []string{"make docker-build", "ci-image-cache-pull", "actions/download-artifact"}
+		if id == "integration-image" {
+			// The template takes the toolchain image, which fits the stock
+			// disk, while the disk is freed and waits before the build.
+			heavy = heavy[:1]
+		}
+		for _, image := range heavy {
 			if at := strings.Index(j, image); at >= 0 && at < wait {
 				t.Errorf("job %s runs %s before %q", id, image, freeDiskWait)
 			}
