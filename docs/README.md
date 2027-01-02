@@ -74,22 +74,29 @@ How tags are made:
 
 - Every push to `main` that CI passes is tagged by
   `.github/workflows/release-on-push.yml` as the next alpha: the highest `v*`
-  tag with its prerelease suffix dropped and PATCH + 1, with `-alpha`
-  (`v1.0.3-rc.1` gives `v1.0.4-alpha`). `VERSION` does not change.
-  A commit that already has a `v*` tag, or that does not descend from the
-  commit of the highest tag, is not tagged.
+  tag that is not a release candidate, with its `-alpha` suffix dropped and
+  PATCH + 1, with `-alpha`. With `v1.0.9-alpha` and `v1.1.0-rc.1` tagged that is
+  `v1.0.10-alpha`; with `v1.1.0` tagged it is `v1.1.1-alpha`. `VERSION` does not
+  change. A commit that already has a `v*` tag, or that does not descend from
+  the commit of that highest tag, is not tagged.
 - The first stable version is `v1.1.0`, and the next candidate is
   `v1.1.0-rc.1`. Alphas go on as `v1.0.N-alpha`, the line
   below it, so the candidate and the stable version sort above every alpha made
-  before them, and Go never picks an older alpha over them. Before the first
-  `v1.1.0-rc.N` is tagged, the alpha workflow is changed to leave those tags
-  out when it takes the highest tag.
+  before them, and Go never picks an older alpha over them.
 - A release cut by hand uses `make release-alpha`, `make release-candidate`
   (`VERSION=vX.Y.Z-rc.N`) or `make release` (`VERSION=vX.Y.Z`); each refuses
   a tag of any other kind.
 - `.github/workflows/release.yml` publishes a `v*` tag only when the tag
-  agrees with `VERSION` (a dispatched `-alpha` tag must not be below it) and
+  agrees with `VERSION` (a dispatched `-alpha` tag must not be below it,
+  unless `VERSION` names a candidate) and
   CI passed for the tagged commit on `main`.
+- A release candidate is published in the project's own repository, which is
+  public, as the GitHub release of its signed, annotated tag. Its source archive
+  is the archive export of that tag and carries no lab value and no
+  internal-only file. That guarantee is for the archive: the files it leaves out
+  stay readable in the repository, at the tag and in its history, so what must
+  not be public is never committed. The release row of [SPEC](SPEC.md#features)
+  has the full conditions.
 
 From `1.1.0`:
 
