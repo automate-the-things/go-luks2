@@ -90,8 +90,13 @@ How tags are made:
 - `.github/workflows/release.yml` publishes a `v*` tag only when the tag
   agrees with `VERSION` (a dispatched `-alpha` tag must not be below it) and
   CI passed for the tagged commit on `main`.
-- A release candidate is published in the project's own repository, as the
-  GitHub release of its signed, annotated tag.
+- A release candidate is published in the project's own repository, which is
+  public, as the GitHub release of its signed, annotated tag. Its source archive
+  is the archive export of that tag and carries no lab value and no
+  internal-only file. That guarantee is for the archive: the files it leaves out
+  stay readable in the repository, at the tag and in its history, so what must
+  not be public is never committed. The release row of [SPEC](SPEC.md#features)
+  has the full conditions.
 
 From `1.1.0`:
 
