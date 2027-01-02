@@ -647,42 +647,64 @@ func TestReleaseNotesForADispatchedAlpha(t *testing.T) {
 	}
 }
 
-func TestReleasePrereleaseOnlyWhenDispatched(t *testing.T) {
-	step := stepBlock(t, job(t, readFile(t, ".github/workflows/release.yml"), "publish"), "Create Release (github.com)")
-	m := regexp.MustCompile(`\n\s*prerelease: \$\{\{ (.*) \}\}\n`).FindStringSubmatch(step)
-	if m == nil {
-		t.Fatal("the release step has no prerelease expression")
-	}
-	for _, tc := range []struct {
-		event, tag string
-		want       bool
-	}{
+func TestReleasePrereleaseFollowsTheTag(t *testing.T) {
+	checkReleaseInput(t, "prerelease", []releaseInputCase{
+		{"push", "v1.1.0-rc.1", true},
+		{"push", "v1.0.4-alpha", true},
 		{"workflow_dispatch", "v1.0.4-alpha", true},
-		{"workflow_dispatch", "v1.0.3", false},      // a dispatched final release
-		{"workflow_dispatch", "v1.0.3-rc.1", false}, // a dispatched rc
-		{"push", "v1.0.3", false},
-		{"push", "v1.0.3-alpha", false}, // a pushed tag publishes as before
-	} {
+		{"push", "v1.1.0", false},
+		{"workflow_dispatch", "v1.1.0", false},
+	})
+}
+
+// A candidate's release stays a draft until the candidate is checked; every
+// other release is published at once.
+func TestReleaseCandidateIsADraft(t *testing.T) {
+	checkReleaseInput(t, "draft", []releaseInputCase{
+		{"push", "v1.1.0-rc.1", true},
+		{"push", "v1.0.4-alpha", false},
+		{"workflow_dispatch", "v1.0.4-alpha", false},
+		{"push", "v1.1.0", false},
+	})
+}
+
+type releaseInputCase struct {
+	event, tag string
+	want       bool
+}
+
+// checkReleaseInput evaluates the named input of the release step for each
+// case's event and tag.
+func checkReleaseInput(t *testing.T, input string, cases []releaseInputCase) {
+	t.Helper()
+	step := stepBlock(t, job(t, readFile(t, ".github/workflows/release.yml"), "publish"), "Create Release (github.com)")
+	m := regexp.MustCompile(`\n\s*` + input + `: \$\{\{ (.*) \}\}\n`).FindStringSubmatch(step)
+	if m == nil {
+		t.Fatalf("the release step has no %s expression", input)
+	}
+	for _, tc := range cases {
 		got, err := evalPrerelease(m[1], map[string]string{
 			"github.event_name":        tc.event,
 			"needs.verify.outputs.tag": tc.tag,
 		})
 		if err != nil {
-			t.Fatalf("prerelease: ${{ %s }}: %v", m[1], err)
+			t.Fatalf("%s: ${{ %s }}: %v", input, m[1], err)
 		}
 		if got != tc.want {
-			t.Errorf("prerelease for a %s of %s is %v, want %v", tc.event, tc.tag, got, tc.want)
+			t.Errorf("%s for a %s of %s is %v, want %v", input, tc.event, tc.tag, got, tc.want)
 		}
 	}
 }
 
 // evalPrerelease evaluates the small expression language the prerelease
-// input uses: terms joined by &&, each `ctx == 'lit'` or
-// `endsWith(ctx, 'lit')`. Anything else is an error, so the test fails
-// rather than guess.
+// and draft inputs use: terms joined by &&, each `ctx == 'lit'`,
+// `endsWith(ctx, 'lit')` or `contains(ctx, 'lit')`. As on the forge, contains
+// ignores case. Anything else is an error, so the test fails rather than
+// guess.
 func evalPrerelease(expr string, ctx map[string]string) (bool, error) {
 	eq := regexp.MustCompile(`^([a-z_.]+) == '([^']*)'$`)
 	ends := regexp.MustCompile(`^endsWith\(([a-z_.]+), '([^']*)'\)$`)
+	has := regexp.MustCompile(`^contains\(([a-z_.]+), '([^']*)'\)$`)
 	lookup := func(name string) (string, error) {
 		v, ok := ctx[name]
 		if !ok {
@@ -705,6 +727,12 @@ func evalPrerelease(expr string, ctx map[string]string) (bool, error) {
 				return false, err
 			}
 			result = result && strings.HasSuffix(v, m[2])
+		} else if m := has.FindStringSubmatch(term); m != nil {
+			v, err := lookup(m[1])
+			if err != nil {
+				return false, err
+			}
+			result = result && strings.Contains(strings.ToLower(v), strings.ToLower(m[2]))
 		} else {
 			return false, errors.New("unsupported term " + term)
 		}
