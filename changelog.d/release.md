@@ -6,3 +6,4 @@
 ### Changed
 
 - **release**: The GitHub release of every tag with a suffix (`-alpha`, `-rc.N`) is marked as a pre-release, whoever pushed the tag. The release of a candidate (`-rc.N`) is a draft until the candidate is checked and published. ([#533](../../issues/533))
+- **release**: A release candidate no longer moves the alpha line: with `v1.0.9-alpha` and `v1.1.0-rc.1` tagged, the next alpha is `v1.0.10-alpha`, from a push to `main` and from `make release-alpha`. A `VERSION` that names a candidate does not stop it. ([#533](../../issues/533))

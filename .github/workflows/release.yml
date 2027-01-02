@@ -89,7 +89,8 @@ jobs:
       # The one exception (#635): a dispatched run of a vX.Y.Z-alpha tag is a
       # per-push pre-release, which release-on-push.yml numbers ahead of
       # VERSION without a release commit. There the tag must not be below
-      # VERSION by semver precedence; a pushed tag is checked as before.
+      # VERSION by semver precedence, unless VERSION names a candidate: the
+      # alphas go on below a candidate. A pushed tag is checked as before.
       - name: Verify VERSION matches the tag
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -103,12 +104,16 @@ jobs:
             [[ $file =~ ^v${core}(-(alpha|rc\.[1-9][0-9]*))?$ ]] || { echo "FAIL: VERSION file ${file} is not vX.Y.Z, vX.Y.Z-alpha or vX.Y.Z-rc.N"; exit 1; }
             f=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
             fpre=${BASH_REMATCH[5]}
+            if [[ $fpre == rc.* ]]; then
+              echo "OK: VERSION ${file} is a candidate, no floor for dispatched pre-release ${TAG}"
+              exit 0
+            fi
             cmp=0
             for i in 0 1 2; do
               if (( t[i] > f[i] )); then cmp=1; break; fi
               if (( t[i] < f[i] )); then cmp=-1; break; fi
             done
-            # Same X.Y.Z: -alpha ranks below -rc.N and the final release.
+            # Same X.Y.Z: -alpha ranks below the final release.
             if [ "$cmp" -eq 0 ] && [ "$fpre" != alpha ]; then cmp=-1; fi
             if [ "$cmp" -lt 0 ]; then
               echo "FAIL: dispatched pre-release ${TAG} is below VERSION file ${file}"
