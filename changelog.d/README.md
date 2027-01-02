@@ -40,7 +40,11 @@ make changelog-assemble VERSION=vX.Y.Z-rc.N
 (`vX.Y.Z-alpha` or `vX.Y.Z` for the other kinds.) This inserts a
 `## [X.Y.Z-rc.N] - <date>` section built from the feature files
 into `CHANGELOG.md`, below `## [Unreleased]`, and deletes them
-(`README.md` stays). Commit both before tagging: `release.yml` takes the release
+(`README.md` stays). It also records the public surfaces of the release in
+`docs/public-surface-stability/released.json`, moves the
+[approved breaks](../docs/public-surface-stability/architecture.md#at-a-release)
+to the released part of `approved-breaks.json` and names each one first in the
+section. Commit all of it in one commit before tagging: `release.yml` takes the release
 notes from that section of the committed `CHANGELOG.md`. It publishes only if
 the tagged commit is on main and CI's gate passed for that commit; it waits for
 CI if CI is still running.
@@ -58,7 +62,8 @@ make release           VERSION=vX.Y.Z         # a final release
 `release-alpha` with no `VERSION` prints the version it derived before it writes
 anything. The changelog section must already exist for that version: the
 changelog guard names the missing heading, and `make changelog-assemble
-VERSION=<that version>` creates it. It refuses when
+VERSION=<that version>` creates it. All three targets refuse while an approved
+break has not been moved. `release-alpha` also refuses when
 there is no alpha tag to count from or when a final release already
 sits at or above the result; a release candidate does not count. `release-candidate` and `release` always need
 `VERSION`.

@@ -157,8 +157,8 @@ aliases, no upgrade path. The cleanest API wins.
   listing or a golden again accepts no break ([the entries](#approved-breaks)).
   After its release an entry stays in the released part of the list
   (`released`), as the record for the guards that compare with older releases.
-  Moving the entries there at a release, and writing the release notes from
-  them, are planned ([#838](../../../../issues/838));
+  The release notes are written from the entries
+  ([at a release](#at-a-release));
 - when a draft standard a surface follows changes, the new form is added beside
   the old one, and both are written and tested until the old one may go.
 
@@ -240,8 +240,11 @@ Each guard fails the build on an incompatible change.
   - `released.json`: the release it records (`release`), the lines of each
     listing (`listings`; an API line without its file column) and the SHA-256
     of each golden and release volume (`goldens`, as the lines `sha256sum`
-    writes). A frozen tree without it
-    fails. An automatic alpha does not write it. The `v1.0.3-rc.1` record holds
+    writes). A frozen tree without it fails, and so does one whose record is
+    not of the newest version section of `CHANGELOG.md`: a record written
+    between releases would hide the breaks made since the last one. Without a
+    `CHANGELOG.md` that version is not checked. `make changelog-assemble`
+    writes the record; an automatic alpha does not. The `v1.0.3-rc.1` record holds
     the listings, goldens and volumes of the tree at the time the record was
     added, as that release had no listings.
 
@@ -339,7 +342,7 @@ An entry of `breaks` in `approved-breaks.json` has six fields, all required:
 |---|---|
 | `surface` | the surface file, as the break names it: `test/tools/apidump/surface/luks2.tsv` |
 | `change` | the change exactly as the tool prints it after the file's name: `removed: func Open` |
-| `release` | the version that ships the break |
+| `release` | the version that ships the break, as `CHANGELOG.md` heads its section: `1.1.0-rc.1` when the break first ships in that candidate |
 | `reason` | why no compatible fix exists |
 | `replacement` | what to use instead |
 | `approval` | the reference of the approval |
@@ -351,7 +354,29 @@ its approval.
 These fail the build:
 
 - a break no entry names;
-- an entry that names no break, in a tree that is not frozen too, so the list
-  cannot be filled in advance;
+- an entry of `breaks` that names no break, in a tree that is not frozen too, so
+  the list cannot be filled in advance;
 - an entry with a missing, empty or unknown field, or one listed twice;
 - an entry whose `surface` is not in `released.json`.
+
+### At a release
+
+`make changelog-assemble VERSION=<version>` runs
+`surfacecompat release <version>`, which makes the same check and then:
+
+1. writes `released.json` from the tree, as the record of that version;
+2. moves every entry from `breaks` to `released`, because the difference it
+   names ends with the new record;
+3. prints one line per entry. They come first in the new section of
+   `CHANGELOG.md`, under the heading `Changed — BREAKING: approved breaks of the
+   public surfaces`, and give the surface, the change, the reason, what to use
+   instead and the approval. `release.yml` publishes that section as the release
+   notes.
+
+The command writes nothing when the check fails, or when an entry's `release` is
+another version: correct the entry first. With no entry the section holds the
+changelog fragments alone.
+
+`CHANGELOG.md` and the two files are committed together. `make release-alpha`,
+`make release-candidate` and `make release` refuse to tag while `breaks` holds
+an entry or the list cannot be read.
