@@ -8,7 +8,7 @@ import "errors"
 
 var (
 	// ErrUsage indicates surfacecompat was invoked with the wrong number of
-	// operands.
+	// operands, or with a version no release has.
 	ErrUsage = errors.New("usage")
 
 	// ErrMalformed indicates a list of approved breaks, a release record or a
@@ -30,4 +30,12 @@ var (
 	// ErrUnknownSurface indicates an approved break of a file that is no
 	// public surface of the last release.
 	ErrUnknownSurface = errors.New("an approved break names a surface the last release did not have")
+
+	// ErrOtherRecord indicates a release record of another version than the
+	// newest section of the changelog.
+	ErrOtherRecord = errors.New("the release record is not of the newest release")
+
+	// ErrOtherRelease indicates an approved break that names another release
+	// than the one being prepared.
+	ErrOtherRelease = errors.New("an approved break names another release")
 )
