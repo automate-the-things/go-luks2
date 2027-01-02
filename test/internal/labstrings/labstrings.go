@@ -65,8 +65,12 @@
 //   - Shell scripts: `*.sh`, `*.bash`, or anything starting with `#!`. Tools are
 //     Go commands (test/tools/require-tool, test/tools/docker-run) or Makefile
 //     recipes.
-//   - Workflows other than ci.yml, nightly.yml, release.yml and
-//     signatures.yml (PublishedWorkflows), including `.yaml` variants and subdirectories.
+//   - Workflows other than ci.yml, failure-issue.yml, nightly.yml, release.yml,
+//     scans.yml and signatures.yml (PublishedWorkflows), including `.yaml`
+//     variants and subdirectories.
+//
+// A published workflow calls only what is published: a `uses: ./<path>` of one
+// whose target the archive leaves out is a finding (MissingWorkflowCalls).
 //
 // Files tracked on main and stripped at publish: DefaultStripAtPublish lists
 // them, each with its reason. A workflow is listed by its exact name, so a

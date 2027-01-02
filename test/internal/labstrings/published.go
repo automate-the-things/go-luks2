@@ -46,10 +46,17 @@ const workflowDir = ".github/workflows/"
 // deny-list is defeated by a `.yaml` extension or a rename, and a workflow
 // added later would ship by default. Everything else under workflowDir fails
 // the gate.
+//
+// failure-issue.yml and scans.yml are here because ci.yml and nightly.yml call
+// them: a published workflow calls only what is published
+// (MissingWorkflowCalls).
+//
 // signatures.yml is the commit signature gate: it runs on
 // pull_request_target from the base branch, so the public repository's
 // pull requests are judged by the base's verifier and registry.
-var PublishedWorkflows = []string{"ci.yml", "nightly.yml", "release.yml", "signatures.yml"}
+var PublishedWorkflows = []string{
+	"ci.yml", "failure-issue.yml", "nightly.yml", "release.yml", "scans.yml", "signatures.yml",
+}
 
 // DefaultStripAtPublish is the list of tracked files main carries and
 // the public release does not. The gate does not fail on them -- they
@@ -81,12 +88,8 @@ var DefaultStripAtPublish = []Unpublishable{
 	{Path: workflowDir + "code-review-claude.yml", Reason: internalReviewWorkflow},
 	{Path: workflowDir + "CHANGELOG-code-review.md", Reason: "the internal review workflow's changelog; " +
 		"stripped at publish with it"},
-	{Path: workflowDir + "scans.yml", Reason: "internal scans workflow: runs only when started by hand; " +
-		"not part of the public release"},
 	{Path: workflowDir + "toolchain-image.yml", Reason: "internal workflow that publishes the CI toolchain " +
 		"image; not part of the public release"},
-	{Path: workflowDir + "failure-issue.yml", Reason: "internal workflow that files an issue when a run " +
-		"fails; not part of the public release"},
 	{Path: workflowDir + "pr-closed.yml", Reason: "internal workflow that cancels a closed pull request's " +
 		"runs; not part of the public release"},
 	{Path: workflowDir + "codeql.yml", Reason: "internal CodeQL workflow; not part of the public release"},
@@ -118,7 +121,8 @@ const internalReviewWorkflow = "internal code-review workflow: tracked on main, 
 
 // internalWorkflow is the reason given for any file under workflowDir that
 // PublishedWorkflows does not name.
-const internalWorkflow = "only the public workflows ship: ci.yml, nightly.yml, release.yml and signatures.yml; " +
+const internalWorkflow = "only the public workflows ship: ci.yml, failure-issue.yml, nightly.yml, " +
+	"release.yml, scans.yml and signatures.yml; " +
 	"anything else under .github/workflows/ -- an internal workflow, a renamed one, a .yaml " +
 	"variant -- stays out of the published tree"
 
@@ -255,7 +259,7 @@ func ReportUnpublishable(w io.Writer, findings []FileFinding) (bool, error) {
 		fmt.Fprintf(&b, "%s\n\n", f)
 	}
 	b.WriteString("Remove the file from the index (git rm --cached, and .gitignore it if it\n")
-	b.WriteString("must still exist in a checkout), or replace it as the reason says.\n")
+	b.WriteString("must still exist in a checkout), or change it as the reason says.\n")
 	b.WriteString("See test/internal/labstrings/published.go for the list.\n")
 	if _, err := io.WriteString(w, b.String()); err != nil {
 		return true, &ReportError{Err: err}
