@@ -753,7 +753,10 @@ test-integration: integration-test ## Alias for integration-test
 # is an incompatible change; an addition is recorded with make api-baseline).
 # It also gates the luks2 command (verbs, flags, exit statuses and the
 # machine-readable output in internal/cli/testdata/surface) and the JSON of the
-# tokens this library writes (pkg/*/testdata/tokens), byte for byte.
+# tokens this library writes (pkg/*/testdata/tokens), byte for byte. The last
+# step holds the listings, the goldens and the release volumes themselves to
+# what the last release had (docs/public-surface-stability/released.json) once
+# the surfaces are frozen, so make api-baseline accepts no break.
 API_BASELINE=test/tools/apidump/baseline
 API_SURFACE=test/tools/apidump/surface
 API_PKGS=$(sort $(notdir $(patsubst %/,%,$(wildcard pkg/*/))))
@@ -764,10 +767,11 @@ API_GOLDEN_PKGS=./internal/cli ./pkg/luks2 ./pkg/keyprovider
 api-dump: ## Print the exported API of every pkg/ package
 	@for p in $(API_PKGS); do $(GO) run ./test/tools/apidump dump ./pkg/$$p || exit 1; done
 
-api-diff: ## Gate: every pkg/ package matches its listing in test/tools/apidump/surface; pkg/luks2 honors baseline/disposition-luks2.tsv; the luks2 CLI surface and token JSON match their goldens
+api-diff: ## Gate: every pkg/ package matches its listing in test/tools/apidump/surface; pkg/luks2 honors baseline/disposition-luks2.tsv; the luks2 CLI surface and token JSON match their goldens; once frozen, all of them hold what the last release had
 	@$(GO) run ./test/tools/apidump honor $(API_BASELINE)/luks2.tsv $(API_BASELINE)/disposition-luks2.tsv ./pkg/luks2
 	@$(GO) run ./test/tools/apidump surface $(API_SURFACE) ./pkg
 	@$(GO) test -count=1 -run $(API_GOLDEN_TESTS) $(API_GOLDEN_PKGS)
+	@$(GO) run ./test/tools/surfacecompat
 
 api-baseline: ## Record a deliberate API change: rewrite every test/tools/apidump/surface listing, the luks2 CLI listing and output goldens, and the token goldens from the tree
 	@rm -f $(API_SURFACE)/*.tsv

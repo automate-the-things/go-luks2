@@ -1,0 +1,58 @@
+// Copyright (c) 2025 Jeremy Hahn
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// Command surfacecompat holds the recorded public surfaces of this module to
+// what its last release had.
+//
+//	go run ./test/tools/surfacecompat [ROOT]
+//
+// ROOT is the module's root directory, the current directory when left out.
+// The other guards of make api-diff hold the code to the listings and goldens
+// in the tree. This one holds those files to
+// docs/public-surface-stability/released.json, so recording a listing or a
+// golden again does not accept a break. It needs no tag and no network.
+//
+// It compares only when docs/public-surface-stability/approved-breaks.json
+// has "frozen" set to true. What counts as a break is in
+// docs/public-surface-stability/architecture.md. Every break is reported, one
+// a line as "<surface file>: <change>", and the command exits 1. A malformed
+// command line exits 2.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	root := "."
+	switch len(args) {
+	case 0:
+	case 1:
+		root = args[0]
+	default:
+		fmt.Fprintf(stderr, "surfacecompat: %v: surfacecompat [ROOT]\n", ErrUsage)
+		return 2
+	}
+	release, err := Check(os.DirFS(root))
+	switch {
+	case errors.Is(err, ErrBroken):
+		fmt.Fprintf(stderr, "surfacecompat: %v\nrecording a listing or a golden again accepts no break; see docs/public-surface-stability/architecture.md\n", err)
+		return 1
+	case err != nil:
+		fmt.Fprintf(stderr, "surfacecompat: %v\n", err)
+		return 1
+	case release == "":
+		fmt.Fprintln(stdout, "surfacecompat: not frozen, nothing compared with a release")
+	default:
+		fmt.Fprintf(stdout, "surfacecompat: every public surface holds what %s had\n", release)
+	}
+	return 0
+}
