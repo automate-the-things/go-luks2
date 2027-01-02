@@ -90,6 +90,8 @@ How tags are made:
 - `.github/workflows/release.yml` publishes a `v*` tag only when the tag
   agrees with `VERSION` (a dispatched `-alpha` tag must not be below it) and
   CI passed for the tagged commit on `main`.
+- A release candidate is published in the project's own repository, as the
+  GitHub release of its signed, annotated tag.
 
 From `1.1.0`:
 
