@@ -184,7 +184,7 @@ func TestScanUnpublishable_OnlyThePublicWorkflowsShip(t *testing.T) {
 			t.Errorf("%s was not reported: %v", name, findings)
 			continue
 		}
-		if !strings.Contains(reason, "ci.yml, nightly.yml, release.yml and signatures.yml") {
+		if !strings.Contains(reason, strings.Join(PublishedWorkflows[:len(PublishedWorkflows)-1], ", ")+" and signatures.yml") {
 			t.Errorf("%s: reason does not name the public workflows: %q", name, reason)
 		}
 	}
@@ -197,7 +197,7 @@ func TestScanUnpublishable_OnlyThePublicWorkflowsShip(t *testing.T) {
 // required Signatures check comes from signatures.yml, so the release must
 // ship it, by that exact name, and must not strip it.
 func TestPublishedWorkflows_CarriesTheSignatureGate(t *testing.T) {
-	want := []string{"ci.yml", "nightly.yml", "release.yml", "signatures.yml"}
+	want := []string{"ci.yml", "failure-issue.yml", "nightly.yml", "release.yml", "scans.yml", "signatures.yml"}
 	if !slices.Equal(PublishedWorkflows, want) {
 		t.Fatalf("PublishedWorkflows = %v, want %v", PublishedWorkflows, want)
 	}
@@ -340,19 +340,28 @@ func TestDefaultStripAtPublish_IsUsableAndStripsNothingPublished(t *testing.T) {
 	}
 }
 
-// TestDefaultStripAtPublish_StripsTheInternalScansWorkflow: scans.yml is in the strip list.
-func TestDefaultStripAtPublish_StripsTheInternalScansWorkflow(t *testing.T) {
-	path := workflowDir + "scans.yml"
-	entries := entriesOf(map[string]string{path: "on: workflow_dispatch\n"})
-	if listed := StripAtPublish(entries, DefaultStripAtPublish); len(listed) != 1 {
-		t.Errorf("StripAtPublish(%s) = %v, want it stripped", path, listed)
-	}
+// TestPublishedWorkflows_CarriesTheCalledWorkflows: ci.yml and nightly.yml call
+// failure-issue.yml and scans.yml, so the release carries both: neither is
+// refused or stripped, and the published callers miss nothing.
+func TestPublishedWorkflows_CarriesTheCalledWorkflows(t *testing.T) {
+	entries := entriesOf(map[string]string{
+		workflowDir + "ci.yml":            "jobs:\n  failure-issue:\n    uses: ./.github/workflows/failure-issue.yml\n",
+		workflowDir + "nightly.yml":       "jobs:\n  scans:\n    uses: ./.github/workflows/scans.yml\n",
+		workflowDir + "failure-issue.yml": "on: workflow_call\n",
+		workflowDir + "scans.yml":         "on: workflow_call\n",
+	})
 	findings, err := ScanUnpublishable(entries, DefaultUnpublishable, DefaultStripAtPublish)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(findings) != 0 {
-		t.Errorf("%s is reported as unpublishable: %v", path, findings)
+		t.Errorf("a called workflow is refused: %v", findings)
+	}
+	if listed := StripAtPublish(entries, DefaultStripAtPublish); len(listed) != 0 {
+		t.Errorf("a called workflow is stripped at publish: %v", listed)
+	}
+	if missing := MissingWorkflowCalls(entries, DefaultStripAtPublish); len(missing) != 0 {
+		t.Errorf("a published workflow calls what the release does not carry: %v", missing)
 	}
 }
 
