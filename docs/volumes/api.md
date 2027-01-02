@@ -34,7 +34,7 @@ Signatures are in [engineering.md](engineering.md#exported-surface) and
 | Unlock | `(*Volume).Unlock`, `(*Volume).UnlockKeyslot`, `(*Volume).UnlockWithProvider`, `(*Volume).UnlockWithVolumeKey`, each returning a `*Key` (`Key.Keyslot`, `Key.Size`, `Key.Destroy`) |
 | Geometry for activation | `(*Volume).Target(ctx, key) (*Target, error)`; `Segment` (a `Size` of `SizeDynamic` runs to the end of the device); `TargetIntegrity` (`Target.Integrity`: tag size, authenticated dm-crypt cipher and `integrity:` argument of an authenticated segment, nil otherwise); `Target` fields: `Major`, `Minor` (backing device), `Offset`, `Length` (bytes), `Cipher`, `KeySize` (bits), `IVOffset` (the segment's IV tweak), `SectorSize`, `Flags`, `Integrity` |
 | Crypto-erase | `(*Volume).Erase(ctx)` |
-| Key rotation | `(*Volume).Reencrypt(ctx, key, ReencryptParams)`, `(*Volume).ResumeReencrypt(ctx, pass, ReencryptParams)`, each returning the new `*Key`; `ReencryptKeyslot` (name every keyslot of the old key, with its credential), `ReencryptProgress`; resilience `ReencryptResilienceJournal` (default), `ReencryptResilienceChecksum` (a fresh run is refused with `ErrUnsupported`; a run another tool started is resumed), `ReencryptResilienceNone` (a crash inside a hot zone loses that zone's data). The volume must be inactive: an active one is refused with `ErrDeviceInUse`. A data segment with integrity is refused with `ErrUnsupported` before any header write. An interrupted run leaves the volume refusing `Unlock` with `ErrUnsupportedRequirement` until `ResumeReencrypt` finishes it ([errors and recovery](engineering.md#offline-reencryption-data-path)) |
+| Key rotation | `(*Volume).Reencrypt(ctx, key, ReencryptParams)`, `(*Volume).ResumeReencrypt(ctx, pass, ReencryptParams)`, each returning the new `*Key`; `ReencryptKeyslot` (name every keyslot of the old key, with its credential), `ReencryptProgress`; resilience `ReencryptResilienceJournal` (default), `ReencryptResilienceChecksum` (a fresh run is refused with `ErrUnsupported`; a run another tool started is resumed), `ReencryptResilienceNone` (a crash inside a hot zone loses that zone's data). Without `ReencryptParams.Mapping` the volume must be inactive: an active one is refused with `ErrDeviceInUse`. With it, both calls rotate an open, mounted volume over that mapping ([rotating an open volume](#rotating-an-open-volume)). A data segment with integrity is refused with `ErrUnsupported` before any header write. An interrupted run leaves the volume refusing `Unlock` with `ErrUnsupportedRequirement` until `ResumeReencrypt` finishes it ([errors and recovery](engineering.md#offline-reencryption-data-path)) |
 | Passphrase policy | `ValidatePassphrase(pass)`, `MinPassphraseLength`, `MaxPassphraseLength` |
 
 | Error | Returned when |
@@ -47,6 +47,51 @@ Signatures are in [engineering.md](engineering.md#exported-surface) and
 | `ErrDeviceNotFound`, `ErrPermissionDenied`, `ErrDeviceInUse`, `ErrDeviceChanged`, `ErrDeviceCacheStale` | The device layer's refusals |
 | `ErrLockContended`, `ErrMetadataLockUnavailable`, `LockTimeoutError` | A lock could not be taken within `WithLockWait`; `LockTimeoutError` has `Path`, `Waited`, `Attempts` and `Err` |
 | `ErrProtectedMemory`, `ErrNotLockedMemory`, `NotLockedMemoryError` | Key custody: no locked memory, or a caller's handle that is not locked memory; `NotLockedMemoryError.Backend` is the backend name the handle reported |
+
+## Rotating an open volume
+
+`ReencryptParams.Mapping` names the volume's active mapping, as
+`dmcrypt.Activate` takes it. `Reencrypt` and `ResumeReencrypt` then replace the
+key while the volume stays open and mounted. An empty `Mapping` rotates an
+inactive volume.
+
+```go
+import (
+	_ "github.com/jeremyhahn/go-luks2/pkg/dmcrypt" // registers the driver
+	"github.com/jeremyhahn/go-luks2/pkg/luks2"
+)
+
+newKey, err := v.Reencrypt(ctx, key, luks2.ReencryptParams{
+	Mapping:  "data",
+	Keyslots: []luks2.ReencryptKeyslot{{Slot: 0, Pass: pass}},
+})
+```
+
+Two conditions of use are the caller's to meet, since the library cannot fully
+check them:
+
+- Nothing but the volume's own mapping uses the backing device during the run.
+  Another holder found at the start or at a hot zone is refused, but one that
+  opens the device between two checks is not seen.
+- For a checksum run cryptsetup started, the device writes each 512-byte sector
+  whole. A sector torn by a power cut matches no checksum.
+
+Each refusal below comes before anything is written:
+
+| Error | Returned when |
+|---|---|
+| `ErrUnsupported` | `pkg/dmcrypt` is not imported, the resilience is `none`, or the segment has a fixed length shorter than the device |
+| `dmcrypt.ErrInvalidName` | `dmcrypt.Activate` would refuse the name |
+| `dmcrypt.ErrNotActive` | No mapping has the name |
+| `ErrInvalidArgument` | The mapping is another volume's, is read-only, or its table is not the volume's data segment |
+| `dmcrypt.ErrBusy` | Another device is stacked on the backing device, the mapping has a pending table, or it is suspended before a fresh run |
+
+A failure or a crash after a hot zone's data write leaves the mapping suspended,
+and I/O to the volume waits until `ResumeReencrypt` with the same `Mapping`
+recovers the zone and resumes the mapping. If the mapping is gone, as after a
+power cut, resume with an empty `Mapping`. Do not change to cryptsetup, or from
+it, while the filesystem is mounted: a run changes tools only on an inactive
+volume.
 
 A command-line process is not a transport in this sense; `cmd/luks2` is
 documented in [cli.md](cli.md).
