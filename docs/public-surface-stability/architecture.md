@@ -148,15 +148,14 @@ aliases, no upgrade path. The cleanest API wins.
 - an upgrade from the previous release tested in CI;
 - a security fix may break a surface only when no compatible fix exists: the
   project owner approves each case, and the release notes name the break, the
-  reason and what to use instead. An approved break must be recorded in a list
-  beside this page, with the surface, the exact change, the release, the
-  reason, what to use instead and the reference of the approval. A guard
-  accepts exactly that change, an entry that matches no difference fails the
-  build, the project owner approves each change to the list, and recording a
-  listing or a golden again accepts no break. The list,
-  `approved-breaks.json`, and the comparison with the last release are in
-  place; reading its entries is planned
-  ([#838](../../../../issues/838)), and until then no entry accepts a break;
+  reason and what to use instead. An approved break must be recorded in
+  `approved-breaks.json` beside this page, in the change that makes the break,
+  with the surface, the exact change, the release, the reason, what to use
+  instead and the reference of the approval. A guard accepts exactly that
+  change, an entry that matches no difference fails the build, the project
+  owner approves each change to the list, and recording a listing or a golden
+  again accepts no break ([the entries](#approved-breaks)). Writing the
+  release notes from the entries is planned ([#838](../../../../issues/838));
 - when a draft standard a surface follows changes, the new form is added beside
   the old one, and both are written and tested until the old one may go.
 
@@ -233,7 +232,8 @@ Each guard fails the build on an incompatible change.
 
   - `approved-breaks.json`: while `frozen` is `false`, as today, nothing is
     compared with a release. It becomes `true` with the platform's production
-    release of version 1, on the project owner's word.
+    release of version 1, on the project owner's word. `breaks` holds the
+    [approved breaks](#approved-breaks).
   - `released.json`: the release it records (`release`), the lines of each
     listing (`listings`; an API line without its file column) and the SHA-256
     of each golden and release volume (`goldens`, as the lines `sha256sum`
@@ -252,7 +252,8 @@ Each guard fails the build on an incompatible change.
   The `text-*.golden` files are text for people and are not compared. Each
   break is one line that names the file and the change:
   `test/tools/apidump/surface/luks2.tsv: removed: func Open`, `changed:
-  <old line> => <new line>`, or `rewritten: sha256 <old> => <new>`.
+  <old line> => <new line>`, or `rewritten: sha256 <old> => <new>`. It fails
+  the build unless an approved break names it.
 - **The two-way interop matrix.** `test/integration/interop/compatmatrix_test.go`
   (`TestCompatMatrix`, `TestCompatCryptsetupFormats`,
   `TestCompatLibraryFormats`) formats volumes with each tool and opens and
@@ -326,3 +327,28 @@ Each guard fails the build on an incompatible change.
   commits, as the tags were not in the clone; the `v1.0.8-alpha` and
   `v1.0.19-alpha` images were written from the commits their tags point at
   (`source_rev` in each sidecar).
+
+## Approved breaks
+
+An entry of `breaks` in `approved-breaks.json` has six fields, all required:
+
+| Field | What it holds |
+|---|---|
+| `surface` | the surface file, as the break names it: `test/tools/apidump/surface/luks2.tsv` |
+| `change` | the change exactly as the tool prints it after the file's name: `removed: func Open` |
+| `release` | the version that ships the break |
+| `reason` | why no compatible fix exists |
+| `replacement` | what to use instead |
+| `approval` | the reference of the approval |
+
+The tool prints one line per break, and each needs its own entry: a removed
+function is a `func` line and a `sig` line. An accepted break is printed with
+its approval.
+
+These fail the build:
+
+- a break no entry names;
+- an entry that names no break, in a tree that is not frozen too, so the list
+  cannot be filled in advance;
+- an entry with a missing, empty or unknown field, or one listed twice;
+- an entry whose `surface` is not in `released.json`.

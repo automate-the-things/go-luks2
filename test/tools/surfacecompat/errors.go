@@ -23,4 +23,11 @@ var (
 	// ErrBroken indicates a public surface that no longer holds what the last
 	// release had.
 	ErrBroken = errors.New("a public surface breaks what the last release had")
+
+	// ErrUnmatched indicates an approved break that names no break of the tree.
+	ErrUnmatched = errors.New("an approved break matches no difference from the last release")
+
+	// ErrUnknownSurface indicates an approved break of a file that is no
+	// public surface of the last release.
+	ErrUnknownSurface = errors.New("an approved break names a surface the last release did not have")
 )
