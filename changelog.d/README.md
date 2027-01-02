@@ -59,8 +59,8 @@ make release           VERSION=vX.Y.Z         # a final release
 anything. The changelog section must already exist for that version: the
 changelog guard names the missing heading, and `make changelog-assemble
 VERSION=<that version>` creates it. It refuses when
-there is no alpha tag to count from or when an rc or a final release already
-sits at or above the result. `release-candidate` and `release` always need
+there is no alpha tag to count from or when a final release already
+sits at or above the result; a release candidate does not count. `release-candidate` and `release` always need
 `VERSION`.
 
 The `## [Unreleased]` section that predates these files is not touched by
